@@ -40,7 +40,7 @@ const VerifiedTick = () => (
 
 const APPS = [
   { id: 1, name: "Pw", icon: BookOpen, desc: "Primary access portal", url: "https://pwthor.live/study/batches" },
-  { id: 2, name: "Pw 2", icon: Library, desc: "Optional secondary portal", optional: true, url: "https://pwthor.live/study/batches" },
+  { id: 2, name: "Pw 2", icon: Library, desc: "Optional secondary portal", optional: true, url: "https://deltastudy.site/study-v2/batches" },
   { id: 3, name: "Next Topper", icon: GraduationCap, desc: "Advanced learning resources", url: "https://pwthor.live/study/batches" },
   { id: 4, name: "Science and fun", icon: FlaskConical, desc: "Interactive experiments", url: "https://pwthor.live/study/batches" },
   { id: 5, name: "Master shaab", icon: UserCheck, desc: "Expert guidance", url: "https://pwthor.live/study/batches" },
