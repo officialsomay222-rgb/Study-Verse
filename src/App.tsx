@@ -39,12 +39,12 @@ const VerifiedTick = () => (
 );
 
 const APPS = [
-  { id: 1, name: "Pw", icon: BookOpen, desc: "Primary access portal" },
-  { id: 2, name: "Pw 2", icon: Library, desc: "Optional secondary portal", optional: true },
-  { id: 3, name: "Next Topper", icon: GraduationCap, desc: "Advanced learning resources" },
-  { id: 4, name: "Science and fun", icon: FlaskConical, desc: "Interactive experiments" },
-  { id: 5, name: "Master shaab", icon: UserCheck, desc: "Expert guidance" },
-  { id: 6, name: "Selecting way", icon: Map, desc: "Pathfinder utilities" },
+  { id: 1, name: "Pw", icon: BookOpen, desc: "Primary access portal", url: "https://pwthor.live/study/batches" },
+  { id: 2, name: "Pw 2", icon: Library, desc: "Optional secondary portal", optional: true, url: "https://pwthor.live/study/batches" },
+  { id: 3, name: "Next Topper", icon: GraduationCap, desc: "Advanced learning resources", url: "https://pwthor.live/study/batches" },
+  { id: 4, name: "Science and fun", icon: FlaskConical, desc: "Interactive experiments", url: "https://pwthor.live/study/batches" },
+  { id: 5, name: "Master shaab", icon: UserCheck, desc: "Expert guidance", url: "https://pwthor.live/study/batches" },
+  { id: 6, name: "Selecting way", icon: Map, desc: "Pathfinder utilities", url: "https://pwthor.live/study/batches" },
 ];
 
 export default function App() {
@@ -133,12 +133,15 @@ export default function App() {
         <div className="w-full max-w-5xl mx-auto px-4 md:px-6 pb-24 flex-1">
           <div className="grid grid-cols-2 md:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-6">
             {APPS.map((app, index) => (
-              <motion.div
+              <motion.a
+                href={app.url}
+                target="_blank"
+                rel="noopener noreferrer"
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: index * 0.1, duration: 0.5, ease: "easeOut" }}
                 key={app.id}
-                className="group relative bg-white/10 dark:bg-black/20 p-5 md:p-7 rounded-[1.5rem] md:rounded-[2rem] border border-white/20 dark:border-white/10 shadow-xl hover:shadow-2xl hover:-translate-y-1.5 transition-all duration-500 cursor-pointer overflow-hidden backdrop-blur-xl"
+                className="group relative block bg-white/10 dark:bg-black/20 p-5 md:p-7 rounded-[1.5rem] md:rounded-[2rem] border border-white/20 dark:border-white/10 shadow-xl hover:shadow-2xl hover:-translate-y-1.5 transition-all duration-500 cursor-pointer overflow-hidden backdrop-blur-xl no-underline"
               >
                 {/* Premium glowing hover gradient overlay */}
                 <div className="absolute inset-0 bg-gradient-to-br from-white/0 via-transparent to-white/0 group-hover:from-white/10 group-hover:to-transparent transition-all duration-500" />
@@ -169,7 +172,7 @@ export default function App() {
                   <span className="sm:hidden">Open</span>
                   <ChevronRight className="w-3 h-3 md:w-4 md:h-4 ml-1" />
                 </div>
-              </motion.div>
+              </motion.a>
             ))}
           </div>
         </div>
