@@ -22,7 +22,9 @@ export default function App() {
 
   // Route / Admin state
   const [isAdminView, setIsAdminView] = useState<boolean>(() => {
-    return window.location.pathname === '/admin' || window.location.hash === '#admin' || window.location.hash === '#/admin';
+    const path = window.location.pathname;
+    const hash = window.location.hash;
+    return path.endsWith('/admin') || path === '/admin' || hash === '#admin' || hash === '#/admin';
   });
 
   // User state
@@ -94,7 +96,7 @@ export default function App() {
     const handleLocationChange = () => {
       const path = window.location.pathname;
       const hash = window.location.hash;
-      if (path === '/admin' || hash === '#admin' || hash === '#/admin') {
+      if (path.endsWith('/admin') || path === '/admin' || hash === '#admin' || hash === '#/admin') {
         setIsAdminView(true);
       } else {
         setIsAdminView(false);
@@ -109,13 +111,13 @@ export default function App() {
     };
   }, []);
 
-  const handleOpenAdmin = () => {
-    window.history.pushState({}, '', '#admin');
-    setIsAdminView(true);
-  };
-
   const handleCloseAdmin = () => {
-    window.history.pushState({}, '', window.location.pathname);
+    if (window.location.hash === '#admin' || window.location.hash === '#/admin') {
+      window.history.pushState({}, '', window.location.pathname);
+    } else if (window.location.pathname.endsWith('/admin')) {
+      const newPath = window.location.pathname.replace(/\/admin$/, '') || '/';
+      window.history.pushState({}, '', newPath);
+    }
     setIsAdminView(false);
   };
 
@@ -225,7 +227,6 @@ export default function App() {
           user={user}
           isDark={isDark}
           onOpenNameModal={() => setIsNameModalOpen(true)}
-          onOpenAdmin={handleOpenAdmin}
         />
       )}
 

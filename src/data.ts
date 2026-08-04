@@ -21,6 +21,7 @@ export const DEFAULT_OWNER: OwnerConfig = {
   bio: 'Creator and maintainer of this platform. Dedicated to providing the best learning experience for students.',
   quote: "Gold medals aren't really made of gold. They're made of sweat, determination, and a hard-to-find alloy called guts.",
   quoteAuthor: 'Dan Gable',
+  adminPin: '7777',
 };
 
 export const DEFAULT_USER: UserConfig = {

@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { User, Sparkles, Check, Image as ImageIcon } from 'lucide-react';
+import React, { useState, useRef } from 'react';
+import { User, Sparkles, Check, Image as ImageIcon, Upload, Camera } from 'lucide-react';
 import { ImageWithFallback } from './ImageWithFallback';
 
 interface NameSetupModalProps {
@@ -30,8 +30,27 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
   const [avatarUrl, setAvatarUrl] = useState(currentAvatar || PRESET_AVATARS[0]);
   const [customAvatarInput, setCustomAvatarInput] = useState('');
   const [showCustomInput, setShowCustomInput] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   if (!isOpen) return null;
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (file.size > 5 * 1024 * 1024) {
+      alert('Selected image size is too large. Please select a photo under 5MB.');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === 'string') {
+        setAvatarUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -40,30 +59,72 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="w-full max-w-md bg-[#111623] text-white border border-[#1C2235] rounded-[2rem] p-6 shadow-2xl space-y-6 relative overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
+      <div className="w-full max-w-md bg-[#111623] text-white border border-[#1C2235] rounded-[2.2rem] p-6 shadow-2xl space-y-6 relative overflow-hidden">
         {/* Glow effect */}
-        <div className="absolute top-[-20%] right-[-10%] w-40 h-40 bg-indigo-500/20 rounded-full blur-[40px] pointer-events-none"></div>
+        <div className="absolute top-[-20%] right-[-10%] w-48 h-48 bg-indigo-500/20 rounded-full blur-[50px] pointer-events-none"></div>
 
         <div className="text-center space-y-2">
-          <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-indigo-500/10 text-indigo-400 mb-2 border border-indigo-500/20">
+          <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-indigo-500/10 text-indigo-400 mb-2 border border-indigo-500/20 shadow-inner">
             <Sparkles size={24} />
           </div>
           <h2 className="text-2xl font-extrabold tracking-tight">
-            {isFirstTime ? 'Welcome to the Platform!' : 'Edit Your Profile'}
+            {isFirstTime ? 'Welcome to the Platform!' : 'Edit Profile'}
           </h2>
           <p className="text-xs text-gray-400">
-            {isFirstTime ? 'Please set your display name to personalize your dashboard.' : 'Update your username and avatar image.'}
+            {isFirstTime ? 'Set your display name and photo to personalize your profile.' : 'Update your username and profile picture.'}
           </p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-5">
-          {/* Avatar Selector */}
+          {/* Main Avatar Preview + Gallery Upload Button */}
+          <div className="flex flex-col items-center justify-center gap-3">
+            <div className="relative group">
+              <div className="w-24 h-24 rounded-full overflow-hidden border-4 border-indigo-500/40 p-1 bg-[#1C2235] shadow-xl">
+                <ImageWithFallback
+                  src={avatarUrl}
+                  alt="Avatar Preview"
+                  fallbackText={name || 'User'}
+                  className="w-full h-full rounded-full object-cover"
+                />
+              </div>
+              
+              {/* Camera Upload Trigger */}
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="absolute bottom-0 right-0 w-8 h-8 rounded-full bg-gradient-to-r from-indigo-500 to-purple-600 text-white flex items-center justify-center shadow-lg border-2 border-[#111623] hover:scale-110 active:scale-95 transition-transform"
+                title="Choose from Gallery"
+              >
+                <Camera size={16} />
+              </button>
+            </div>
+
+            {/* Hidden File Input */}
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleFileUpload}
+              className="hidden"
+            />
+
+            {/* Choose from Gallery Button */}
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#1C2235] hover:bg-[#252D45] text-xs font-bold text-indigo-300 border border-indigo-500/30 transition-all active:scale-95 shadow-md"
+            >
+              <Upload size={14} /> Choose Photo from Gallery
+            </button>
+          </div>
+
+          {/* Preset Avatars */}
           <div className="space-y-2">
-            <label className="text-xs font-bold uppercase tracking-wider text-gray-400 block">
-              Choose Avatar
+            <label className="text-[11px] font-bold uppercase tracking-wider text-gray-400 block text-center">
+              Or Choose Preset Avatar
             </label>
-            <div className="flex items-center justify-center gap-3 py-2">
+            <div className="flex items-center justify-center gap-3 py-1">
               {PRESET_AVATARS.map((url, idx) => (
                 <button
                   key={idx}
@@ -71,19 +132,19 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
                   onClick={() => { setAvatarUrl(url); setShowCustomInput(false); }}
                   className={`relative rounded-full p-0.5 transition-all ${
                     avatarUrl === url && !showCustomInput
-                      ? 'ring-2 ring-indigo-500 ring-offset-2 ring-offset-[#111623] scale-110'
+                      ? 'ring-2 ring-indigo-500 ring-offset-2 ring-offset-[#111623] scale-105'
                       : 'opacity-70 hover:opacity-100'
                   }`}
                 >
                   <ImageWithFallback
                     src={url}
                     alt={`Avatar ${idx + 1}`}
-                    className="w-12 h-12 rounded-full object-cover"
+                    className="w-10 h-10 rounded-full object-cover"
                     fallbackText={`A${idx}`}
                   />
                   {avatarUrl === url && !showCustomInput && (
-                    <div className="absolute -bottom-1 -right-1 bg-indigo-500 text-white rounded-full p-0.5">
-                      <Check size={12} />
+                    <div className="absolute -bottom-1 -right-1 bg-indigo-500 text-white rounded-full p-0.5 shadow-sm">
+                      <Check size={10} />
                     </div>
                   )}
                 </button>
@@ -91,13 +152,13 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
             </div>
 
             {/* Custom URL Input Toggle */}
-            <div className="mt-2 text-center">
+            <div className="text-center pt-1">
               <button
                 type="button"
                 onClick={() => setShowCustomInput(!showCustomInput)}
                 className="text-xs text-indigo-400 hover:underline inline-flex items-center gap-1 font-medium"
               >
-                <ImageIcon size={12} /> {showCustomInput ? 'Hide custom URL' : 'Use Custom Image URL'}
+                <ImageIcon size={12} /> {showCustomInput ? 'Hide image URL' : 'Use Image Web URL'}
               </button>
               {showCustomInput && (
                 <div className="mt-2">
@@ -117,7 +178,7 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
           </div>
 
           {/* Name Input */}
-          <div className="space-y-1.5">
+          <div className="space-y-1.5 pt-1">
             <label className="text-xs font-bold uppercase tracking-wider text-gray-400 block">
               Display Name
             </label>
@@ -129,7 +190,7 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
                 type="text"
                 required
                 maxLength={30}
-                placeholder="Enter your name (e.g. Alex)"
+                placeholder="Enter your name (e.g. Somay)"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 className="w-full bg-[#1C2235] border border-[#2A3441] text-white text-sm rounded-xl pl-10 pr-4 py-3 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all font-semibold"
@@ -152,7 +213,7 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
               type="submit"
               className="flex-1 py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white font-bold text-sm shadow-lg shadow-indigo-500/25 transition-all transform active:scale-[0.98]"
             >
-              Save & Continue
+              Save Profile
             </button>
           </div>
         </form>

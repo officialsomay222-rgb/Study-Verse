@@ -9,14 +9,12 @@ interface ProfileTabProps {
   user: UserConfig;
   isDark: boolean;
   onOpenNameModal: () => void;
-  onOpenAdmin: () => void;
 }
 
 export const ProfileTab: React.FC<ProfileTabProps> = ({
   user,
   isDark,
   onOpenNameModal,
-  onOpenAdmin,
 }) => {
   const displayName = user.name.trim() || 'Student User';
 
@@ -77,7 +75,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
 
       {/* Settings List */}
       <div className="space-y-3">
-        <h3 className="text-xs font-extrabold tracking-[0.15em] uppercase text-gray-500 px-1 pt-2">Settings & Admin</h3>
+        <h3 className="text-xs font-extrabold tracking-[0.15em] uppercase text-gray-500 px-1 pt-2">Settings</h3>
         
         <div className={`rounded-[1.5rem] overflow-hidden ${
           isDark ? 'bg-[#111623] border border-[#1C2235]' : 'bg-white border border-gray-100 shadow-sm'
@@ -97,30 +95,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                 <span className={`font-semibold text-sm block ${isDark ? 'text-white' : 'text-gray-900'}`}>
                   Change Display Name & Avatar
                 </span>
-                <span className="text-xs text-gray-400">Update your public profile details</span>
-              </div>
-            </div>
-            <ChevronRight size={18} className="text-gray-500 group-hover:text-indigo-500 transition-colors" />
-          </button>
-
-          <div className={`h-[1px] w-full ${isDark ? 'bg-[#1C2235]' : 'bg-gray-50'}`}></div>
-
-          {/* Admin Panel Route Link */}
-          <button
-            onClick={onOpenAdmin}
-            className="w-full flex items-center justify-between p-4 hover:bg-black/5 dark:hover:bg-white/5 transition-colors group text-left"
-          >
-            <div className="flex items-center gap-3">
-              <div className={`w-10 h-10 rounded-full flex items-center justify-center transition-transform group-hover:scale-110 ${
-                isDark ? 'bg-indigo-500/20 text-indigo-400' : 'bg-indigo-100 text-indigo-700'
-              }`}>
-                <Settings size={18} />
-              </div>
-              <div>
-                <span className={`font-semibold text-sm block ${isDark ? 'text-white' : 'text-gray-900'}`}>
-                  Admin Panel (/admin)
-                </span>
-                <span className="text-xs text-gray-400">Add modules, edit images & quotes</span>
+                <span className="text-xs text-gray-400">Update your profile photo and display name</span>
               </div>
             </div>
             <ChevronRight size={18} className="text-gray-500 group-hover:text-indigo-500 transition-colors" />

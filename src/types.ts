@@ -23,4 +23,5 @@ export interface OwnerConfig {
   bio: string;
   quote: string;
   quoteAuthor: string;
+  adminPin?: string;
 }

@@ -1,10 +1,10 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   AppModule, OwnerConfig
 } from '../types';
 import {
   Plus, Trash2, Edit2, Check, ArrowLeft, Image as ImageIcon,
-  Link as LinkIcon, RefreshCw, Layout, Crown, Sparkles, Shield
+  Link as LinkIcon, RefreshCw, Layout, Crown, Sparkles, Shield, Lock, Unlock, Upload, Key, Eye, EyeOff, AlertCircle
 } from 'lucide-react';
 import { ImageWithFallback } from './ImageWithFallback';
 
@@ -27,7 +27,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onClose,
   isDark
 }) => {
-  const [activeSubTab, setActiveSubTab] = useState<'modules' | 'owner'>('modules');
+  // Admin PIN Protection State
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
+    return sessionStorage.getItem('admin_authenticated') === 'true';
+  });
+  const [enteredPin, setEnteredPin] = useState('');
+  const [pinError, setPinError] = useState('');
+  const [showPin, setShowPin] = useState(false);
+
+  // Tabs State
+  const [activeSubTab, setActiveSubTab] = useState<'modules' | 'owner' | 'security'>('modules');
   
   // Owner Edit State
   const [ownerName, setOwnerName] = useState(ownerConfig.name);
@@ -36,9 +45,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [ownerBio, setOwnerBio] = useState(ownerConfig.bio);
   const [quote, setQuote] = useState(ownerConfig.quote);
   const [quoteAuthor, setQuoteAuthor] = useState(ownerConfig.quoteAuthor);
+  const [newAdminPin, setNewAdminPin] = useState(ownerConfig.adminPin || '7777');
   const [savedSuccess, setSavedSuccess] = useState(false);
 
-  // New Module State
+  // Module Edit State
   const [isAddingModule, setIsAddingModule] = useState(false);
   const [editingModuleId, setEditingModuleId] = useState<number | null>(null);
   
@@ -58,6 +68,62 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     imageUrl: '',
   });
 
+  // File Input Refs
+  const ownerAvatarFileRef = useRef<HTMLInputElement>(null);
+  const moduleImageFileRef = useRef<HTMLInputElement>(null);
+
+  // Handle PIN Unlock
+  const handlePinSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const currentPin = ownerConfig.adminPin || '7777';
+    if (enteredPin.trim() === currentPin) {
+      setIsAuthenticated(true);
+      sessionStorage.setItem('admin_authenticated', 'true');
+      setPinError('');
+    } else {
+      setPinError('Incorrect Admin PIN. Access Denied!');
+      setEnteredPin('');
+    }
+  };
+
+  // Handle Owner Avatar File Upload from Gallery
+  const handleOwnerAvatarUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (file.size > 5 * 1024 * 1024) {
+      alert('Selected photo is too large (max 5MB).');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === 'string') {
+        setOwnerAvatarUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // Handle Module Custom Image Upload from Gallery
+  const handleModuleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (file.size > 5 * 1024 * 1024) {
+      alert('Selected image is too large (max 5MB).');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === 'string') {
+        setModuleForm(prev => ({ ...prev, imageUrl: reader.result as string }));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleSaveOwner = (e: React.FormEvent) => {
     e.preventDefault();
     onSaveOwnerConfig({
@@ -67,9 +133,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       bio: ownerBio,
       quote: quote,
       quoteAuthor: quoteAuthor,
+      adminPin: newAdminPin || ownerConfig.adminPin || '7777',
     });
     setSavedSuccess(true);
-    setTimeout(() => setSavedSuccess(false), 2000);
+    setTimeout(() => setSavedSuccess(false), 2500);
   };
 
   const handleAddOrUpdateModule = (e: React.FormEvent) => {
@@ -132,10 +199,84 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setIsAddingModule(true);
   };
 
+  // IF NOT AUTHENTICATED -> SHOW ADMIN LOCK SCREEN
+  if (!isAuthenticated) {
+    return (
+      <div className={`min-h-screen flex items-center justify-center p-4 ${isDark ? 'bg-[#090C15] text-white' : 'bg-gray-100 text-gray-900'}`}>
+        <div className="w-full max-w-md bg-[#111623] text-white border border-[#1C2235] rounded-[2.2rem] p-8 shadow-2xl relative overflow-hidden space-y-6 animate-in zoom-in-95 duration-300">
+          {/* Glowing Ambient Background */}
+          <div className="absolute top-[-20%] right-[-10%] w-48 h-48 bg-indigo-500/20 rounded-full blur-[60px] pointer-events-none"></div>
+
+          <div className="text-center space-y-3">
+            <div className="inline-flex items-center justify-center w-16 h-16 rounded-3xl bg-indigo-500/10 text-indigo-400 mb-1 border border-indigo-500/20 shadow-inner">
+              <Lock size={32} />
+            </div>
+            <h1 className="text-2xl font-extrabold tracking-tight">Admin Protected Area</h1>
+            <p className="text-xs text-gray-400 leading-relaxed">
+              This area is restricted to the platform owner. Please enter your Admin PIN code to proceed.
+            </p>
+          </div>
+
+          <form onSubmit={handlePinSubmit} className="space-y-4">
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold uppercase tracking-wider text-gray-400 block">
+                Admin Secret PIN
+              </label>
+              <div className="relative">
+                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">
+                  <Key size={18} />
+                </div>
+                <input
+                  type={showPin ? 'text' : 'password'}
+                  required
+                  placeholder="Enter PIN (Default: 7777)"
+                  value={enteredPin}
+                  onChange={(e) => setEnteredPin(e.target.value)}
+                  className="w-full bg-[#1C2235] border border-[#2A3441] text-white text-sm rounded-xl pl-10 pr-10 py-3.5 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 font-mono tracking-wider font-semibold"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPin(!showPin)}
+                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-gray-400 hover:text-white"
+                >
+                  {showPin ? <EyeOff size={18} /> : <Eye size={18} />}
+                </button>
+              </div>
+            </div>
+
+            {pinError && (
+              <div className="flex items-center gap-2 p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs font-semibold animate-shake">
+                <AlertCircle size={16} /> {pinError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              className="w-full py-3.5 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white font-bold text-sm shadow-lg shadow-indigo-500/25 transition-all transform active:scale-[0.98] flex items-center justify-center gap-2"
+            >
+              <Unlock size={18} /> Unlock Admin Panel
+            </button>
+          </form>
+
+          <div className="pt-2 text-center">
+            <button
+              type="button"
+              onClick={onClose}
+              className="text-xs text-gray-400 hover:text-white transition-colors inline-flex items-center gap-1 font-medium"
+            >
+              <ArrowLeft size={14} /> Back to Main App
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // AUTHENTICATED ADMIN PANEL VIEW
   return (
     <div className={`min-h-screen ${isDark ? 'bg-[#090C15] text-white' : 'bg-gray-100 text-gray-900'} p-4 md:p-8 animate-in fade-in duration-300 pb-24`}>
       <div className="max-w-4xl mx-auto space-y-6">
-        {/* Top Bar */}
+        {/* Top Header Bar */}
         <div className="flex items-center justify-between border-b border-gray-800 pb-4">
           <div className="flex items-center gap-3">
             <button
@@ -150,23 +291,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <h1 className="text-xl font-bold flex items-center gap-2">
                 <Shield size={22} className="text-indigo-400" /> Admin Dashboard
               </h1>
-              <p className="text-xs text-gray-400">Route: /admin — Manage images, modules, and platform info</p>
+              <p className="text-xs text-gray-400">Manage images, modules, photos & settings (/admin)</p>
             </div>
           </div>
 
-          <button
-            onClick={onResetDefaults}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-red-400 bg-red-500/10 hover:bg-red-500/20 transition-colors"
-          >
-            <RefreshCw size={14} /> Reset Defaults
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => {
+                sessionStorage.removeItem('admin_authenticated');
+                setIsAuthenticated(false);
+              }}
+              className="p-2.5 rounded-xl border border-gray-800 bg-[#111623] text-gray-400 hover:text-white hover:bg-gray-800 text-xs font-bold transition-colors"
+              title="Lock Admin Session"
+            >
+              <Lock size={16} />
+            </button>
+            <button
+              onClick={onResetDefaults}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-red-400 bg-red-500/10 hover:bg-red-500/20 transition-colors"
+            >
+              <RefreshCw size={14} /> Reset Defaults
+            </button>
+          </div>
         </div>
 
-        {/* Tab Navigation */}
-        <div className="flex gap-3 border-b border-gray-800 pb-3">
+        {/* Navigation Tabs */}
+        <div className="flex gap-2 overflow-x-auto border-b border-gray-800 pb-3">
           <button
             onClick={() => setActiveSubTab('modules')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-sm transition-all ${
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs md:text-sm transition-all shrink-0 ${
               activeSubTab === 'modules'
                 ? 'bg-indigo-500 text-white shadow-lg shadow-indigo-500/20'
                 : 'bg-black/20 text-gray-400 hover:text-white'
@@ -174,23 +327,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           >
             <Layout size={16} /> Manage Modules ({modules.length})
           </button>
+
           <button
             onClick={() => setActiveSubTab('owner')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-sm transition-all ${
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs md:text-sm transition-all shrink-0 ${
               activeSubTab === 'owner'
                 ? 'bg-indigo-500 text-white shadow-lg shadow-indigo-500/20'
                 : 'bg-black/20 text-gray-400 hover:text-white'
             }`}
           >
-            <Crown size={16} /> Owner & Main Images
+            <Crown size={16} /> Owner Profile & Photos
+          </button>
+
+          <button
+            onClick={() => setActiveSubTab('security')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs md:text-sm transition-all shrink-0 ${
+              activeSubTab === 'security'
+                ? 'bg-indigo-500 text-white shadow-lg shadow-indigo-500/20'
+                : 'bg-black/20 text-gray-400 hover:text-white'
+            }`}
+          >
+            <Key size={16} /> Admin Security PIN
           </button>
         </div>
 
-        {/* SUB TAB: MODULES */}
+        {/* SUB TAB 1: MODULES */}
         {activeSubTab === 'modules' && (
           <div className="space-y-6">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-gray-400 uppercase tracking-wider">
+              <h2 className="text-xs font-extrabold text-gray-400 uppercase tracking-wider">
                 App Modules List
               </h2>
               <button
@@ -205,10 +370,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </button>
             </div>
 
-            {/* Add / Edit Module Form Modal/Card */}
+            {/* Add / Edit Module Form Card */}
             {isAddingModule && (
-              <form onSubmit={handleAddOrUpdateModule} className={`p-6 rounded-[1.5rem] border ${isDark ? 'bg-[#111623] border-[#1C2235]' : 'bg-white border-gray-200'} space-y-4 shadow-xl`}>
-                <h3 className="text-lg font-bold">
+              <form onSubmit={handleAddOrUpdateModule} className={`p-6 rounded-[1.8rem] border ${isDark ? 'bg-[#111623] border-[#1C2235]' : 'bg-white border-gray-200'} space-y-4 shadow-xl`}>
+                <h3 className="text-base font-bold flex items-center gap-2">
+                  <Sparkles size={18} className="text-indigo-400" />
                   {editingModuleId !== null ? 'Edit Module' : 'Add New Module'}
                 </h3>
                 
@@ -261,17 +427,42 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </div>
                   </div>
 
-                  <div className="md:col-span-2">
-                    <label className="text-xs font-bold text-gray-400 uppercase block mb-1">Custom Image URL (Optional)</label>
-                    <div className="relative">
-                      <ImageIcon size={16} className="absolute left-3.5 top-3 text-gray-500" />
-                      <input
-                        type="url"
-                        placeholder="https://..."
-                        value={moduleForm.imageUrl}
-                        onChange={(e) => setModuleForm({ ...moduleForm, imageUrl: e.target.value })}
-                        className="w-full bg-[#1C2235] border border-gray-700 rounded-xl pl-10 pr-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
-                      />
+                  {/* Module Image Upload & Custom URL */}
+                  <div className="md:col-span-2 space-y-2">
+                    <label className="text-xs font-bold text-gray-400 uppercase block">Module Image</label>
+                    
+                    <div className="flex items-center gap-3">
+                      {moduleForm.imageUrl && (
+                        <div className="w-14 h-14 rounded-xl overflow-hidden border border-gray-700 shrink-0">
+                          <ImageWithFallback src={moduleForm.imageUrl} className="w-full h-full object-cover" />
+                        </div>
+                      )}
+
+                      <div className="flex-1 space-y-2">
+                        <button
+                          type="button"
+                          onClick={() => moduleImageFileRef.current?.click()}
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#1C2235] hover:bg-[#252D45] text-xs font-bold text-indigo-300 border border-indigo-500/30 transition-all active:scale-95 shadow-md"
+                        >
+                          <Upload size={14} /> Choose Module Image from Gallery
+                        </button>
+
+                        <input
+                          ref={moduleImageFileRef}
+                          type="file"
+                          accept="image/*"
+                          onChange={handleModuleImageUpload}
+                          className="hidden"
+                        />
+
+                        <input
+                          type="url"
+                          placeholder="Or enter Image Web URL (https://...)"
+                          value={moduleForm.imageUrl}
+                          onChange={(e) => setModuleForm({ ...moduleForm, imageUrl: e.target.value })}
+                          className="w-full bg-[#1C2235] border border-gray-700 rounded-xl px-3.5 py-2 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-indigo-500"
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -280,13 +471,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsAddingModule(false)}
-                    className="px-4 py-2.5 rounded-xl bg-gray-700 text-white font-bold text-xs"
+                    className="px-4 py-2.5 rounded-xl bg-gray-700 text-white font-bold text-xs hover:bg-gray-600 transition-colors"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="px-6 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white font-bold text-xs shadow-md"
+                    className="px-6 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white font-bold text-xs shadow-md transition-all active:scale-95"
                   >
                     {editingModuleId !== null ? 'Save Changes' : 'Create Module'}
                   </button>
@@ -301,10 +492,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   key={mod.id}
                   className={`p-4 rounded-[1.5rem] border ${
                     isDark ? 'bg-[#111623] border-[#1C2235]' : 'bg-white border-gray-200'
-                  } flex items-center justify-between gap-3`}
+                  } flex items-center justify-between gap-3 shadow-sm hover:shadow-md transition-all`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-12 h-12 rounded-xl bg-indigo-500/10 flex items-center justify-center shrink-0">
+                    <div className="w-12 h-12 rounded-xl bg-indigo-500/10 flex items-center justify-center shrink-0 overflow-hidden">
                       {mod.imageUrl ? (
                         <ImageWithFallback src={mod.imageUrl} className="w-12 h-12 rounded-xl object-cover" />
                       ) : (
@@ -326,13 +517,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       onClick={() => startEditModule(mod)}
-                      className="p-2 rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-300"
+                      className="p-2 rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-300 transition-colors"
+                      title="Edit Module"
                     >
                       <Edit2 size={16} />
                     </button>
                     <button
                       onClick={() => handleDeleteModule(mod.id)}
-                      className="p-2 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-400"
+                      className="p-2 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-400 transition-colors"
+                      title="Delete Module"
                     >
                       <Trash2 size={16} />
                     </button>
@@ -343,58 +536,94 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
         )}
 
-        {/* SUB TAB: OWNER & MAIN IMAGES */}
+        {/* SUB TAB 2: OWNER PROFILE & PHOTOS */}
         {activeSubTab === 'owner' && (
-          <form onSubmit={handleSaveOwner} className={`p-6 rounded-[1.5rem] border ${isDark ? 'bg-[#111623] border-[#1C2235]' : 'bg-white border-gray-200'} space-y-6 shadow-xl`}>
+          <form onSubmit={handleSaveOwner} className={`p-6 rounded-[1.8rem] border ${isDark ? 'bg-[#111623] border-[#1C2235]' : 'bg-white border-gray-200'} space-y-6 shadow-xl`}>
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold flex items-center gap-2">
-                <Crown size={20} className="text-yellow-400" /> Customize Owner Profile & Images
+              <h2 className="text-base font-bold flex items-center gap-2">
+                <Crown size={20} className="text-yellow-400" /> Owner Main Image & Details
               </h2>
               {savedSuccess && (
-                <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-full">
+                <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-full border border-emerald-500/20">
                   <Check size={14} /> Saved Successfully
                 </span>
               )}
             </div>
 
-            {/* Live Preview */}
-            <div className="flex items-center gap-4 p-4 rounded-xl bg-black/20 border border-gray-800">
-              <div className="w-16 h-16 rounded-full overflow-hidden border-2 border-indigo-400 shrink-0">
-                <ImageWithFallback
-                  src={ownerAvatarUrl}
-                  alt="Owner Preview"
-                  className="w-full h-full object-cover"
-                />
+            {/* Live Owner Photo Preview + Gallery Selection */}
+            <div className="flex flex-col md:flex-row items-center gap-6 p-5 rounded-2xl bg-black/20 border border-gray-800">
+              <div className="relative group shrink-0">
+                <div className="w-24 h-24 rounded-full overflow-hidden border-4 border-indigo-500/50 p-1 bg-[#1C2235] shadow-xl">
+                  <ImageWithFallback
+                    src={ownerAvatarUrl}
+                    alt="Owner Preview"
+                    fallbackText={ownerName}
+                    className="w-full h-full rounded-full object-cover"
+                  />
+                </div>
               </div>
-              <div>
-                <h3 className="font-bold text-base text-white">{ownerName}</h3>
-                <p className="text-xs text-gray-400">{ownerTitle}</p>
+
+              <div className="space-y-3 text-center md:text-left flex-1">
+                <div>
+                  <h3 className="font-bold text-lg text-white">{ownerName}</h3>
+                  <p className="text-xs text-gray-400">{ownerTitle}</p>
+                </div>
+
+                <div className="flex flex-wrap gap-2 justify-center md:justify-start">
+                  <button
+                    type="button"
+                    onClick={() => ownerAvatarFileRef.current?.click()}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white font-bold text-xs shadow-md transition-all active:scale-95"
+                  >
+                    <Upload size={14} /> Choose Main Photo from Gallery
+                  </button>
+
+                  <input
+                    ref={ownerAvatarFileRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleOwnerAvatarUpload}
+                    className="hidden"
+                  />
+                </div>
               </div>
             </div>
 
             <div className="space-y-4">
               <div>
                 <label className="text-xs font-bold text-gray-400 uppercase block mb-1">
-                  Main Owner Avatar Image URL
+                  Main Owner Avatar Photo URL
                 </label>
                 <input
-                  type="url"
+                  type="text"
                   required
                   value={ownerAvatarUrl}
                   onChange={(e) => setOwnerAvatarUrl(e.target.value)}
-                  className="w-full bg-[#1C2235] border border-gray-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                  className="w-full bg-[#1C2235] border border-gray-700 rounded-xl px-3.5 py-2.5 text-xs font-mono text-white focus:outline-none focus:border-indigo-500"
                 />
               </div>
 
               <div>
                 <label className="text-xs font-bold text-gray-400 uppercase block mb-1">
-                  Owner Name
+                  Owner Display Name
                 </label>
                 <input
                   type="text"
                   required
                   value={ownerName}
                   onChange={(e) => setOwnerName(e.target.value)}
+                  className="w-full bg-[#1C2235] border border-gray-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-gray-400 uppercase block mb-1">
+                  Owner Title
+                </label>
+                <input
+                  type="text"
+                  value={ownerTitle}
+                  onChange={(e) => setOwnerTitle(e.target.value)}
                   className="w-full bg-[#1C2235] border border-gray-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
                 />
               </div>
@@ -426,9 +655,53 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             <button
               type="submit"
-              className="w-full py-3 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white font-bold text-sm shadow-lg shadow-indigo-500/25 transition-all"
+              className="w-full py-3.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white font-bold text-sm shadow-lg shadow-indigo-500/25 transition-all active:scale-[0.98]"
             >
-              Update Owner Settings
+              Update Owner Profile & Images
+            </button>
+          </form>
+        )}
+
+        {/* SUB TAB 3: ADMIN SECURITY & PIN */}
+        {activeSubTab === 'security' && (
+          <form onSubmit={handleSaveOwner} className={`p-6 rounded-[1.8rem] border ${isDark ? 'bg-[#111623] border-[#1C2235]' : 'bg-white border-gray-200'} space-y-6 shadow-xl`}>
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold flex items-center gap-2">
+                <Shield size={20} className="text-indigo-400" /> Admin Access PIN Code
+              </h2>
+              {savedSuccess && (
+                <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-full border border-emerald-500/20">
+                  <Check size={14} /> Saved
+                </span>
+              )}
+            </div>
+
+            <div className="p-4 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-300 text-xs leading-relaxed space-y-1">
+              <p className="font-bold">🔒 Protected Route Protection</p>
+              <p>When visitors type <strong>/admin</strong> or <strong>#admin</strong>, they will be required to enter this PIN to unlock the admin dashboard.</p>
+            </div>
+
+            <div className="space-y-4">
+              <div>
+                <label className="text-xs font-bold text-gray-400 uppercase block mb-1">
+                  New Admin Secret PIN Code
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newAdminPin}
+                  onChange={(e) => setNewAdminPin(e.target.value)}
+                  placeholder="e.g. 7777 or 1234"
+                  className="w-full bg-[#1C2235] border border-gray-700 rounded-xl px-3.5 py-3 text-sm font-mono tracking-wider font-semibold text-white focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              className="w-full py-3.5 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white font-bold text-sm shadow-lg shadow-indigo-500/25 transition-all active:scale-[0.98]"
+            >
+              Save New Admin PIN Code
             </button>
           </form>
         )}
