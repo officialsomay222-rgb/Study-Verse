@@ -1,0 +1,162 @@
+import React, { useState } from 'react';
+import { User, Sparkles, Check, Image as ImageIcon } from 'lucide-react';
+import { ImageWithFallback } from './ImageWithFallback';
+
+interface NameSetupModalProps {
+  isOpen: boolean;
+  currentName: string;
+  currentAvatar: string;
+  onSave: (name: string, avatarUrl: string) => void;
+  onClose?: () => void;
+  isFirstTime?: boolean;
+}
+
+const PRESET_AVATARS = [
+  'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
+  'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
+  'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150&auto=format&fit=crop&q=80',
+  'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=150&auto=format&fit=crop&q=80',
+];
+
+export const NameSetupModal: React.FC<NameSetupModalProps> = ({
+  isOpen,
+  currentName,
+  currentAvatar,
+  onSave,
+  onClose,
+  isFirstTime = false,
+}) => {
+  const [name, setName] = useState(currentName || '');
+  const [avatarUrl, setAvatarUrl] = useState(currentAvatar || PRESET_AVATARS[0]);
+  const [customAvatarInput, setCustomAvatarInput] = useState('');
+  const [showCustomInput, setShowCustomInput] = useState(false);
+
+  if (!isOpen) return null;
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const finalName = name.trim() || 'Student User';
+    onSave(finalName, avatarUrl);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-md animate-in fade-in duration-200">
+      <div className="w-full max-w-md bg-[#111623] text-white border border-[#1C2235] rounded-[2rem] p-6 shadow-2xl space-y-6 relative overflow-hidden">
+        {/* Glow effect */}
+        <div className="absolute top-[-20%] right-[-10%] w-40 h-40 bg-indigo-500/20 rounded-full blur-[40px] pointer-events-none"></div>
+
+        <div className="text-center space-y-2">
+          <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-indigo-500/10 text-indigo-400 mb-2 border border-indigo-500/20">
+            <Sparkles size={24} />
+          </div>
+          <h2 className="text-2xl font-extrabold tracking-tight">
+            {isFirstTime ? 'Welcome to the Platform!' : 'Edit Your Profile'}
+          </h2>
+          <p className="text-xs text-gray-400">
+            {isFirstTime ? 'Please set your display name to personalize your dashboard.' : 'Update your username and avatar image.'}
+          </p>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-5">
+          {/* Avatar Selector */}
+          <div className="space-y-2">
+            <label className="text-xs font-bold uppercase tracking-wider text-gray-400 block">
+              Choose Avatar
+            </label>
+            <div className="flex items-center justify-center gap-3 py-2">
+              {PRESET_AVATARS.map((url, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => { setAvatarUrl(url); setShowCustomInput(false); }}
+                  className={`relative rounded-full p-0.5 transition-all ${
+                    avatarUrl === url && !showCustomInput
+                      ? 'ring-2 ring-indigo-500 ring-offset-2 ring-offset-[#111623] scale-110'
+                      : 'opacity-70 hover:opacity-100'
+                  }`}
+                >
+                  <ImageWithFallback
+                    src={url}
+                    alt={`Avatar ${idx + 1}`}
+                    className="w-12 h-12 rounded-full object-cover"
+                    fallbackText={`A${idx}`}
+                  />
+                  {avatarUrl === url && !showCustomInput && (
+                    <div className="absolute -bottom-1 -right-1 bg-indigo-500 text-white rounded-full p-0.5">
+                      <Check size={12} />
+                    </div>
+                  )}
+                </button>
+              ))}
+            </div>
+
+            {/* Custom URL Input Toggle */}
+            <div className="mt-2 text-center">
+              <button
+                type="button"
+                onClick={() => setShowCustomInput(!showCustomInput)}
+                className="text-xs text-indigo-400 hover:underline inline-flex items-center gap-1 font-medium"
+              >
+                <ImageIcon size={12} /> {showCustomInput ? 'Hide custom URL' : 'Use Custom Image URL'}
+              </button>
+              {showCustomInput && (
+                <div className="mt-2">
+                  <input
+                    type="url"
+                    placeholder="https://example.com/avatar.jpg"
+                    value={customAvatarInput}
+                    onChange={(e) => {
+                      setCustomAvatarInput(e.target.value);
+                      if (e.target.value) setAvatarUrl(e.target.value);
+                    }}
+                    className="w-full bg-[#1C2235] border border-gray-700 rounded-xl px-3 py-2 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Name Input */}
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold uppercase tracking-wider text-gray-400 block">
+              Display Name
+            </label>
+            <div className="relative">
+              <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">
+                <User size={18} />
+              </div>
+              <input
+                type="text"
+                required
+                maxLength={30}
+                placeholder="Enter your name (e.g. Alex)"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="w-full bg-[#1C2235] border border-[#2A3441] text-white text-sm rounded-xl pl-10 pr-4 py-3 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all font-semibold"
+              />
+            </div>
+          </div>
+
+          {/* Action Buttons */}
+          <div className="flex items-center gap-3 pt-2">
+            {!isFirstTime && onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="flex-1 py-3 px-4 rounded-xl bg-[#1C2235] text-gray-300 font-bold text-sm hover:bg-[#252D45] transition-colors"
+              >
+                Cancel
+              </button>
+            )}
+            <button
+              type="submit"
+              className="flex-1 py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white font-bold text-sm shadow-lg shadow-indigo-500/25 transition-all transform active:scale-[0.98]"
+            >
+              Save & Continue
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
