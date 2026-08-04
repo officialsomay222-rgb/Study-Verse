@@ -1,60 +1,28 @@
 import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
 import {
-  Menu, X, Moon, Sun, Settings, Check,
-  BookOpen, Library, GraduationCap, FlaskConical,
-  UserCheck, Map, ChevronRight, User, Bell, Shield, LogOut,
-  Palette
+  Bell, Sun, Moon, Zap,
+  Home, BookOpen, User as UserIcon,
+  Bot, Book, PlaySquare, GraduationCap,
+  Globe, Video, Film, Tv, Tag, Music,
+  MessageCircle, Sparkles
 } from 'lucide-react';
 
-const THEMES = [
-  { id: 'aurora', name: 'Aurora (Default)', bg: 'from-emerald-400 via-cyan-500 to-indigo-600 dark:from-emerald-950 dark:via-cyan-950 dark:to-indigo-950' },
-  { id: 'sunset', name: 'Sunset', bg: 'from-rose-400 via-fuchsia-500 to-indigo-600 dark:from-rose-950 dark:via-fuchsia-950 dark:to-indigo-950' },
-  { id: 'midnight', name: 'Midnight', bg: 'from-slate-700 via-indigo-800 to-slate-900 dark:from-slate-950 dark:via-indigo-950 dark:to-black' },
-];
-
-const VerifiedTick = () => (
-  <div className="relative flex items-center justify-center w-7 h-7 ml-2">
-    {/* Shining effect */}
-    <motion.div
-      animate={{ opacity: [0.3, 0.8, 0.3], scale: [1, 1.2, 1] }}
-      transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
-      className="absolute inset-1 bg-yellow-400 rounded-full blur-[6px]"
-    />
-    
-    {/* Rotating star/badge shape with original edges */}
-    <motion.div
-      animate={{ rotate: 360 }}
-      transition={{ duration: 8, repeat: Infinity, ease: "linear" }}
-      className="absolute inset-0 text-yellow-500 drop-shadow-md"
-    >
-      <svg viewBox="0 0 24 24" className="w-full h-full fill-current">
-        <path d="M22.5 12.5c0-1.58-.875-2.95-2.148-3.6.154-.435.238-.905.238-1.4 0-2.21-1.71-3.998-3.918-3.998-.47 0-.92.084-1.336.25C14.818 2.415 13.51 1.5 12 1.5s-2.816.917-3.337 2.25c-.416-.165-.866-.25-1.336-.25-2.21 0-3.918 1.79-3.918 4 0 .495.084.965.238 1.4-1.273.65-2.148 2.02-2.148 3.6 0 1.46.74 2.746 1.867 3.45-.093.353-.146.73-.146 1.12 0 2.21 1.71 4 3.918 4 .47 0 .92-.084 1.336-.25C9.182 21.585 10.49 22.5 12 22.5s2.816-.917 3.337-2.25c.416.165.866.25 1.336.25 2.21 0 3.918-1.79 3.918-4 0-.39-.053-.767-.146-1.12 1.127-.704 1.867-1.99 1.867-3.45z"/>
-      </svg>
-    </motion.div>
-    
-    {/* Static tick inside */}
-    <Check className="w-4 h-4 text-zinc-900 relative z-10 stroke-[4]" />
-  </div>
-);
-
-const APPS = [
-  { id: 1, name: "Pw", icon: BookOpen, desc: "Primary access portal", url: "https://pwthor.live/study/batches" },
-  { id: 2, name: "Pw 2", icon: Library, desc: "Optional secondary portal", optional: true, url: "https://deltastudy.site/study-v2/batches" },
-  { id: 3, name: "Next Topper", icon: GraduationCap, desc: "Advanced learning resources", url: "https://pwthor.live/study/batches" },
-  { id: 4, name: "Science and fun", icon: FlaskConical, desc: "Interactive experiments", url: "https://pwthor.live/study/batches" },
-  { id: 5, name: "Master shaab", icon: UserCheck, desc: "Expert guidance", url: "https://pwthor.live/study/batches" },
-  { id: 6, name: "Selecting way", icon: Map, desc: "Pathfinder utilities", url: "https://pwthor.live/study/batches" },
+const MODULES = [
+  { id: 1, name: 'Ratna BhAi', desc: 'Your 24/7 AI Tutor', tag: 'POPULAR', tagBg: 'bg-[#5B63E6]', icon: Bot, iconBg: 'bg-[#2A2E3D] text-white' },
+  { id: 2, name: 'Physics Wallah', desc: 'Access PW Premium Lectures', tag: 'PW', tagBg: 'bg-[#3156E3]', icon: Book, iconBg: 'bg-white text-black', url: 'https://pwthor.live/study/batches' },
+  { id: 3, name: 'Unacademy', desc: 'Browse Batches &\nLectures', tag: 'NEW', tagBg: 'bg-[#5B63E6]', icon: PlaySquare, iconBg: 'bg-[#00B4D8] text-white', url: 'https://deltastudy.site/study-v2/batches' },
+  { id: 4, name: 'Next Toppers', desc: 'Premium Courses &\nMaterial', tag: 'COURSES', tagBg: 'bg-[#5B63E6]', icon: GraduationCap, iconBg: 'bg-[#00C49F] text-white' },
+  { id: 5, name: 'KGS', desc: 'Khan Global Studies', tag: 'PREMIUM', tagBg: 'bg-[#5B63E6]', icon: Globe, iconBg: 'bg-white text-blue-800' },
+  { id: 6, name: 'Vidyakul', desc: 'Regional Boards\nBatches', tag: 'NEW', tagBg: 'bg-[#5B63E6]', icon: Video, iconBg: 'bg-[#5B63E6] text-white' },
+  { id: 7, name: 'Anime Speaks', desc: 'Watch Movies, Series &\nAnime for Free', tag: 'MOVIES', tagBg: 'bg-[#5B63E6]', icon: Film, iconBg: 'bg-white text-purple-600' },
+  { id: 8, name: 'Real OTT\nSelling', desc: 'OTT Subscriptions at\nLow Prices', tag: 'OTT', tagBg: 'bg-[#5B63E6]', icon: Tv, iconBg: 'bg-slate-800 text-white' },
+  { id: 9, name: 'Coupon Wallah', desc: 'Exclusive PW Coupon\nCodes', tag: 'COUPONS', tagBg: 'bg-[#5B63E6]', icon: Tag, iconBg: 'bg-[#E33171] text-white' },
+  { id: 10, name: 'Chill Ratna', desc: 'Feel High Quality Music', tag: 'MUSIC', tagBg: 'bg-[#5B63E6]', icon: Music, iconBg: 'bg-[#E3315B] text-white' },
+  { id: 11, name: 'Support Bot', desc: 'Get Help & Support', tag: 'HELP', tagBg: 'bg-[#3156E3]', icon: MessageCircle, iconBg: 'bg-[#1A1D27] text-white' },
 ];
 
 export default function App() {
   const [isDark, setIsDark] = useState(true);
-  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [activeTheme, setActiveTheme] = useState(THEMES[0]);
-
-  const toggleTheme = () => {
-    setIsDark(!isDark);
-  };
 
   useEffect(() => {
     if (isDark) {
@@ -64,226 +32,188 @@ export default function App() {
     }
   }, [isDark]);
 
+  const toggleTheme = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+
+    if (!document.startViewTransition) {
+      setIsDark(!isDark);
+      return;
+    }
+
+    const transition = document.startViewTransition(() => {
+      setIsDark((prev) => !prev);
+    });
+
+    transition.ready.then(() => {
+      const radius = Math.hypot(
+        Math.max(x, window.innerWidth - x),
+        Math.max(y, window.innerHeight - y)
+      );
+
+      const clipPath = [
+        `circle(0px at ${x}px ${y}px)`,
+        `circle(${radius}px at ${x}px ${y}px)`,
+      ];
+
+      document.documentElement.animate(
+        {
+          clipPath: isDark ? [...clipPath].reverse() : clipPath,
+        },
+        {
+          duration: 600,
+          easing: 'ease-in-out',
+          pseudoElement: isDark
+            ? '::view-transition-old(root)'
+            : '::view-transition-new(root)',
+        }
+      );
+    });
+  };
+
   return (
-    <div className={`min-h-screen bg-gradient-to-br ${activeTheme.bg} transition-colors duration-500 font-sans selection:bg-yellow-500/30 text-white`}>
-      {/* Top Header */}
-      <header className="fixed top-0 left-0 right-0 z-30 flex items-start justify-between p-6 pointer-events-none">
-        <button
-          onClick={() => setIsSidebarOpen(true)}
-          className="pointer-events-auto p-3 rounded-full bg-white/20 dark:bg-black/30 backdrop-blur-xl border border-white/30 dark:border-white/10 text-white hover:bg-white/30 dark:hover:bg-black/40 shadow-lg transition-all"
-        >
-          <Menu size={20} />
-        </button>
-
-        <button
-          onClick={toggleTheme}
-          className="pointer-events-auto p-3 rounded-full bg-white/20 dark:bg-black/30 backdrop-blur-xl border border-white/30 dark:border-white/10 text-white hover:bg-white/30 dark:hover:bg-black/40 shadow-lg transition-all"
-        >
-          {isDark ? <Sun size={20} /> : <Moon size={20} />}
-        </button>
-      </header>
-
-      {/* Main Content Area */}
-      <main className="pt-24 min-h-screen flex flex-col">
-        {/* Profile Section */}
-        <div className="relative flex flex-col items-center justify-center mt-8 mb-16">
-          <div className="relative w-36 h-36 flex items-center justify-center">
-            {/* Animated Ring Holders */}
-            <motion.div
-              animate={{ rotate: 360 }}
-              transition={{ duration: 10, repeat: Infinity, ease: "linear" }}
-              className="absolute inset-0 rounded-full border-[2px] border-transparent border-t-yellow-500 border-r-yellow-500/50 opacity-80 transform-gpu"
+    <div className={`min-h-screen font-sans pb-28 transition-colors duration-300 selection:bg-indigo-500/30 ${isDark ? 'bg-[#090C15] text-white' : 'bg-gray-50 text-gray-900'}`}>
+      {/* Header */}
+      <header className="flex items-center justify-between px-5 py-4 pt-8">
+        <div className="flex items-center gap-3">
+          <div className="relative">
+            <img
+              src="https://i.ibb.co/ns3LTFwp/Picsart-26-02-28-11-29-26-443.jpg"
+              alt="Profile Avatar"
+              referrerPolicy="no-referrer"
+              className="w-12 h-12 rounded-full object-cover border-[1.5px] border-indigo-400 p-[2px]"
             />
-            <motion.div
-              animate={{ rotate: -360 }}
-              transition={{ duration: 15, repeat: Infinity, ease: "linear" }}
-              className="absolute inset-2 rounded-full border-[2px] border-transparent border-b-yellow-300 border-l-yellow-300/30 opacity-60 transform-gpu"
-            />
-            
-            {/* Avatar Image Placeholder */}
-            <div className="w-28 h-28 rounded-full flex items-center justify-center overflow-hidden z-10 shadow-xl border-2 border-white/40 dark:border-white/20 transform-gpu bg-black">
-              <img 
-                src="https://i.ibb.co/ns3LTFwp/Picsart-26-02-28-11-29-26-443.jpg" 
-                alt="Profile" 
-                className="w-full h-full object-cover"
-                referrerPolicy="no-referrer"
-              />
+          </div>
+          <div>
+            <h1 className="text-lg font-bold flex items-center gap-1.5 tracking-tight">
+              Hello, BABA TILLU 🐉!
+            </h1>
+            <div className="flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-gray-400 mt-0.5">
+              <span className="w-2 h-2 rounded-full bg-[#00E676]"></span>
+              ACTIVE NOW
             </div>
           </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={toggleTheme}
+            className={`p-2.5 rounded-full transition-colors ${isDark ? 'bg-[#111623] text-yellow-500' : 'bg-white text-yellow-600 shadow-sm border border-gray-100'}`}
+          >
+            {isDark ? <Sun size={20} /> : <Moon size={20} />}
+          </button>
+          <button className={`p-2.5 rounded-full transition-colors ${isDark ? 'bg-[#111623] text-gray-300' : 'bg-white text-gray-700 shadow-sm border border-gray-100'}`}>
+            <Bell size={20} />
+          </button>
+        </div>
+      </header>
 
-          {/* Name & Animated Golden Tick */}
-          <div className="mt-8 relative flex flex-col items-center">
-            <motion.div 
-              animate={{ 
-                y: [0, -4, 0],
-                borderRadius: ["32px", "24px 40px 24px 40px", "40px 24px 40px 24px", "32px"]
-              }}
-              transition={{ duration: 4, repeat: Infinity, ease: "easeInOut" }}
-              className="flex items-center gap-2 bg-white/20 dark:bg-black/30 backdrop-blur-xl px-6 py-2.5 border border-white/30 dark:border-white/10 shadow-xl transform-gpu"
-            >
-              <span className="text-xl font-bold tracking-tight text-white drop-shadow-md">
-                Owner_Official
-              </span>
-              <VerifiedTick />
-            </motion.div>
+      <main className="px-5 mt-4 space-y-8">
+        {/* Welcome Card */}
+        <div className={`relative overflow-hidden rounded-[1.75rem] p-6 ${isDark ? 'bg-[#111623] border border-[#1C2235]' : 'bg-white shadow-md border border-gray-100'}`}>
+          {/* Subtle gradient glowing orbs in background */}
+          {isDark && (
+            <>
+              <div className="absolute top-[-20%] right-[-10%] w-48 h-48 bg-indigo-500/10 rounded-full blur-[40px] pointer-events-none"></div>
+              <div className="absolute bottom-[-20%] left-[-10%] w-48 h-48 bg-purple-500/10 rounded-full blur-[40px] pointer-events-none"></div>
+            </>
+          )}
+
+          <div className="relative z-10">
+            <div className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[10px] font-extrabold tracking-wide mb-5 ${isDark ? 'bg-[#1A2035] text-[#7B85FE]' : 'bg-indigo-50 text-indigo-600'}`}>
+              <Sparkles size={14} className="fill-current opacity-70" /> WELCOME BACK
+            </div>
+
+            <div className="relative">
+              <span className={`absolute -left-2 -top-1 text-4xl font-serif leading-none ${isDark ? 'text-gray-700' : 'text-gray-300'}`}>"</span>
+              <blockquote className={`text-[17px] font-semibold leading-[1.4] indent-3 tracking-tight ${isDark ? 'text-gray-100' : 'text-gray-800'}`}>
+                Gold medals aren't really made of gold. They're made of sweat, determination, and a hard-to-find alloy called guts.
+              </blockquote>
+            </div>
+            
+            <div className={`mt-4 text-right text-sm font-semibold ${isDark ? 'text-[#7B85FE]' : 'text-indigo-600'}`}>
+              — Dan Gable
+            </div>
           </div>
         </div>
 
-        {/* Apps Grid */}
-        <div className="w-full max-w-5xl mx-auto px-4 md:px-6 pb-24 flex-1">
-          <div className="grid grid-cols-2 md:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-6">
-            {APPS.map((app, index) => (
-              <motion.a
-                href={app.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: index * 0.1, duration: 0.5, ease: "easeOut" }}
-                key={app.id}
-                className="group relative block bg-white/10 dark:bg-black/20 p-5 md:p-7 rounded-[1.5rem] md:rounded-[2rem] border border-white/20 dark:border-white/10 shadow-xl hover:shadow-2xl hover:-translate-y-1.5 transition-all duration-500 cursor-pointer overflow-hidden backdrop-blur-xl no-underline"
+        {/* Modules Grid */}
+        <div>
+          <div className="flex items-center justify-between mb-4 px-1">
+            <h2 className="text-xs font-extrabold tracking-[0.15em] uppercase text-gray-500">
+              All Modules
+            </h2>
+            <button className={`text-xs font-bold flex items-center gap-1 ${isDark ? 'text-[#7B85FE]' : 'text-indigo-600'}`}>
+              View All <Zap size={14} className="fill-current" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3.5">
+            {MODULES.map((mod) => (
+              <a
+                href={mod.url || '#'}
+                key={mod.id}
+                target={mod.url ? "_blank" : undefined}
+                rel={mod.url ? "noopener noreferrer" : undefined}
+                className={`block p-4 rounded-[1.5rem] relative overflow-hidden transition-all duration-200 active:scale-95 ${
+                  isDark
+                    ? 'bg-[#111623] border border-[#1C2235] hover:bg-[#161C2C]'
+                    : 'bg-white border border-gray-100 shadow-sm hover:shadow-md'
+                }`}
               >
-                {/* Premium glowing hover gradient overlay */}
-                <div className="absolute inset-0 bg-gradient-to-br from-white/0 via-transparent to-white/0 group-hover:from-white/10 group-hover:to-transparent transition-all duration-500" />
-                <div className="absolute -inset-[100%] bg-gradient-to-r from-transparent via-white/30 dark:via-white/10 to-transparent opacity-0 group-hover:opacity-100 group-hover:animate-[shimmer_2s_infinite] rotate-45 transition-opacity" />
-
-                <div className="relative z-10 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                  <div className="p-3 bg-white/20 dark:bg-white/10 rounded-xl md:rounded-2xl group-hover:scale-110 group-hover:bg-yellow-500 text-white shadow-lg transition-all duration-300">
-                    <app.icon className="w-5 h-5 md:w-6 md:h-6" />
+                <div className="flex items-start justify-between mb-4">
+                  <div className={`w-14 h-14 rounded-2xl flex items-center justify-center shadow-inner ${mod.iconBg}`}>
+                    <mod.icon size={28} strokeWidth={1.5} />
                   </div>
-                  {app.optional && (
-                    <span className="px-2 py-1 text-[10px] md:text-xs font-semibold bg-white/10 text-white/80 rounded-full border border-white/20 whitespace-nowrap">
-                      Optional
-                    </span>
-                  )}
+                  <span className={`px-2.5 py-1 rounded-md text-[9px] font-extrabold tracking-wider text-white ${mod.tagBg}`}>
+                    {mod.tag}
+                  </span>
                 </div>
-
-                <div className="relative z-10 mt-4 md:mt-6">
-                  <h3 className="text-base md:text-lg font-bold text-white group-hover:text-yellow-300 transition-colors line-clamp-1 drop-shadow-md">
-                    {app.name}
-                  </h3>
-                  <p className="text-xs md:text-sm text-white/70 mt-1 md:mt-2 leading-relaxed line-clamp-2">
-                    {app.desc}
-                  </p>
-                </div>
-
-                <div className="relative z-10 mt-6 md:mt-8 flex items-center text-xs md:text-sm font-bold text-white opacity-0 group-hover:opacity-100 -translate-x-4 group-hover:translate-x-0 transition-all duration-300 drop-shadow-md">
-                  <span className="hidden sm:inline">Open Application</span>
-                  <span className="sm:hidden">Open</span>
-                  <ChevronRight className="w-3 h-3 md:w-4 md:h-4 ml-1" />
-                </div>
-              </motion.a>
+                
+                <h3 className={`font-bold text-[15px] mb-1 leading-tight ${isDark ? 'text-white' : 'text-gray-900'}`}>
+                  {mod.name.split('\n').map((line, i) => (
+                    <React.Fragment key={i}>
+                      {line}
+                      {i < mod.name.split('\n').length - 1 && <br />}
+                    </React.Fragment>
+                  ))}
+                </h3>
+                
+                <p className="text-[12px] text-gray-400 font-medium leading-snug">
+                  {mod.desc.split('\n').map((line, i) => (
+                    <React.Fragment key={i}>
+                      {line}
+                      {i < mod.desc.split('\n').length - 1 && <br />}
+                    </React.Fragment>
+                  ))}
+                </p>
+              </a>
             ))}
           </div>
         </div>
       </main>
 
-      {/* Sidebar / Settings Panel */}
-      <AnimatePresence>
-        {isSidebarOpen && (
-          <>
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setIsSidebarOpen(false)}
-              className="fixed inset-0 bg-black/40 backdrop-blur-sm z-40"
-            />
-            <motion.div
-              initial={{ x: '-100%' }}
-              animate={{ x: 0 }}
-              exit={{ x: '-100%' }}
-              transition={{ type: 'spring', bounce: 0, duration: 0.4 }}
-              className="fixed top-0 left-0 bottom-0 w-[320px] bg-white/20 dark:bg-black/40 backdrop-blur-3xl border-r border-white/20 dark:border-white/10 z-50 flex flex-col shadow-2xl text-white"
-            >
-              <div className="p-6 flex items-center justify-between border-b border-white/20 dark:border-white/10">
-                <h2 className="text-lg font-bold flex items-center gap-2 text-white tracking-tight drop-shadow-md">
-                  <Settings size={20} className="text-white/80" /> Settings
-                </h2>
-                <button 
-                  onClick={() => setIsSidebarOpen(false)} 
-                  className="p-2 rounded-full hover:bg-white/20 dark:hover:bg-black/40 transition-colors text-white"
-                >
-                  <X size={20} />
-                </button>
-              </div>
-              
-              <div className="p-6 flex-1 overflow-y-auto space-y-8">
-                {/* Profile Settings */}
-                <div>
-                  <h3 className="text-xs font-bold tracking-widest uppercase text-white/60 mb-4 drop-shadow-md">
-                    Account
-                  </h3>
-                  <div className="space-y-2">
-                    <button className="w-full flex items-center gap-3 p-3 rounded-xl hover:bg-white/10 dark:hover:bg-black/30 transition-colors text-left font-medium">
-                      <User size={18} className="text-white/70" /> Edit Profile
-                    </button>
-                    <button className="w-full flex items-center gap-3 p-3 rounded-xl hover:bg-white/10 dark:hover:bg-black/30 transition-colors text-left font-medium">
-                      <Bell size={18} className="text-white/70" /> Notifications
-                    </button>
-                    <button className="w-full flex items-center gap-3 p-3 rounded-xl hover:bg-white/10 dark:hover:bg-black/30 transition-colors text-left font-medium">
-                      <Shield size={18} className="text-white/70" /> Privacy & Security
-                    </button>
-                  </div>
-                </div>
-
-                {/* System Settings */}
-                <div>
-                  <h3 className="text-xs font-bold tracking-widest uppercase text-white/60 mb-4 drop-shadow-md">
-                    System
-                  </h3>
-                  <div className="space-y-2">
-                    <div className="w-full flex items-center justify-between p-3 rounded-xl font-medium">
-                      <div className="flex items-center gap-3">
-                        {isDark ? <Moon size={18} className="text-white/70" /> : <Sun size={18} className="text-white/70" />}
-                        Dark Mode
-                      </div>
-                      {/* Custom Toggle Switch */}
-                      <button 
-                        onClick={toggleTheme}
-                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors border border-white/20 ${isDark ? 'bg-yellow-500' : 'bg-white/30'}`}
-                      >
-                        <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${isDark ? 'translate-x-6' : 'translate-x-1'}`} />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Theme Settings */}
-                <div>
-                  <h3 className="text-xs font-bold tracking-widest uppercase text-white/60 mb-4 drop-shadow-md">
-                    Theme Colors
-                  </h3>
-                  <div className="space-y-2">
-                    {THEMES.map((theme) => (
-                      <button 
-                        key={theme.id}
-                        onClick={() => setActiveTheme(theme)}
-                        className={`w-full flex items-center justify-between p-3 rounded-xl transition-colors font-medium border ${
-                          activeTheme.id === theme.id 
-                            ? 'bg-white/20 border-white/40 shadow-sm' 
-                            : 'hover:bg-white/10 border-transparent'
-                        }`}
-                      >
-                        <div className="flex items-center gap-3">
-                          <Palette size={18} className="text-white/70" /> {theme.name}
-                        </div>
-                        {activeTheme.id === theme.id && <Check size={16} className="text-yellow-400 drop-shadow-sm" />}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div className="p-6 border-t border-white/20 dark:border-white/10">
-                <button className="w-full flex items-center justify-center gap-2 p-3 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-100 transition-colors font-bold border border-red-500/30">
-                  <LogOut size={18} /> Sign Out
-                </button>
-              </div>
-            </motion.div>
-          </>
-        )}
-      </AnimatePresence>
+      {/* Bottom Navigation */}
+      <div className="fixed bottom-6 left-1/2 -translate-x-1/2 w-[90%] max-w-sm rounded-[2rem] p-2 flex items-center justify-around z-50 shadow-2xl border backdrop-blur-xl
+        dark:bg-[#111623]/90 dark:border-[#1C2235]
+        bg-white/90 border-gray-100"
+      >
+        <button className="flex flex-col items-center gap-1.5 px-4 py-2 text-[#7B85FE] dark:text-[#7B85FE]">
+          <div className="relative">
+            <Home size={22} strokeWidth={2.5} />
+            <div className="absolute -inset-2 bg-indigo-500/20 rounded-full -z-10 blur-[2px]"></div>
+          </div>
+          <span className="text-[10px] font-bold tracking-wider">HOME</span>
+        </button>
+        <button className="flex flex-col items-center gap-1.5 px-4 py-2 text-gray-500 hover:text-gray-400 transition-colors">
+          <BookOpen size={22} strokeWidth={2} />
+          <span className="text-[10px] font-bold tracking-wider">STUDY</span>
+        </button>
+        <button className="flex flex-col items-center gap-1.5 px-4 py-2 text-gray-500 hover:text-gray-400 transition-colors">
+          <UserIcon size={22} strokeWidth={2} />
+          <span className="text-[10px] font-bold tracking-wider">PROFILE</span>
+        </button>
+      </div>
     </div>
   );
 }
