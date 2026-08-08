@@ -133,92 +133,89 @@ export default function App() {
     setIsNameModalOpen(false);
   };
 
-  // Fetch global config from server on mount & poll every 5s for live multi-user sync
+  // Fetch global config from Firestore on mount for live multi-user sync
   useEffect(() => {
-    const fetchGlobalConfig = async () => {
-      try {
-        const res = await fetch('/api/config');
-        if (res.ok) {
-          const data = await res.json();
-          if (data.ownerConfig) {
-            setOwnerConfig(data.ownerConfig);
-            localStorage.setItem('app_owner_config', JSON.stringify(data.ownerConfig));
+    let unsubscribe = () => {};
+    import('./firebase').then(({ db }) => {
+      import('firebase/firestore').then(({ doc, onSnapshot, setDoc }) => {
+        const configRef = doc(db, 'config', 'global');
+        unsubscribe = onSnapshot(configRef, (docSnap) => {
+          if (docSnap.exists()) {
+            const data = docSnap.data();
+            if (data.ownerConfig) {
+              setOwnerConfig(data.ownerConfig);
+              localStorage.setItem('app_owner_config', JSON.stringify(data.ownerConfig));
+            }
+            if (data.modules && Array.isArray(data.modules)) {
+              setModules(data.modules);
+              localStorage.setItem('app_modules', JSON.stringify(data.modules));
+            }
+            setIsConfigLoaded(true);
+          } else {
+            // Seed initial data if it doesn't exist
+            setDoc(configRef, {
+              ownerConfig: DEFAULT_OWNER,
+              modules: INITIAL_MODULES,
+              updatedAt: Date.now()
+            }).then(() => setIsConfigLoaded(true))
+              .catch(err => {
+                console.error("Failed to seed config", err);
+                setIsConfigLoaded(true);
+              });
           }
-          if (data.modules && Array.isArray(data.modules)) {
-            setModules(data.modules);
-            localStorage.setItem('app_modules', JSON.stringify(data.modules));
-          }
-        }
-      } catch (err) {
-        console.warn('Could not fetch remote global config:', err);
-      } finally {
-        setIsConfigLoaded(true);
-      }
-    };
+        }, (err) => {
+          console.warn('Could not listen to remote global config:', err);
+          setIsConfigLoaded(true);
+        });
+      });
+    });
 
-    fetchGlobalConfig();
-    const interval = setInterval(fetchGlobalConfig, 5000);
-    return () => clearInterval(interval);
+    return () => unsubscribe();
   }, []);
 
   const handleSaveOwnerConfig = async (newConfig: OwnerConfig) => {
     setOwnerConfig(newConfig);
     localStorage.setItem('app_owner_config', JSON.stringify(newConfig));
 
-    try {
-      await fetch('/api/admin/owner', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ownerConfig: newConfig,
-          pin: newConfig.adminPin || ownerConfig.adminPin || '7777',
-        }),
+    import('./firebase').then(({ db }) => {
+      import('firebase/firestore').then(({ doc, setDoc }) => {
+        const configRef = doc(db, 'config', 'global');
+        setDoc(configRef, { ownerConfig: newConfig, updatedAt: Date.now() }, { merge: true }).catch(err => {
+          console.error('Failed to sync owner config to Firestore:', err);
+        });
       });
-    } catch (err) {
-      console.error('Failed to sync owner config to server:', err);
-    }
+    });
   };
 
   const handleSaveModules = async (newModules: AppModule[]) => {
     setModules(newModules);
     localStorage.setItem('app_modules', JSON.stringify(newModules));
 
-    try {
-      await fetch('/api/admin/modules', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          modules: newModules,
-          pin: ownerConfig.adminPin || '7777',
-        }),
+    import('./firebase').then(({ db }) => {
+      import('firebase/firestore').then(({ doc, setDoc }) => {
+        const configRef = doc(db, 'config', 'global');
+        setDoc(configRef, { modules: newModules, updatedAt: Date.now() }, { merge: true }).catch(err => {
+          console.error('Failed to sync modules to Firestore:', err);
+        });
       });
-    } catch (err) {
-      console.error('Failed to sync modules to server:', err);
-    }
+    });
   };
 
   const handleResetDefaults = async () => {
     if (confirm('Are you sure you want to reset modules and owner settings to default for ALL users?')) {
-      try {
-        const res = await fetch('/api/admin/reset', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pin: ownerConfig.adminPin || '7777' }),
+      setModules(INITIAL_MODULES);
+      setOwnerConfig(DEFAULT_OWNER);
+      localStorage.setItem('app_modules', JSON.stringify(INITIAL_MODULES));
+      localStorage.setItem('app_owner_config', JSON.stringify(DEFAULT_OWNER));
+
+      import('./firebase').then(({ db }) => {
+        import('firebase/firestore').then(({ doc, setDoc }) => {
+          const configRef = doc(db, 'config', 'global');
+          setDoc(configRef, { modules: INITIAL_MODULES, ownerConfig: DEFAULT_OWNER, updatedAt: Date.now() }).catch(err => {
+            console.error('Failed to reset config in Firestore:', err);
+          });
         });
-        const data = await res.json();
-        if (res.ok && data.success) {
-          setModules(data.modules);
-          setOwnerConfig(data.ownerConfig);
-          localStorage.setItem('app_modules', JSON.stringify(data.modules));
-          localStorage.setItem('app_owner_config', JSON.stringify(data.ownerConfig));
-        } else {
-          setModules(INITIAL_MODULES);
-          setOwnerConfig(DEFAULT_OWNER);
-        }
-      } catch (err) {
-        setModules(INITIAL_MODULES);
-        setOwnerConfig(DEFAULT_OWNER);
-      }
+      });
     }
   };
 
