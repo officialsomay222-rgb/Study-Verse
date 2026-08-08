@@ -130,12 +130,90 @@ export default function App() {
     setIsNameModalOpen(false);
   };
 
-  const handleResetDefaults = () => {
-    if (confirm('Are you sure you want to reset modules and owner settings to default?')) {
-      setModules(INITIAL_MODULES);
-      setOwnerConfig(DEFAULT_OWNER);
-      localStorage.removeItem('app_modules');
-      localStorage.removeItem('app_owner_config');
+  // Fetch global config from server on mount & poll every 5s for live multi-user sync
+  useEffect(() => {
+    const fetchGlobalConfig = async () => {
+      try {
+        const res = await fetch('/api/config');
+        if (res.ok) {
+          const data = await res.json();
+          if (data.ownerConfig) {
+            setOwnerConfig(data.ownerConfig);
+            localStorage.setItem('app_owner_config', JSON.stringify(data.ownerConfig));
+          }
+          if (data.modules && Array.isArray(data.modules)) {
+            setModules(data.modules);
+            localStorage.setItem('app_modules', JSON.stringify(data.modules));
+          }
+        }
+      } catch (err) {
+        console.warn('Could not fetch remote global config:', err);
+      }
+    };
+
+    fetchGlobalConfig();
+    const interval = setInterval(fetchGlobalConfig, 5000);
+    return () => clearInterval(interval);
+  }, []);
+
+  const handleSaveOwnerConfig = async (newConfig: OwnerConfig) => {
+    setOwnerConfig(newConfig);
+    localStorage.setItem('app_owner_config', JSON.stringify(newConfig));
+
+    try {
+      await fetch('/api/admin/owner', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ownerConfig: newConfig,
+          pin: newConfig.adminPin || ownerConfig.adminPin || '7777',
+        }),
+      });
+    } catch (err) {
+      console.error('Failed to sync owner config to server:', err);
+    }
+  };
+
+  const handleSaveModules = async (newModules: AppModule[]) => {
+    setModules(newModules);
+    localStorage.setItem('app_modules', JSON.stringify(newModules));
+
+    try {
+      await fetch('/api/admin/modules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          modules: newModules,
+          pin: ownerConfig.adminPin || '7777',
+        }),
+      });
+    } catch (err) {
+      console.error('Failed to sync modules to server:', err);
+    }
+  };
+
+  const handleResetDefaults = async () => {
+    if (confirm('Are you sure you want to reset modules and owner settings to default for ALL users?')) {
+      try {
+        const res = await fetch('/api/admin/reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin: ownerConfig.adminPin || '7777' }),
+        });
+        const data = await res.json();
+        if (res.ok && data.success) {
+          setModules(data.modules);
+          setOwnerConfig(data.ownerConfig);
+          localStorage.setItem('app_modules', JSON.stringify(data.modules));
+          localStorage.setItem('app_owner_config', JSON.stringify(data.ownerConfig));
+        } else {
+          setModules(INITIAL_MODULES);
+          setOwnerConfig(DEFAULT_OWNER);
+        }
+      } catch (err) {
+        setModules(INITIAL_MODULES);
+        setOwnerConfig(DEFAULT_OWNER);
+      }
     }
   };
 
@@ -185,8 +263,8 @@ export default function App() {
       <AdminPanel
         modules={modules}
         ownerConfig={ownerConfig}
-        onSaveModules={setModules}
-        onSaveOwnerConfig={setOwnerConfig}
+        onSaveModules={handleSaveModules}
+        onSaveOwnerConfig={handleSaveOwnerConfig}
         onResetDefaults={handleResetDefaults}
         onClose={handleCloseAdmin}
         isDark={isDark}

@@ -73,16 +73,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const moduleImageFileRef = useRef<HTMLInputElement>(null);
 
   // Handle PIN Unlock
-  const handlePinSubmit = (e: React.FormEvent) => {
+  const handlePinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const currentPin = ownerConfig.adminPin || '7777';
-    if (enteredPin.trim() === currentPin) {
-      setIsAuthenticated(true);
-      sessionStorage.setItem('admin_authenticated', 'true');
-      setPinError('');
-    } else {
-      setPinError('Incorrect Admin PIN. Access Denied!');
-      setEnteredPin('');
+    try {
+      const res = await fetch('/api/admin/verify-pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: enteredPin.trim() }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setIsAuthenticated(true);
+        sessionStorage.setItem('admin_authenticated', 'true');
+        setPinError('');
+      } else {
+        setPinError('Incorrect Admin PIN. Access Denied!');
+        setEnteredPin('');
+      }
+    } catch (err) {
+      if (enteredPin.trim() === currentPin) {
+        setIsAuthenticated(true);
+        sessionStorage.setItem('admin_authenticated', 'true');
+        setPinError('');
+      } else {
+        setPinError('Incorrect Admin PIN. Access Denied!');
+        setEnteredPin('');
+      }
     }
   };
 
