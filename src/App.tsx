@@ -53,6 +53,9 @@ export default function App() {
     return DEFAULT_OWNER;
   });
 
+  // Loading state for global config
+  const [isConfigLoaded, setIsConfigLoaded] = useState<boolean>(false);
+
   // Modules state
   const [modules, setModules] = useState<AppModule[]>(() => {
     const saved = localStorage.getItem('app_modules');
@@ -148,6 +151,8 @@ export default function App() {
         }
       } catch (err) {
         console.warn('Could not fetch remote global config:', err);
+      } finally {
+        setIsConfigLoaded(true);
       }
     };
 
@@ -256,6 +261,14 @@ export default function App() {
       );
     });
   };
+
+  if (!isConfigLoaded) {
+    return (
+      <div className={`min-h-screen flex items-center justify-center ${isDark ? 'bg-[#090C15] text-white' : 'bg-gray-50 text-gray-900'}`}>
+        <div className="w-12 h-12 border-4 border-indigo-500/30 border-t-indigo-500 rounded-full animate-spin"></div>
+      </div>
+    );
+  }
 
   // If Admin Panel is requested via URL /admin or #admin
   if (isAdminView) {

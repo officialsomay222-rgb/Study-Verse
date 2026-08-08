@@ -68,9 +68,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     imageUrl: '',
   });
 
+  const [isPublishing, setIsPublishing] = useState(false);
+  const [publishSuccess, setPublishSuccess] = useState(false);
+
   // File Input Refs
   const ownerAvatarFileRef = useRef<HTMLInputElement>(null);
   const moduleImageFileRef = useRef<HTMLInputElement>(null);
+
+  const handlePublishToPublic = async () => {
+    setIsPublishing(true);
+    try {
+      const res = await fetch('/api/admin/publish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: ownerConfig.adminPin || '7777' }),
+      });
+      if (res.ok) {
+        setPublishSuccess(true);
+        setTimeout(() => setPublishSuccess(false), 3000);
+      } else {
+        alert('Failed to publish changes to public server.');
+      }
+    } catch (err) {
+      alert('Error occurred while publishing to public.');
+    } finally {
+      setIsPublishing(false);
+    }
+  };
 
   // Handle PIN Unlock
   const handlePinSubmit = async (e: React.FormEvent) => {
@@ -314,6 +338,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
           <div className="flex items-center gap-2">
             <button
+              onClick={handlePublishToPublic}
+              disabled={isPublishing}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shadow-md active:scale-95 ${
+                publishSuccess
+                  ? 'bg-green-500/20 text-green-400 border border-green-500/30'
+                  : 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-500/20'
+              }`}
+            >
+              {isPublishing ? (
+                <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
+              ) : publishSuccess ? (
+                <Check size={14} />
+              ) : (
+                <Upload size={14} />
+              )}
+              {publishSuccess ? 'Published!' : 'Publish to Public'}
+            </button>
+            <button
               onClick={() => {
                 sessionStorage.removeItem('admin_authenticated');
                 setIsAuthenticated(false);
@@ -504,12 +546,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             {/* Modules Grid List */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {modules.map((mod) => (
+              {modules.map((mod, index) => (
                 <div
                   key={mod.id}
                   className={`p-4 rounded-[1.5rem] border ${
                     isDark ? 'bg-[#111623] border-[#1C2235]' : 'bg-white border-gray-200'
-                  } flex items-center justify-between gap-3 shadow-sm hover:shadow-md transition-all`}
+                  } flex items-center justify-between gap-3 shadow-sm hover:shadow-md transition-all animate-in fade-in slide-in-from-bottom-4 duration-500`}
+                  style={{ animationDelay: `${index * 50}ms`, animationFillMode: 'both' }}
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-12 h-12 rounded-xl bg-indigo-500/10 flex items-center justify-center shrink-0 overflow-hidden">
