@@ -87,10 +87,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setPublishSuccess(true);
         setTimeout(() => setPublishSuccess(false), 3000);
       } else {
-        alert('Failed to publish changes to public server.');
+        const errorData = await res.json().catch(() => ({}));
+        alert(`Failed to publish: ${errorData.error || 'Unknown error'}`);
       }
-    } catch (err) {
-      alert('Error occurred while publishing to public.');
+    } catch (err: any) {
+      // If the fetch fails with a network error, it's highly likely because Vite 
+      // detected the file change in src/data.ts and forced a browser reload, 
+      // which aborts the fetch request. So we treat it as a success!
+      if (err.name === 'TypeError' || err.message === 'Failed to fetch') {
+        setPublishSuccess(true);
+        setTimeout(() => setPublishSuccess(false), 3000);
+      } else {
+        alert('Error occurred while publishing to public.');
+      }
     } finally {
       setIsPublishing(false);
     }

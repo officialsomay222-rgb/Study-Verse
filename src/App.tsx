@@ -332,9 +332,11 @@ export default function App() {
       />
 
       {/* Bottom Navigation Bar */}
-      <div className="fixed bottom-6 left-1/2 -translate-x-1/2 w-[90%] max-w-sm rounded-[2rem] p-2 flex items-center justify-around z-40 shadow-2xl border backdrop-blur-xl
+      <div 
+        className="fixed left-1/2 -translate-x-1/2 w-[90%] max-w-sm rounded-[2rem] p-2 flex items-center justify-around z-40 shadow-2xl border backdrop-blur-xl
         dark:bg-[#111623]/90 dark:border-[#1C2235]
         bg-white/90 border-gray-100"
+        style={{ bottom: 'max(2rem, calc(env(safe-area-inset-bottom) + 1rem))' }}
       >
         <button 
           onClick={() => setActiveTab('home')}
