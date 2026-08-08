@@ -375,7 +375,7 @@ export default function App() {
         className="fixed left-1/2 -translate-x-1/2 w-[95%] sm:w-[90%] max-w-sm rounded-[2rem] p-2 flex items-center justify-around z-40 shadow-2xl border backdrop-blur-xl
         dark:bg-[#111623]/90 dark:border-[#1C2235]
         bg-white/90 border-gray-100"
-        style={{ bottom: 'max(2.5rem, calc(env(safe-area-inset-bottom) + 1.5rem))' }}
+        style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 2px)' }}
       >
         <button 
           onClick={() => setActiveTab('home')}

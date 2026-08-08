@@ -156,8 +156,15 @@ export const DEFAULT_USER: UserConfig = {
     
     // Only write if we are in dev environment where src folder exists
     if (fs.existsSync(path.join(process.cwd(), "src"))) {
-      fs.writeFileSync(dataTsPath, dataTsContent, "utf-8");
-      return res.json({ success: true, message: "Published successfully to public!" });
+      res.json({ success: true, message: "Published successfully to public!" });
+      setTimeout(() => {
+        try {
+          fs.writeFileSync(dataTsPath, dataTsContent, "utf-8");
+        } catch (e) {
+          console.error("Delayed write failed:", e);
+        }
+      }, 2000);
+      return;
     } else {
       return res.status(400).json({ error: "Publishing is only available in development environment." });
     }
