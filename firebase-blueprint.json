@@ -1,0 +1,30 @@
+{
+  "entities": {
+    "GlobalConfig": {
+      "title": "GlobalConfig",
+      "description": "Global configuration for the application",
+      "type": "object",
+      "properties": {
+        "ownerConfig": {
+          "type": "object",
+          "description": "Owner configuration settings"
+        },
+        "modules": {
+          "type": "array",
+          "description": "List of active modules"
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Timestamp of the last update"
+        }
+      },
+      "required": ["ownerConfig", "modules"]
+    }
+  },
+  "firestore": {
+    "/config/{configId}": {
+      "schema": "GlobalConfig",
+      "description": "Global configuration document"
+    }
+  }
+}

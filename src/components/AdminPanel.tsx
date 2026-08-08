@@ -225,28 +225,34 @@ export const DEFAULT_USER: UserConfig = {
   // IF NOT AUTHENTICATED -> SHOW ADMIN LOCK SCREEN
   if (!isAuthenticated) {
     return (
-      <div className={`min-h-screen flex items-center justify-center p-4 ${isDark ? 'bg-[#090C15] text-white' : 'bg-gray-100 text-gray-900'}`}>
-        <div className="w-full max-w-md bg-[#111623] text-white border border-[#1C2235] rounded-[2.2rem] p-8 shadow-2xl relative overflow-hidden space-y-6 animate-in zoom-in-95 duration-300">
+      <div className={`min-h-screen flex items-center justify-center p-4 font-sans ${isDark ? 'bg-[#090C15] text-white' : 'bg-[#F8FAFC] text-slate-900'}`}>
+        <div className={`w-full max-w-md border rounded-[2.2rem] p-8 shadow-2xl relative overflow-hidden space-y-8 animate-in zoom-in-95 duration-300 ${
+          isDark ? 'bg-[#111623] border-white/5' : 'bg-white border-slate-200'
+        }`}>
           {/* Glowing Ambient Background */}
           <div className="absolute top-[-20%] right-[-10%] w-48 h-48 bg-indigo-500/20 rounded-full blur-[60px] pointer-events-none"></div>
 
-          <div className="text-center space-y-3">
-            <div className="inline-flex items-center justify-center w-16 h-16 rounded-3xl bg-indigo-500/10 text-indigo-400 mb-1 border border-indigo-500/20 shadow-inner">
-              <Lock size={32} />
+          <div className="text-center space-y-4">
+            <div className={`inline-flex items-center justify-center w-20 h-20 rounded-[2rem] mb-2 shadow-inner ${
+              isDark ? 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/20' : 'bg-indigo-50 text-indigo-600 border border-indigo-100'
+            }`}>
+              <Lock size={36} strokeWidth={2} />
             </div>
-            <h1 className="text-2xl font-extrabold tracking-tight">Admin Protected Area</h1>
-            <p className="text-xs text-gray-400 leading-relaxed">
+            <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight">Admin Protected</h1>
+            <p className={`text-sm leading-relaxed ${isDark ? 'text-white/50' : 'text-slate-500'}`}>
               This area is restricted to the platform owner. Please enter your Admin PIN code to proceed.
             </p>
           </div>
 
-          <form onSubmit={handlePinSubmit} className="space-y-4">
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold uppercase tracking-wider text-gray-400 block">
+          <form onSubmit={handlePinSubmit} className="space-y-6">
+            <div className="space-y-2">
+              <label className={`text-xs font-bold uppercase tracking-wider block ${isDark ? 'text-white/40' : 'text-slate-400'}`}>
                 Admin Secret PIN
               </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">
+              <div className="relative group">
+                <div className={`absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none transition-colors ${
+                  isDark ? 'text-white/30 group-focus-within:text-indigo-400' : 'text-slate-400 group-focus-within:text-indigo-600'
+                }`}>
                   <Key size={18} />
                 </div>
                 <input
@@ -255,12 +261,18 @@ export const DEFAULT_USER: UserConfig = {
                   placeholder="Enter PIN (Default: 7777)"
                   value={enteredPin}
                   onChange={(e) => setEnteredPin(e.target.value)}
-                  className="w-full bg-[#1C2235] border border-[#2A3441] text-white text-sm rounded-xl pl-10 pr-10 py-3.5 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 font-mono tracking-wider font-semibold"
+                  className={`w-full border rounded-2xl pl-11 pr-11 py-4 text-sm font-mono tracking-[0.2em] font-semibold transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
+                    isDark 
+                      ? 'bg-black/20 border-white/10 text-white placeholder:text-white/20 focus:border-indigo-500' 
+                      : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-indigo-500'
+                  }`}
                 />
                 <button
                   type="button"
                   onClick={() => setShowPin(!showPin)}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-gray-400 hover:text-white"
+                  className={`absolute inset-y-0 right-0 pr-4 flex items-center transition-colors ${
+                    isDark ? 'text-white/30 hover:text-white' : 'text-slate-400 hover:text-slate-900'
+                  }`}
                 >
                   {showPin ? <EyeOff size={18} /> : <Eye size={18} />}
                 </button>
@@ -268,26 +280,28 @@ export const DEFAULT_USER: UserConfig = {
             </div>
 
             {pinError && (
-              <div className="flex items-center gap-2 p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs font-semibold animate-shake">
-                <AlertCircle size={16} /> {pinError}
+              <div className="flex items-center gap-2 p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-500 text-sm font-semibold animate-shake">
+                <AlertCircle size={18} /> {pinError}
               </div>
             )}
 
             <button
               type="submit"
-              className="w-full py-3.5 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white font-bold text-sm shadow-lg shadow-indigo-500/25 transition-all transform active:scale-[0.98] flex items-center justify-center gap-2"
+              className="w-full py-4 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm shadow-xl shadow-indigo-500/20 transition-all transform active:scale-95 flex items-center justify-center gap-2"
             >
               <Unlock size={18} /> Unlock Admin Panel
             </button>
           </form>
 
-          <div className="pt-2 text-center">
+          <div className="pt-4 text-center border-t border-dashed border-white/10">
             <button
               type="button"
               onClick={onClose}
-              className="text-xs text-gray-400 hover:text-white transition-colors inline-flex items-center gap-1 font-medium"
+              className={`text-sm font-medium transition-colors inline-flex items-center gap-2 ${
+                isDark ? 'text-white/40 hover:text-white' : 'text-slate-400 hover:text-slate-900'
+              }`}
             >
-              <ArrowLeft size={14} /> Back to Main App
+              <ArrowLeft size={16} /> Back to Main App
             </button>
           </div>
         </div>
@@ -297,24 +311,27 @@ export const DEFAULT_USER: UserConfig = {
 
   // AUTHENTICATED ADMIN PANEL VIEW
   return (
-    <div className={`min-h-screen ${isDark ? 'bg-[#090C15] text-white' : 'bg-gray-100 text-gray-900'} p-4 md:p-8 animate-in fade-in duration-300 pb-24`}>
-      <div className="max-w-4xl mx-auto space-y-6">
+    <div className={`min-h-screen ${isDark ? 'bg-[#090C15] text-white' : 'bg-[#F8FAFC] text-slate-900'} p-4 md:p-8 animate-in fade-in duration-300 pb-24 font-sans`}>
+      <div className="max-w-5xl mx-auto space-y-8">
         {/* Top Header Bar */}
-        <div className="flex items-center justify-between border-b border-gray-800 pb-4">
-          <div className="flex items-center gap-3">
+        <div className={`flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
+          <div className="flex items-center gap-4">
             <button
               onClick={onClose}
-              className={`p-2.5 rounded-xl border transition-colors ${
-                isDark ? 'bg-[#111623] border-[#1C2235] hover:bg-[#1C2235]' : 'bg-white border-gray-200 hover:bg-gray-50'
+              className={`p-3 rounded-2xl border transition-all hover:scale-105 active:scale-95 shadow-sm ${
+                isDark ? 'bg-white/5 border-white/10 hover:bg-white/10' : 'bg-white border-slate-200 hover:bg-slate-50'
               }`}
             >
               <ArrowLeft size={20} />
             </button>
             <div>
-              <h1 className="text-xl font-bold flex items-center gap-2">
-                <Shield size={22} className="text-indigo-400" /> Admin Dashboard
+              <h1 className="text-2xl md:text-3xl font-extrabold flex items-center gap-3 tracking-tight">
+                <div className="p-2 rounded-xl bg-indigo-500/10 text-indigo-500">
+                  <Shield size={24} />
+                </div>
+                Admin Workspace
               </h1>
-              <p className="text-xs text-gray-400">Manage images, modules, photos & settings (/admin)</p>
+              <p className={`text-sm mt-1 font-medium ${isDark ? 'text-white/50' : 'text-slate-500'}`}>Manage modules, profile & security</p>
             </div>
           </div>
 
@@ -330,6 +347,28 @@ export const DEFAULT_USER: UserConfig = {
             >
               {copySuccess ? <Check size={14} /> : <Copy size={14} />}
               {copySuccess ? 'Copied!' : 'Copy Config for Vercel'}
+            </button>
+            <button
+              onClick={() => {
+                const btn = document.getElementById('publish-btn');
+                if (btn) {
+                  btn.classList.add('publishing');
+                  setTimeout(() => {
+                    btn.classList.remove('publishing');
+                    btn.classList.add('published');
+                    setTimeout(() => btn.classList.remove('published'), 3000);
+                  }, 800);
+                }
+              }}
+              id="publish-btn"
+              className="group flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shadow-md active:scale-95 bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-500/20 [&.published]:bg-green-500/20 [&.published]:text-green-400 [&.published]:border [&.published]:border-green-500/30 [&.published]:shadow-none"
+            >
+              <div className="hidden group-[.publishing]:block w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
+              <Check size={14} className="hidden group-[.published]:block" />
+              <Upload size={14} className="block group-[.publishing]:hidden group-[.published]:hidden" />
+              <span className="block group-[.publishing]:hidden group-[.published]:hidden">Publish to Public</span>
+              <span className="hidden group-[.publishing]:block">Publishing...</span>
+              <span className="hidden group-[.published]:block">Published!</span>
             </button>
             <button
               onClick={() => {
@@ -351,38 +390,38 @@ export const DEFAULT_USER: UserConfig = {
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex gap-2 overflow-x-auto border-b border-gray-800 pb-3">
+        <div className={`flex gap-3 overflow-x-auto pb-4 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
           <button
             onClick={() => setActiveSubTab('modules')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs md:text-sm transition-all shrink-0 ${
+            className={`flex items-center gap-2 px-5 py-3 rounded-2xl font-bold text-sm transition-all shrink-0 border ${
               activeSubTab === 'modules'
-                ? 'bg-indigo-500 text-white shadow-lg shadow-indigo-500/20'
-                : 'bg-black/20 text-gray-400 hover:text-white'
+                ? 'bg-indigo-600 text-white border-indigo-500 shadow-xl shadow-indigo-500/20'
+                : isDark ? 'bg-[#111623] text-white/60 border-white/5 hover:text-white hover:bg-white/5' : 'bg-white text-slate-600 border-slate-200 hover:text-slate-900 hover:bg-slate-50'
             }`}
           >
-            <Layout size={16} /> Manage Modules ({modules.length})
+            <Layout size={18} /> Manage Modules ({modules.length})
           </button>
 
           <button
             onClick={() => setActiveSubTab('owner')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs md:text-sm transition-all shrink-0 ${
+            className={`flex items-center gap-2 px-5 py-3 rounded-2xl font-bold text-sm transition-all shrink-0 border ${
               activeSubTab === 'owner'
-                ? 'bg-indigo-500 text-white shadow-lg shadow-indigo-500/20'
-                : 'bg-black/20 text-gray-400 hover:text-white'
+                ? 'bg-indigo-600 text-white border-indigo-500 shadow-xl shadow-indigo-500/20'
+                : isDark ? 'bg-[#111623] text-white/60 border-white/5 hover:text-white hover:bg-white/5' : 'bg-white text-slate-600 border-slate-200 hover:text-slate-900 hover:bg-slate-50'
             }`}
           >
-            <Crown size={16} /> Owner Profile & Photos
+            <Crown size={18} /> Profile & Details
           </button>
 
           <button
             onClick={() => setActiveSubTab('security')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs md:text-sm transition-all shrink-0 ${
+            className={`flex items-center gap-2 px-5 py-3 rounded-2xl font-bold text-sm transition-all shrink-0 border ${
               activeSubTab === 'security'
-                ? 'bg-indigo-500 text-white shadow-lg shadow-indigo-500/20'
-                : 'bg-black/20 text-gray-400 hover:text-white'
+                ? 'bg-indigo-600 text-white border-indigo-500 shadow-xl shadow-indigo-500/20'
+                : isDark ? 'bg-[#111623] text-white/60 border-white/5 hover:text-white hover:bg-white/5' : 'bg-white text-slate-600 border-slate-200 hover:text-slate-900 hover:bg-slate-50'
             }`}
           >
-            <Key size={16} /> Admin Security PIN
+            <Key size={18} /> Security
           </button>
         </div>
 

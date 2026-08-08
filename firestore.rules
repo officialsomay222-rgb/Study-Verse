@@ -1,0 +1,14 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Config
+    match /config/{configId} {
+      allow read: if true;
+      allow write: if true; // In a real app, this should be restricted. For this demo with client-side PIN, we allow writes.
+    }
+    
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
