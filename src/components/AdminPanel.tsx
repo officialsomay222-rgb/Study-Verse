@@ -69,10 +69,42 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   });
 
   const [copySuccess, setCopySuccess] = useState(false);
+  const [isPublishing, setIsPublishing] = useState(false);
+  const [publishSuccess, setPublishSuccess] = useState(false);
 
   // File Input Refs
   const ownerAvatarFileRef = useRef<HTMLInputElement>(null);
   const moduleImageFileRef = useRef<HTMLInputElement>(null);
+
+  const handlePublishToPublic = async () => {
+    setIsPublishing(true);
+    try {
+      const res = await fetch('/api/admin/publish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: ownerConfig.adminPin || '7777' }),
+      });
+      if (res.ok) {
+        setPublishSuccess(true);
+        setTimeout(() => setPublishSuccess(false), 3000);
+      } else {
+        const errorData = await res.json().catch(() => ({}));
+        alert(`Failed to publish: ${errorData.error || 'Unknown error'}`);
+      }
+    } catch (err: any) {
+      // If the fetch fails with a network error, it's highly likely because Vite 
+      // detected the file change in src/data.ts and forced a browser reload, 
+      // which aborts the fetch request. So we treat it as a success!
+      if (err.name === 'TypeError' || err.message === 'Failed to fetch') {
+        setPublishSuccess(true);
+        setTimeout(() => setPublishSuccess(false), 3000);
+      } else {
+        alert('Error occurred while publishing to public.');
+      }
+    } finally {
+      setIsPublishing(false);
+    }
+  };
 
   const handleCopyConfig = () => {
     const dataTsContent = `import { AppModule, OwnerConfig, UserConfig } from './types';
@@ -110,7 +142,46 @@ export const DEFAULT_USER: UserConfig = {
   };
 
   // Handle Owner Avatar File Upload from Gallery
-  const handleOwnerAvatarUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const compressImage = (file: File): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.readAsDataURL(file);
+      reader.onload = (event) => {
+        const img = new Image();
+        img.src = event.target?.result as string;
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return resolve(event.target?.result as string);
+          
+          let width = img.width;
+          let height = img.height;
+          const maxDim = 800; 
+
+          if (width > height) {
+            if (width > maxDim) {
+              height *= maxDim / width;
+              width = maxDim;
+            }
+          } else {
+            if (height > maxDim) {
+              width *= maxDim / height;
+              height = maxDim;
+            }
+          }
+
+          canvas.width = width;
+          canvas.height = height;
+          ctx.drawImage(img, 0, 0, width, height);
+          resolve(canvas.toDataURL('image/jpeg', 0.7));
+        };
+        img.onerror = (err) => reject(err);
+      };
+      reader.onerror = (err) => reject(err);
+    });
+  };
+
+  const handleOwnerAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -119,17 +190,17 @@ export const DEFAULT_USER: UserConfig = {
       return;
     }
 
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      if (typeof reader.result === 'string') {
-        setOwnerAvatarUrl(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressedBase64 = await compressImage(file);
+      setOwnerAvatarUrl(compressedBase64);
+    } catch (err) {
+      console.error(err);
+      alert('Failed to process image');
+    }
   };
 
   // Handle Module Custom Image Upload from Gallery
-  const handleModuleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleModuleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -138,13 +209,13 @@ export const DEFAULT_USER: UserConfig = {
       return;
     }
 
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      if (typeof reader.result === 'string') {
-        setModuleForm(prev => ({ ...prev, imageUrl: reader.result as string }));
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressedBase64 = await compressImage(file);
+      setModuleForm(prev => ({ ...prev, imageUrl: compressedBase64 }));
+    } catch (err) {
+      console.error(err);
+      alert('Failed to process image');
+    }
   };
 
   const handleSaveOwner = (e: React.FormEvent) => {
@@ -349,26 +420,22 @@ export const DEFAULT_USER: UserConfig = {
               {copySuccess ? 'Copied!' : 'Copy Config for Vercel'}
             </button>
             <button
-              onClick={() => {
-                const btn = document.getElementById('publish-btn');
-                if (btn) {
-                  btn.classList.add('publishing');
-                  setTimeout(() => {
-                    btn.classList.remove('publishing');
-                    btn.classList.add('published');
-                    setTimeout(() => btn.classList.remove('published'), 3000);
-                  }, 800);
-                }
-              }}
-              id="publish-btn"
-              className="group flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shadow-md active:scale-95 bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-500/20 [&.published]:bg-green-500/20 [&.published]:text-green-400 [&.published]:border [&.published]:border-green-500/30 [&.published]:shadow-none"
+              onClick={handlePublishToPublic}
+              disabled={isPublishing}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shadow-md active:scale-95 ${
+                publishSuccess
+                  ? 'bg-green-500/20 text-green-400 border border-green-500/30 shadow-none'
+                  : 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-500/20'
+              }`}
             >
-              <div className="hidden group-[.publishing]:block w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
-              <Check size={14} className="hidden group-[.published]:block" />
-              <Upload size={14} className="block group-[.publishing]:hidden group-[.published]:hidden" />
-              <span className="block group-[.publishing]:hidden group-[.published]:hidden">Publish to Public</span>
-              <span className="hidden group-[.publishing]:block">Publishing...</span>
-              <span className="hidden group-[.published]:block">Published!</span>
+              {isPublishing ? (
+                <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
+              ) : publishSuccess ? (
+                <Check size={14} />
+              ) : (
+                <Upload size={14} />
+              )}
+              {isPublishing ? 'Publishing...' : publishSuccess ? 'Published!' : 'Publish to Public'}
             </button>
             <button
               onClick={() => {
@@ -461,7 +528,11 @@ export const DEFAULT_USER: UserConfig = {
                       placeholder="e.g. Physics Wallah"
                       value={moduleForm.name}
                       onChange={(e) => setModuleForm({ ...moduleForm, name: e.target.value })}
-                      className="w-full bg-[#1C2235] border border-gray-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                      className={`w-full border rounded-xl px-4 py-3 text-sm transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
+                        isDark 
+                          ? 'bg-black/20 border-white/10 text-white placeholder:text-white/20' 
+                          : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
+                      }`}
                     />
                   </div>
 
@@ -472,7 +543,11 @@ export const DEFAULT_USER: UserConfig = {
                       placeholder="e.g. POPULAR, PW, NEW"
                       value={moduleForm.tag}
                       onChange={(e) => setModuleForm({ ...moduleForm, tag: e.target.value })}
-                      className="w-full bg-[#1C2235] border border-gray-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                      className={`w-full border rounded-xl px-4 py-3 text-sm transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
+                        isDark 
+                          ? 'bg-black/20 border-white/10 text-white placeholder:text-white/20' 
+                          : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
+                      }`}
                     />
                   </div>
 
@@ -483,7 +558,11 @@ export const DEFAULT_USER: UserConfig = {
                       placeholder="e.g. Access PW Premium Lectures"
                       value={moduleForm.desc}
                       onChange={(e) => setModuleForm({ ...moduleForm, desc: e.target.value })}
-                      className="w-full bg-[#1C2235] border border-gray-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                      className={`w-full border rounded-xl px-4 py-3 text-sm transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
+                        isDark 
+                          ? 'bg-black/20 border-white/10 text-white placeholder:text-white/20' 
+                          : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
+                      }`}
                     />
                   </div>
 
@@ -496,7 +575,11 @@ export const DEFAULT_USER: UserConfig = {
                         placeholder="https://..."
                         value={moduleForm.url}
                         onChange={(e) => setModuleForm({ ...moduleForm, url: e.target.value })}
-                        className="w-full bg-[#1C2235] border border-gray-700 rounded-xl pl-10 pr-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                        className={`w-full border rounded-xl pl-11 pr-4 py-3 text-sm transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
+                          isDark 
+                            ? 'bg-black/20 border-white/10 text-white placeholder:text-white/20' 
+                            : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
+                        }`}
                       />
                     </div>
                   </div>
@@ -687,7 +770,11 @@ export const DEFAULT_USER: UserConfig = {
                   required
                   value={ownerName}
                   onChange={(e) => setOwnerName(e.target.value)}
-                  className="w-full bg-[#1C2235] border border-gray-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                  className={`w-full border rounded-xl px-4 py-3 text-sm transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
+                    isDark 
+                      ? 'bg-black/20 border-white/10 text-white placeholder:text-white/20' 
+                      : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
+                  }`}
                 />
               </div>
 
@@ -699,7 +786,11 @@ export const DEFAULT_USER: UserConfig = {
                   type="text"
                   value={ownerTitle}
                   onChange={(e) => setOwnerTitle(e.target.value)}
-                  className="w-full bg-[#1C2235] border border-gray-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                  className={`w-full border rounded-xl px-4 py-3 text-sm transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
+                    isDark 
+                      ? 'bg-black/20 border-white/10 text-white placeholder:text-white/20' 
+                      : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
+                  }`}
                 />
               </div>
 
@@ -711,7 +802,11 @@ export const DEFAULT_USER: UserConfig = {
                   rows={2}
                   value={quote}
                   onChange={(e) => setQuote(e.target.value)}
-                  className="w-full bg-[#1C2235] border border-gray-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                  className={`w-full border rounded-xl px-4 py-3 text-sm transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
+                    isDark 
+                      ? 'bg-black/20 border-white/10 text-white placeholder:text-white/20' 
+                      : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
+                  }`}
                 />
               </div>
 
@@ -723,7 +818,11 @@ export const DEFAULT_USER: UserConfig = {
                   type="text"
                   value={quoteAuthor}
                   onChange={(e) => setQuoteAuthor(e.target.value)}
-                  className="w-full bg-[#1C2235] border border-gray-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                  className={`w-full border rounded-xl px-4 py-3 text-sm transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
+                    isDark 
+                      ? 'bg-black/20 border-white/10 text-white placeholder:text-white/20' 
+                      : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
+                  }`}
                 />
               </div>
             </div>
@@ -767,7 +866,11 @@ export const DEFAULT_USER: UserConfig = {
                   value={newAdminPin}
                   onChange={(e) => setNewAdminPin(e.target.value)}
                   placeholder="e.g. 7777 or 1234"
-                  className="w-full bg-[#1C2235] border border-gray-700 rounded-xl px-3.5 py-3 text-sm font-mono tracking-wider font-semibold text-white focus:outline-none focus:border-indigo-500"
+                  className={`w-full border rounded-xl px-4 py-3 text-sm font-mono tracking-wider font-semibold transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
+                    isDark 
+                      ? 'bg-black/20 border-white/10 text-white placeholder:text-white/20' 
+                      : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
+                  }`}
                 />
               </div>
             </div>

@@ -177,6 +177,19 @@ export default function App() {
     setOwnerConfig(newConfig);
     localStorage.setItem('app_owner_config', JSON.stringify(newConfig));
 
+    try {
+      await fetch('/api/admin/owner', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ownerConfig: newConfig,
+          pin: newConfig.adminPin || ownerConfig.adminPin || '7777',
+        }),
+      });
+    } catch (err) {
+      console.error('Failed to sync owner config to server:', err);
+    }
+
     import('./firebase').then(({ db }) => {
       import('firebase/firestore').then(({ doc, setDoc }) => {
         const configRef = doc(db, 'config', 'global');
@@ -191,6 +204,19 @@ export default function App() {
     setModules(newModules);
     localStorage.setItem('app_modules', JSON.stringify(newModules));
 
+    try {
+      await fetch('/api/admin/modules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          modules: newModules,
+          pin: ownerConfig.adminPin || '7777',
+        }),
+      });
+    } catch (err) {
+      console.error('Failed to sync modules to server:', err);
+    }
+
     import('./firebase').then(({ db }) => {
       import('firebase/firestore').then(({ doc, setDoc }) => {
         const configRef = doc(db, 'config', 'global');
@@ -203,10 +229,26 @@ export default function App() {
 
   const handleResetDefaults = async () => {
     if (confirm('Are you sure you want to reset modules and owner settings to default for ALL users?')) {
-      setModules(INITIAL_MODULES);
-      setOwnerConfig(DEFAULT_OWNER);
-      localStorage.setItem('app_modules', JSON.stringify(INITIAL_MODULES));
-      localStorage.setItem('app_owner_config', JSON.stringify(DEFAULT_OWNER));
+      try {
+        const res = await fetch('/api/admin/reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin: ownerConfig.adminPin || '7777' }),
+        });
+        const data = await res.json();
+        if (res.ok && data.success) {
+          setModules(data.modules);
+          setOwnerConfig(data.ownerConfig);
+          localStorage.setItem('app_modules', JSON.stringify(data.modules));
+          localStorage.setItem('app_owner_config', JSON.stringify(data.ownerConfig));
+        } else {
+          setModules(INITIAL_MODULES);
+          setOwnerConfig(DEFAULT_OWNER);
+        }
+      } catch (err) {
+        setModules(INITIAL_MODULES);
+        setOwnerConfig(DEFAULT_OWNER);
+      }
 
       import('./firebase').then(({ db }) => {
         import('firebase/firestore').then(({ doc, setDoc }) => {
