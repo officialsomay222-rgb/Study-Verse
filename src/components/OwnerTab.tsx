@@ -10,7 +10,7 @@ interface OwnerTabProps {
 
 export const OwnerTab: React.FC<OwnerTabProps> = ({ ownerConfig, isDark }) => {
   return (
-    <main className="px-5 mt-4 space-y-6 pb-8 animate-in fade-in zoom-in-95 duration-300">
+    <main className="px-5 mt-4 space-y-6 pb-32 animate-in fade-in zoom-in-95 duration-300">
       <style>{`
         @keyframes float {
           0%, 100% { transform: translateY(0px); }

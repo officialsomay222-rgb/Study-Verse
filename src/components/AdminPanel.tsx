@@ -4,7 +4,7 @@ import {
 } from '../types';
 import {
   Plus, Trash2, Edit2, Check, ArrowLeft, Image as ImageIcon,
-  Link as LinkIcon, RefreshCw, Layout, Crown, Sparkles, Shield, Lock, Unlock, Upload, Key, Eye, EyeOff, AlertCircle
+  Link as LinkIcon, RefreshCw, Layout, Crown, Sparkles, Shield, Lock, Unlock, Upload, Key, Eye, EyeOff, AlertCircle, Copy
 } from 'lucide-react';
 import { ImageWithFallback } from './ImageWithFallback';
 
@@ -70,10 +70,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const [isPublishing, setIsPublishing] = useState(false);
   const [publishSuccess, setPublishSuccess] = useState(false);
+  const [copySuccess, setCopySuccess] = useState(false);
 
   // File Input Refs
   const ownerAvatarFileRef = useRef<HTMLInputElement>(null);
   const moduleImageFileRef = useRef<HTMLInputElement>(null);
+
+  const handleCopyConfig = () => {
+    const dataTsContent = `import { AppModule, OwnerConfig, UserConfig } from './types';
+
+export const INITIAL_MODULES: AppModule[] = ${JSON.stringify(modules, null, 2)};
+
+export const DEFAULT_OWNER: OwnerConfig = ${JSON.stringify(ownerConfig, null, 2)};
+
+export const DEFAULT_USER: UserConfig = {
+  name: '',
+  avatarUrl: '',
+  isFirstTime: true,
+};
+`;
+    navigator.clipboard.writeText(dataTsContent).then(() => {
+      setCopySuccess(true);
+      setTimeout(() => setCopySuccess(false), 3000);
+    }).catch(err => {
+      alert("Failed to copy. Please check your browser permissions.");
+    });
+  };
 
   const handlePublishToPublic = async () => {
     setIsPublishing(true);
@@ -346,6 +368,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              onClick={handleCopyConfig}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shadow-md active:scale-95 ${
+                copySuccess
+                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                  : 'bg-[#111623] border border-indigo-500/30 text-indigo-400 hover:bg-indigo-500/10'
+              }`}
+              title="Copy configuration code for Vercel deployment"
+            >
+              {copySuccess ? <Check size={14} /> : <Copy size={14} />}
+              {copySuccess ? 'Copied!' : 'Copy Config for Vercel'}
+            </button>
             <button
               onClick={handlePublishToPublic}
               disabled={isPublishing}

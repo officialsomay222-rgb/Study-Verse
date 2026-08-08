@@ -19,7 +19,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   const displayName = user.name.trim() || 'Student User';
 
   return (
-    <main className="px-5 mt-4 space-y-6 pb-12 animate-in fade-in zoom-in-95 duration-300">
+    <main className="px-5 mt-4 space-y-6 pb-32 animate-in fade-in zoom-in-95 duration-300">
       {/* Clean Profile Header */}
       <div className={`p-6 rounded-[2rem] text-center relative overflow-hidden transition-all ${
         isDark ? 'bg-[#111623] border border-[#1C2235]' : 'bg-white border border-gray-100 shadow-md'

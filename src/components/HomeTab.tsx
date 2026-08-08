@@ -38,7 +38,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   isDark,
 }) => {
   return (
-    <main className="px-5 mt-4 space-y-8 animate-in fade-in zoom-in-95 duration-300">
+    <main className="px-5 mt-4 space-y-8 pb-32 animate-in fade-in zoom-in-95 duration-300">
       {/* Welcome Card */}
       <div className={`relative overflow-hidden rounded-[1.75rem] p-6 ${
         isDark ? 'bg-[#111623] border border-[#1C2235]' : 'bg-white shadow-md border border-gray-100'
