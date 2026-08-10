@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Home, User as UserIcon } from 'lucide-react';
+import { Home, User as UserIcon, X, ExternalLink, RefreshCw } from 'lucide-react';
 import { AppModule, OwnerConfig, UserConfig } from './types';
 import { INITIAL_MODULES, DEFAULT_OWNER, DEFAULT_USER } from './data';
 import { Header } from './components/Header';
@@ -9,6 +9,7 @@ import { ProfileTab } from './components/ProfileTab';
 import { AdminPanel } from './components/AdminPanel';
 import { NameSetupModal } from './components/NameSetupModal';
 import { ImageWithFallback } from './components/ImageWithFallback';
+import { AIChat } from './components/AIChat';
 
 export default function App() {
   // Theme state
@@ -19,6 +20,7 @@ export default function App() {
 
   // Active tab state
   const [activeTab, setActiveTab] = useState<'home' | 'owner' | 'profile'>('home');
+  const [activeAIModule, setActiveAIModule] = useState<AppModule | null>(null);
 
   // Route / Admin state
   const [isAdminView, setIsAdminView] = useState<boolean>(() => {
@@ -68,6 +70,23 @@ export default function App() {
     }
     return INITIAL_MODULES;
   });
+
+  // Sync with Backend API to get live configuration on mount
+  useEffect(() => {
+    fetch('/api/config')
+      .then(res => res.json())
+      .then(data => {
+        if (data.ownerConfig) {
+          setOwnerConfig(data.ownerConfig);
+          localStorage.setItem('app_owner_config', JSON.stringify(data.ownerConfig));
+        }
+        if (data.modules && Array.isArray(data.modules)) {
+          setModules(data.modules);
+          localStorage.setItem('app_modules', JSON.stringify(data.modules));
+        }
+      })
+      .catch(err => console.error("Failed to fetch live config:", err));
+  }, []);
 
   // Name setup modal state
   const [isNameModalOpen, setIsNameModalOpen] = useState<boolean>(user.isFirstTime || !user.name);
@@ -342,6 +361,7 @@ export default function App() {
           modules={modules}
           ownerConfig={ownerConfig}
           isDark={isDark}
+          onOpenAIChat={(mod) => setActiveAIModule(mod)}
         />
       )}
 
@@ -372,10 +392,12 @@ export default function App() {
 
       {/* Bottom Navigation Bar */}
       <div 
-        className="fixed left-1/2 -translate-x-1/2 w-[95%] sm:w-[90%] max-w-sm rounded-[2rem] p-2 flex items-center justify-around z-40 shadow-2xl border backdrop-blur-xl
+        className={`fixed left-1/2 -translate-x-1/2 w-[95%] sm:w-[90%] max-w-sm rounded-[2rem] p-2 flex items-center justify-around z-40 shadow-2xl border backdrop-blur-xl transition-all ${
+          activeAIModule ? 'translate-y-24 opacity-0 pointer-events-none' : 'translate-y-0 opacity-100'
+        }
         dark:bg-[#111623]/90 dark:border-[#1C2235]
-        bg-white/90 border-gray-100"
-        style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 2px)' }}
+        bg-white/90 border-gray-100`}
+        style={{ bottom: '2px' }}
       >
         <button 
           onClick={() => setActiveTab('home')}
@@ -424,6 +446,17 @@ export default function App() {
           <span className={`text-[10px] font-bold tracking-wider ${activeTab === 'profile' ? 'opacity-100' : 'opacity-70'}`}>PROFILE</span>
         </button>
       </div>
+      {/* AI Chat Overlay */}
+      {activeAIModule && (
+        <AIChat
+          module={activeAIModule}
+          isDark={isDark}
+          onClose={() => setActiveAIModule(null)}
+          userAvatar={user.avatarUrl}
+          ownerAvatar={ownerConfig.avatarUrl}
+        />
+      )}
+
     </div>
   );
 }

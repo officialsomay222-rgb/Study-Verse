@@ -11,6 +11,7 @@ interface HomeTabProps {
   modules: AppModule[];
   ownerConfig: OwnerConfig;
   isDark: boolean;
+  onOpenAIChat?: (module: AppModule) => void;
 }
 
 // Icon mapper helper
@@ -36,6 +37,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   modules,
   ownerConfig,
   isDark,
+  onOpenAIChat,
 }) => {
   return (
     <main className="px-5 mt-4 space-y-8 pb-32 animate-in fade-in zoom-in-95 duration-300">
@@ -85,18 +87,11 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         <div className="grid grid-cols-2 gap-3.5">
           {modules.map((mod) => {
             const IconComp = getIconComponent(mod.iconName);
-            return (
-              <a
-                href={mod.url || '#'}
-                key={mod.id}
-                target={mod.url ? "_blank" : undefined}
-                rel={mod.url ? "noopener noreferrer" : undefined}
-                className={`group block p-4 rounded-[1.5rem] relative overflow-hidden transition-all duration-300 hover:-translate-y-1 active:scale-95 ${
-                  isDark
-                    ? 'bg-[#111623] border border-[#1C2235] hover:bg-[#161C2C] hover:border-[#2A3441] shadow-lg shadow-black/20 hover:shadow-indigo-500/10'
-                    : 'bg-white border border-gray-100 shadow-sm hover:shadow-md hover:border-indigo-100'
-                }`}
-              >
+            
+            const isAIModule = mod.name.toLowerCase().includes('ai') || mod.id === 1;
+            
+            const innerContent = (
+              <>
                 <div className="flex items-start justify-between mb-4">
                   {mod.imageUrl ? (
                     <div className="w-14 h-14 rounded-2xl overflow-hidden shadow-inner shrink-0">
@@ -112,7 +107,6 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                       <IconComp size={28} strokeWidth={1.5} />
                     </div>
                   )}
-
                   <span className={`px-2.5 py-1 rounded-md text-[9px] font-extrabold tracking-wider text-white shadow-sm ${mod.tagBg || 'bg-indigo-600'}`}>
                     {mod.tag}
                   </span>
@@ -135,6 +129,36 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                     </React.Fragment>
                   ))}
                 </p>
+              </>
+            );
+
+            const className = `w-full text-left group block p-4 rounded-[1.5rem] relative overflow-hidden transition-all duration-300 hover:-translate-y-1 active:scale-95 ${
+              isDark
+                ? 'bg-[#111623] border border-[#1C2235] hover:bg-[#161C2C] hover:border-[#2A3441] shadow-lg shadow-black/20 hover:shadow-indigo-500/10'
+                : 'bg-white border border-gray-100 shadow-sm hover:shadow-md hover:border-indigo-100'
+            }`;
+
+            if (isAIModule && !mod.url) {
+              return (
+                <button
+                  key={mod.id}
+                  onClick={() => onOpenAIChat?.(mod)}
+                  className={className}
+                >
+                  {innerContent}
+                </button>
+              );
+            }
+
+            return (
+              <a
+                key={mod.id}
+                href={mod.url || '#'}
+                target={mod.url ? "_blank" : undefined}
+                rel={mod.url ? "noopener noreferrer" : undefined}
+                className={className}
+              >
+                {innerContent}
               </a>
             );
           })}

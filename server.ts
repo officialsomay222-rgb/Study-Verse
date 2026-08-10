@@ -129,6 +129,41 @@ app.post("/api/admin/reset", (req, res) => {
   return res.status(500).json({ error: "Failed to reset configuration" });
 });
 
+import { GoogleGenAI } from "@google/genai";
+
+const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY || '' });
+
+app.post("/api/chat", async (req, res) => {
+  try {
+    const { message, history } = req.body;
+    
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(500).json({ error: "Gemini API key is not configured on the server." });
+    }
+
+    const formattedHistory = history.map((msg: any) => ({
+      role: msg.role === 'user' ? 'user' : 'model',
+      parts: [{ text: msg.text }]
+    }));
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.5-flash-lite',
+      contents: [
+        ...formattedHistory,
+        { role: 'user', parts: [{ text: message }] }
+      ],
+      config: {
+        systemInstruction: "You are an advanced AI Study Bot. You act as a personal tutor to help the student learn effectively. Answer educational questions, explain concepts clearly, and adapt to the student's learning needs. Keep your answers concise and helpful."
+      }
+    });
+
+    res.json({ text: response.text });
+  } catch (error) {
+    console.error("Chat API Error:", error);
+    res.status(500).json({ error: "Failed to process chat request." });
+  }
+});
+
 // Admin publish endpoint: Writes current store config to src/data.ts for public persistence
 app.post("/api/admin/publish", (req, res) => {
   const { pin } = req.body;

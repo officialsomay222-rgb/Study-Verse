@@ -3,7 +3,7 @@ import { AppModule, OwnerConfig, UserConfig } from './types';
 export const INITIAL_MODULES: AppModule[] = [
   {
     "id": 1,
-    "name": "Ratna BhAi",
+    "name": "Manus AI",
     "desc": "Your 24/7 AI Tutor",
     "tag": "POPULAR",
     "tagBg": "bg-[#5B63E6]",

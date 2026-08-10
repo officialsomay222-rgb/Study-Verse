@@ -156,7 +156,7 @@ export const DEFAULT_USER: UserConfig = {
           
           let width = img.width;
           let height = img.height;
-          const maxDim = 800; 
+          const maxDim = 400;
 
           if (width > height) {
             if (width > maxDim) {
@@ -173,7 +173,7 @@ export const DEFAULT_USER: UserConfig = {
           canvas.width = width;
           canvas.height = height;
           ctx.drawImage(img, 0, 0, width, height);
-          resolve(canvas.toDataURL('image/jpeg', 0.7));
+          resolve(canvas.toDataURL('image/jpeg', 0.5));
         };
         img.onerror = (err) => reject(err);
       };
