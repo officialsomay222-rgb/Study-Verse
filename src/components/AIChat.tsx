@@ -1,4 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { ArrowUp,  User, Bot, X } from 'lucide-react';
 import { WebGLCanvas, WebGLCanvasRef } from './WebGLCanvas';
 import { ImageWithFallback } from './ImageWithFallback';
@@ -174,7 +176,9 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
                   ? 'bg-[#1C2235] text-gray-100 rounded-bl-sm border border-[#2A3441]'
                   : 'bg-white border border-gray-100 text-gray-800 rounded-bl-sm'
             }`}>
-              <p className="text-[14px] leading-[1.6] whitespace-pre-wrap">{msg.text}</p>
+              <div className="markdown-body text-[15.5px] leading-[1.7]">
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.text}</ReactMarkdown>
+              </div>
             </div>
           </div>
         ))}
