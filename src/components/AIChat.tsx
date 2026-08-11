@@ -86,8 +86,10 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
     <>
   
 
-    <div className={`fixed inset-0 z-[100] flex flex-col transition-all duration-300 ${isDark ? 'bg-black/20' : 'bg-black/10'}`}>
-      <div className={`flex items-center justify-between px-5 py-4 border-b ${isDark ? 'border-white/10 bg-[#090C15]/90' : 'border-gray-200 bg-white/90'} backdrop-blur-md shadow-sm sticky top-0 z-10`}>
+    <div className={`fixed inset-0 z-[100] flex flex-col transition-all duration-300 ${isDark ? 'bg-black/30 backdrop-blur-md' : 'bg-black/20 backdrop-blur-md'}`}>
+      <div 
+        style={{ paddingTop: 'max(env(safe-area-inset-top), 16px)' }}
+        className={`flex items-center justify-between px-5 pb-4 border-b ${isDark ? 'border-white/10 bg-[#090C15]/90' : 'border-gray-200 bg-white/90'} backdrop-blur-md shadow-sm sticky top-0 z-10`}>
         <div className="flex items-center gap-3">
           {module.imageUrl ? (
             <div className="w-10 h-10 rounded-2xl overflow-hidden shadow-sm shrink-0">
@@ -146,7 +148,9 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
         <div ref={messagesEndRef} />
       </div>
 
-      <div className="absolute bottom-0 left-0 right-0 p-4 pb-6 mb-safe z-20 pointer-events-none">
+      <div 
+        style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 24px)' }}
+        className="absolute bottom-0 left-0 right-0 p-4 z-20 pointer-events-none">
         <form 
           style={{ pointerEvents: "auto", borderRadius: input.length > 40 ? "24px" : "50px" }}
           onSubmit={handleSend} 
