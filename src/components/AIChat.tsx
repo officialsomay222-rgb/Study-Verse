@@ -48,6 +48,14 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
     scrollToBottom();
   }, [messages]);
 
+  useEffect(() => {
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, []);
+
+
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!input.trim() || isLoading) return;
@@ -114,7 +122,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
       </div>
 
       
-      <div className="absolute inset-0 z-0 pointer-events-none">
+      <div className="fixed top-0 left-0 w-screen h-[100lvh] z-0 pointer-events-none">
         <WebGLCanvas ref={webGLRef} config={{ waveSpeed: 0.6, waveThickness: 1, waveGlow: 1, particleSpeed: 1 }} />
       </div>
       
