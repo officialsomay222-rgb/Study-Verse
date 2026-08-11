@@ -76,6 +76,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
 
   useEffect(() => {
     document.body.style.overflow = 'hidden';
+    document.body.style.overscrollBehavior = 'none';
     
     const handleResize = () => {
       if (window.visualViewport) {
@@ -95,6 +96,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
     
     return () => {
       document.body.style.overflow = '';
+      document.body.style.overscrollBehavior = '';
       if (window.visualViewport) {
         window.visualViewport.removeEventListener('resize', handleResize);
       } else {
@@ -144,9 +146,9 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
     <>
   
 
-    <div className="fixed inset-0 z-[100] overscroll-none touch-none">
-      <div className={`absolute inset-0 transition-all duration-300 ${isDark ? "bg-[#090C15]/50 backdrop-blur-[40px]" : "bg-[#f4f6f9]/60 backdrop-blur-[40px]"}`}></div>
-      <div className="absolute top-0 left-0 w-full flex flex-col" style={{ height: viewportHeight ? `${viewportHeight}px` : "100dvh" }}>
+    <div className="fixed inset-0 z-[100] overflow-hidden overscroll-none">
+      <div className={`absolute inset-0 transition-all duration-300 ${isDark ? "bg-[#090C15]" : "bg-[#ffffff]"}`}></div>
+      <div className="absolute top-0 left-0 w-full flex flex-col" style={{ height: viewportHeight ? `${viewportHeight}px` : "100%" }}>
       <div 
         style={{ paddingTop: 'max(env(safe-area-inset-top), 16px)' }}
         className="flex items-center justify-between px-4 pb-2 sticky top-0 z-10"
@@ -221,14 +223,14 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
       </div>
 
       
-      <div className="fixed top-0 left-0 w-screen h-[100lvh] z-0 pointer-events-none">
+      <div className="absolute inset-0 w-full h-full z-0 pointer-events-none">
         <WebGLCanvas ref={webGLRef} config={{ waveSpeed: 0.6, waveThickness: 1, waveGlow: 1, particleSpeed: 1 }} />
         
       </div>
       
 
 
-      <div className="flex-1 overflow-y-auto touch-pan-y overscroll-none overscroll-y-none relative z-10 p-5 pb-32 space-y-5 scroll-smooth" style={{ WebkitOverflowScrolling: 'touch' }}>
+      <div className="flex-1 overflow-y-auto overscroll-none relative z-10 p-5 pb-32 space-y-5 scroll-smooth" style={{ WebkitOverflowScrolling: 'touch' }}>
         {messages.map((msg) => (
           <div key={msg.id} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} w-full max-w-5xl mx-auto`}>
             <div className={`px-5 py-3.5 rounded-[1.25rem] ${msg.role === 'user' ? 'max-w-[85%]' : 'max-w-full w-full'} shadow-sm ${
