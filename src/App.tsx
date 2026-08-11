@@ -453,6 +453,7 @@ export default function App() {
           isDark={isDark}
           onClose={() => setActiveAIModule(null)}
           userAvatar={user.avatarUrl}
+          userName={user.name}
           ownerAvatar={ownerConfig.avatarUrl}
         />
       )}

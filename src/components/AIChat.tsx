@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { ArrowUp,  User, Bot, X } from 'lucide-react';
+import { ArrowUp, User, Bot, X, ArrowLeft, MoreVertical, Paperclip } from 'lucide-react';
 import { WebGLCanvas, WebGLCanvasRef } from './WebGLCanvas';
 import { ImageWithFallback } from './ImageWithFallback';
 
@@ -14,6 +14,7 @@ interface Message {
 import { AppModule } from '../types';
 
 interface AIChatProps {
+  userName: string;
   module: AppModule;
   isDark: boolean;
   onClose: () => void;
@@ -21,7 +22,7 @@ interface AIChatProps {
   ownerAvatar: string;
 }
 
-export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAvatar, ownerAvatar }) => {
+export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAvatar, ownerAvatar, userName }) => {
   const [messages, setMessages] = useState<Message[]>([
     { id: '1', role: 'model', text: `Hello! I am ${module.name}. I am an advanced AI Study Bot. How can I help you today?` }
   ]);
@@ -106,6 +107,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          userName: userName,
           message: userMessage.text,
           history: messages.map(m => ({ role: m.role, text: m.text }))
         })
@@ -131,31 +133,54 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
   
 
     <div className="fixed inset-0 z-[100]">
-      <div className={`absolute inset-0 transition-all duration-300 ${isDark ? "bg-black/30 backdrop-blur-md" : "bg-black/20 backdrop-blur-md"}`}></div>
+      <div className={`absolute inset-0 transition-all duration-300 ${isDark ? "bg-[#090C15]/50 backdrop-blur-[40px]" : "bg-[#f4f6f9]/60 backdrop-blur-[40px]"}`}></div>
       <div className="absolute top-0 left-0 w-full flex flex-col" style={{ height: viewportHeight ? `${viewportHeight}px` : "100dvh" }}>
       <div 
         style={{ paddingTop: 'max(env(safe-area-inset-top), 16px)' }}
-        className={`flex items-center justify-between px-5 pb-4 border-b ${isDark ? 'border-white/10 bg-[#090C15]/90' : 'border-gray-200 bg-white/90'} backdrop-blur-md shadow-sm sticky top-0 z-10`}>
-        <div className="flex items-center gap-3">
+        className="flex items-center justify-between px-4 pb-2 sticky top-0 z-10"
+      >
+        {/* Left Circle (Back/Close) */}
+        <button
+          onClick={onClose}
+          className={`w-11 h-11 rounded-full flex items-center justify-center backdrop-blur-xl transition-all active:scale-95 ${
+            isDark 
+              ? 'bg-[#1C2235]/80 text-gray-200 border border-white/5 shadow-[0_4px_20px_rgba(0,0,0,0.3)]' 
+              : 'bg-white/80 text-gray-700 border border-gray-200/60 shadow-[0_4px_20px_rgba(0,0,0,0.06)]'
+          }`}
+        >
+          <ArrowLeft size={22} strokeWidth={2.5} />
+        </button>
+
+        {/* Center Capsule */}
+        <div className={`flex-1 mx-3 flex items-center gap-3 pl-[1px] pr-4 py-[1px] rounded-full backdrop-blur-xl transition-all ${
+          isDark
+            ? 'bg-[#1C2235]/80 border border-white/5 shadow-[0_4px_20px_rgba(0,0,0,0.3)]'
+            : 'bg-white/80 border border-gray-200/60 shadow-[0_4px_20px_rgba(0,0,0,0.06)]'
+        }`}>
           {module.imageUrl ? (
-            <div className="w-10 h-10 rounded-2xl overflow-hidden shadow-sm shrink-0">
+            <div className="w-[40px] h-[40px] rounded-full overflow-hidden shrink-0 shadow-sm">
               <ImageWithFallback src={module.imageUrl} alt={module.name} fallbackText={module.name.substring(0, 1)} className="w-full h-full object-cover" />
             </div>
           ) : (
-            <div className="w-10 h-10 rounded-2xl bg-indigo-500 flex items-center justify-center text-white shadow-sm shrink-0">
+            <div className="w-[40px] h-[40px] rounded-full bg-gradient-to-tr from-indigo-500 to-purple-500 flex items-center justify-center text-white shrink-0 shadow-sm">
               <Bot size={20} />
             </div>
           )}
-          <div>
-            <h2 className={`font-extrabold text-base leading-tight ${isDark ? 'text-white' : 'text-gray-900'}`}>{module.name}</h2>
-            <p className={`text-[11px] font-medium ${isDark ? 'text-indigo-400' : 'text-indigo-600'}`}>AI Study Bot</p>
+          <div className="flex flex-col justify-center">
+            <h2 className={`font-bold text-[14.5px] leading-tight ${isDark ? 'text-white' : 'text-gray-900'}`}>{module.name}</h2>
+            <p className={`text-[11px] font-medium leading-tight ${isDark ? 'text-indigo-400' : 'text-indigo-600'}`}>online</p>
           </div>
         </div>
+
+        {/* Right Circle (Options) */}
         <button
-          onClick={onClose}
-          className={`p-2 rounded-xl transition-all active:scale-95 ${isDark ? 'hover:bg-white/10 text-gray-300' : 'hover:bg-gray-100 text-gray-600'}`}
+          className={`w-11 h-11 rounded-full flex items-center justify-center backdrop-blur-xl transition-all active:scale-95 ${
+            isDark 
+              ? 'bg-[#1C2235]/80 text-gray-200 border border-white/5 shadow-[0_4px_20px_rgba(0,0,0,0.3)]' 
+              : 'bg-white/80 text-gray-700 border border-gray-200/60 shadow-[0_4px_20px_rgba(0,0,0,0.06)]'
+          }`}
         >
-          <X size={22} strokeWidth={2.5} />
+          <MoreVertical size={22} strokeWidth={2.5} />
         </button>
       </div>
 
@@ -168,13 +193,13 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
 
       <div className="flex-1 overflow-y-auto relative z-10 p-5 pb-32 space-y-5 scroll-smooth">
         {messages.map((msg) => (
-          <div key={msg.id} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} max-w-3xl mx-auto`}>
-            <div className={`px-5 py-3.5 rounded-[1.25rem] max-w-[85%] shadow-sm ${
+          <div key={msg.id} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} w-full max-w-5xl mx-auto`}>
+            <div className={`px-5 py-3.5 rounded-[1.25rem] ${msg.role === 'user' ? 'max-w-[85%]' : 'max-w-full w-full'} shadow-sm ${
               msg.role === 'user'
                 ? 'bg-gradient-to-tr from-indigo-600 to-indigo-500 text-white rounded-br-sm'
                 : isDark
-                  ? 'bg-[#1C2235] text-gray-100 rounded-bl-sm border border-[#2A3441]'
-                  : 'bg-white border border-gray-100 text-gray-800 rounded-bl-sm'
+                  ? 'bg-transparent text-gray-100 !shadow-none !px-2'
+                  : 'bg-transparent text-gray-900 !shadow-none !px-2'
             }`}>
               <div className="markdown-body text-[15.5px] leading-[1.7]">
                 <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.text}</ReactMarkdown>
@@ -183,8 +208,8 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
           </div>
         ))}
         {isLoading && (
-          <div className="flex justify-start max-w-3xl mx-auto">
-            <div className={`px-5 py-4 rounded-[1.25rem] ${isDark ? 'bg-[#1C2235] border border-[#2A3441]' : 'bg-white border border-gray-100 shadow-sm'} rounded-bl-sm`}>
+          <div className="flex justify-start w-full max-w-5xl mx-auto">
+            <div className={`px-5 py-4 ${isDark ? 'bg-transparent' : 'bg-transparent'} rounded-bl-sm`}>
               <div className="flex gap-1.5">
                 <div className="w-2 h-2 bg-indigo-400 rounded-full animate-bounce"></div>
                 <div className="w-2 h-2 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '0.15s' }}></div>
@@ -202,27 +227,31 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
         <form 
           style={{ pointerEvents: "auto", borderRadius: input.length > 40 ? "24px" : "50px" }}
           onSubmit={handleSend} 
-          className={`max-w-[600px] mx-auto relative flex items-center w-full min-h-[72px] ${isDark ? 'bg-[#2b2d31]/70 backdrop-blur-xl border border-white/10' : 'bg-white/70 backdrop-blur-xl border border-gray-200'} px-6 sm:px-8 shadow-[0_10px_25px_rgba(0,0,0,0.08)] transition-all duration-300`}
-          
+          className={`max-w-[700px] mx-auto relative flex items-center gap-2 w-full min-h-[64px] sm:min-h-[72px] ${isDark ? 'bg-[#1C2235]/90 border-indigo-500/30' : 'bg-white/90 border-indigo-500/30'} backdrop-blur-2xl border pl-2 pr-2 shadow-[0_0_30px_rgba(99,102,241,0.2)] ring-1 ring-indigo-500/20 transition-all duration-300`}
         >
+          <button type="button" className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center shrink-0 transition-all ${isDark ? 'text-gray-400 hover:text-gray-200 hover:bg-white/5' : 'text-gray-500 hover:text-gray-700 hover:bg-gray-100'}`}>
+            <Paperclip size={22} strokeWidth={2} />
+          </button>
+          
           <input
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Message..."
+            placeholder="Message"
             disabled={isLoading}
-            className={`w-full bg-transparent border-none outline-none text-[20px] sm:text-[24px] font-normal ${isDark ? 'text-[#e3e3e3] placeholder:text-[#8f9298]' : 'text-gray-900 placeholder:text-gray-400'} pr-12`}
+            className={`flex-1 bg-transparent border-none outline-none text-[17px] sm:text-[19px] font-normal ${isDark ? 'text-white placeholder:text-[#8f9298]' : 'text-gray-900 placeholder:text-gray-500'} py-2`}
           />
+
           <button
             type="submit"
             disabled={!input.trim() || isLoading}
-            className={`absolute right-3 sm:right-4 w-12 h-12 rounded-full flex items-center justify-center transition-all active:scale-95 ${
+            className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center shrink-0 transition-all active:scale-95 ${
               input.trim() && !isLoading
-                ? 'bg-indigo-600 text-white shadow-md hover:bg-indigo-700'
+                ? 'bg-[#007AFF] text-white shadow-md hover:bg-blue-600'
                 : 'bg-transparent text-gray-500'
             }`}
           >
-            <ArrowUp size={24} strokeWidth={2.5} className="" />
+            <ArrowUp size={24} strokeWidth={2.5} />
           </button>
         </form>
       </div>

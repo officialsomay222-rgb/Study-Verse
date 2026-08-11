@@ -134,7 +134,9 @@ const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY || '' });
 
 app.post("/api/chat", async (req, res) => {
   try {
-    const { message, history } = req.body;
+    const { message, history, userName } = req.body;
+    const aiName = "Manu";
+    const studentName = userName || "the student";
     
     if (!process.env.GEMINI_API_KEY) {
       return res.status(500).json({ error: "Gemini API key is not configured on the server." });
@@ -152,7 +154,7 @@ app.post("/api/chat", async (req, res) => {
         { role: 'user', parts: [{ text: message }] }
       ],
       config: {
-        systemInstruction: "You are an advanced AI Study Bot. You act as a personal tutor to help the student learn effectively. Provide highly professional, well-structured answers using Markdown. Use clear headings, bullet points, and **tables** wherever data, comparisons, or structured information is presented. Keep your tone encouraging and educational."
+        systemInstruction: `You are an advanced AI Study Bot named ${aiName}. You act as a personal tutor to help the student, named ${studentName}, learn effectively. Address the student by their name when appropriate. Provide highly detailed, extended, and comprehensive answers. Do not be artificially brief; explain concepts thoroughly and deeply. Provide highly professional, well-structured answers using Markdown. Use clear headings, bullet points, and **tables** wherever data, comparisons, or structured information is presented. Keep your tone encouraging and educational.`
       }
     });
 
