@@ -33,7 +33,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
     const timer = setTimeout(() => {
       if (webGLRef.current) {
         // center bottom relative to screen: x=0.5, y=0.85 (approx for bottom-32)
-        const yPos = 0.9;
+        const yPos = 0.15;
         webGLRef.current.triggerShockwave(0.5, yPos);
       }
     }, 100);
@@ -86,7 +86,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
     <>
   
 
-    <div className={`fixed inset-0 z-[100] flex flex-col transition-all duration-300 ${isDark ? 'bg-[#090C15]/80 backdrop-blur-sm' : 'bg-white/80 backdrop-blur-sm'}`}>
+    <div className={`fixed inset-0 z-[100] flex flex-col transition-all duration-300 ${isDark ? 'bg-black/20' : 'bg-black/10'}`}>
       <div className={`flex items-center justify-between px-5 py-4 border-b ${isDark ? 'border-white/10 bg-[#090C15]/90' : 'border-gray-200 bg-white/90'} backdrop-blur-md shadow-sm sticky top-0 z-10`}>
         <div className="flex items-center gap-3">
           {module.imageUrl ? (
@@ -118,7 +118,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
       
 
 
-      <div className="flex-1 overflow-y-auto relative z-10 p-5 space-y-5 scroll-smooth">
+      <div className="flex-1 overflow-y-auto relative z-10 p-5 pb-32 space-y-5 scroll-smooth">
         {messages.map((msg) => (
           <div key={msg.id} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} max-w-3xl mx-auto`}>
             <div className={`px-5 py-3.5 rounded-[1.25rem] max-w-[85%] shadow-sm ${
@@ -146,11 +146,12 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
         <div ref={messagesEndRef} />
       </div>
 
-      <div className="p-4 pb-6 mb-safe sticky bottom-0 z-10">
+      <div className="absolute bottom-0 left-0 right-0 p-4 pb-6 mb-safe z-20 pointer-events-none">
         <form 
+          style={{ pointerEvents: "auto", borderRadius: input.length > 40 ? "24px" : "50px" }}
           onSubmit={handleSend} 
-          className={`max-w-[600px] mx-auto relative flex items-center w-full min-h-[72px] ${isDark ? 'bg-[#2b2d31]' : 'bg-white border border-gray-200'} px-6 sm:px-8 shadow-[0_10px_25px_rgba(0,0,0,0.08)] transition-all duration-300`}
-          style={{ borderRadius: input.length > 40 ? '24px' : '50px' }}
+          className={`max-w-[600px] mx-auto relative flex items-center w-full min-h-[72px] ${isDark ? 'bg-[#2b2d31]/70 backdrop-blur-xl border border-white/10' : 'bg-white/70 backdrop-blur-xl border border-gray-200'} px-6 sm:px-8 shadow-[0_10px_25px_rgba(0,0,0,0.08)] transition-all duration-300`}
+          
         >
           <input
             type="text"
