@@ -230,7 +230,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
       
 
 
-      <div className="flex-1 overflow-y-auto overscroll-none relative z-10 p-5 pb-32 space-y-5 scroll-smooth" style={{ WebkitOverflowScrolling: 'touch' }}>
+      <div className="flex-1 overflow-y-auto relative z-10 p-5 pb-32 space-y-5" style={{ WebkitOverflowScrolling: 'touch' }}>
         {messages.map((msg) => (
           <div key={msg.id} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} w-full max-w-5xl mx-auto`}>
             <div className={`px-5 py-3.5 rounded-[1.25rem] ${msg.role === 'user' ? 'max-w-[85%]' : 'max-w-full w-full'} shadow-sm ${
