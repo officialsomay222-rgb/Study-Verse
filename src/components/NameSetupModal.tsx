@@ -77,8 +77,8 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 5 * 1024 * 1024) {
-      alert('Selected image size is too large. Please select a photo under 5MB.');
+    if (file.size > 20 * 1024 * 1024) {
+      alert('Selected image size is too large. Please select a photo under 20MB.');
       return;
     }
 

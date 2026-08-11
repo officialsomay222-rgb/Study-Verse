@@ -26,6 +26,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const [viewportHeight, setViewportHeight] = useState(typeof window !== "undefined" ? window.innerHeight : 0);
   const webGLRef = useRef<WebGLCanvasRef>(null);
 
   useEffect(() => {
@@ -48,12 +49,44 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
     scrollToBottom();
   }, [messages]);
 
+
   useEffect(() => {
     document.body.style.overflow = 'hidden';
+    document.body.style.position = 'fixed';
+    document.body.style.top = `-${window.scrollY}px`;
+    document.body.style.width = '100%';
+    
+    const handleResize = () => {
+      if (window.visualViewport) {
+        setViewportHeight(window.visualViewport.height);
+      } else {
+        setViewportHeight(window.innerHeight);
+      }
+    };
+    
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', handleResize);
+      handleResize();
+    } else {
+      window.addEventListener('resize', handleResize);
+      handleResize();
+    }
+    
     return () => {
       document.body.style.overflow = '';
+      const scrollY = document.body.style.top;
+      document.body.style.position = '';
+      document.body.style.top = '';
+      window.scrollTo(0, parseInt(scrollY || '0') * -1);
+      document.body.style.width = '';
+      if (window.visualViewport) {
+        window.visualViewport.removeEventListener('resize', handleResize);
+      } else {
+        window.removeEventListener('resize', handleResize);
+      }
     };
   }, []);
+
 
 
   const handleSend = async (e: React.FormEvent) => {
@@ -94,7 +127,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
     <>
   
 
-    <div className={`fixed inset-0 z-[100] flex flex-col transition-all duration-300 ${isDark ? 'bg-black/30 backdrop-blur-md' : 'bg-black/20 backdrop-blur-md'}`}>
+    <div className={`fixed top-0 left-0 w-full z-[100] flex flex-col transition-all duration-300 ${isDark ? "bg-black/30 backdrop-blur-md" : "bg-black/20 backdrop-blur-md"}`} style={{ height: viewportHeight ? `${viewportHeight}px` : "100dvh" }}>
       <div 
         style={{ paddingTop: 'max(env(safe-area-inset-top), 16px)' }}
         className={`flex items-center justify-between px-5 pb-4 border-b ${isDark ? 'border-white/10 bg-[#090C15]/90' : 'border-gray-200 bg-white/90'} backdrop-blur-md shadow-sm sticky top-0 z-10`}>
