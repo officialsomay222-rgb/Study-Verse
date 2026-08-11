@@ -1,9 +1,10 @@
 import React, { useState, useRef, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { ArrowUp, User, Bot, X, ArrowLeft, MoreVertical, Paperclip } from 'lucide-react';
+import { ArrowUp, User, Bot, X, ArrowLeft, MoreVertical, Plus, Mic } from 'lucide-react';
 import { WebGLCanvas, WebGLCanvasRef } from './WebGLCanvas';
 import { ImageWithFallback } from './ImageWithFallback';
+import { ParticleStar } from './ParticleStar';
 
 interface Message {
   id: string;
@@ -27,7 +28,24 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
     { id: '1', role: 'model', text: `Hello! I am ${module.name}. I am an advanced AI Study Bot. How can I help you today?` }
   ]);
   const [input, setInput] = useState('');
+  const [showAura, setShowAura] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto';
+      textareaRef.current.style.height = Math.min(textareaRef.current.scrollHeight, 120) + 'px';
+    }
+  }, [input]);
+
   const [isLoading, setIsLoading] = useState(false);
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
+  
+  const clearChat = () => {
+    setMessages([{ id: Date.now().toString(), role: 'model', text: `Hello! I am ${module.name}. I am an advanced AI Study Bot. How can I help you today?` }]);
+    setIsMenuOpen(false);
+  };
+
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [viewportHeight, setViewportHeight] = useState(typeof window !== "undefined" ? window.innerHeight : 0);
   const webGLRef = useRef<WebGLCanvasRef>(null);
@@ -41,6 +59,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
         const yPos = 0.15;
         webGLRef.current.triggerShockwave(0.5, yPos);
       }
+      setTimeout(() => setShowAura(true), 1200);
     }, 100);
     return () => clearTimeout(timer);
   }, []);
@@ -173,20 +192,45 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
         </div>
 
         {/* Right Circle (Options) */}
-        <button
-          className={`w-11 h-11 rounded-full flex items-center justify-center backdrop-blur-xl transition-all active:scale-95 ${
-            isDark 
-              ? 'bg-[#1C2235]/80 text-gray-200 border border-white/5 shadow-[0_4px_20px_rgba(0,0,0,0.3)]' 
-              : 'bg-white/80 text-gray-700 border border-gray-200/60 shadow-[0_4px_20px_rgba(0,0,0,0.06)]'
-          }`}
-        >
-          <MoreVertical size={22} strokeWidth={2.5} />
-        </button>
+        <div className="relative">
+          <button
+            onClick={() => setIsMenuOpen(!isMenuOpen)}
+            className={`w-11 h-11 rounded-full flex items-center justify-center backdrop-blur-xl transition-all active:scale-95 ${
+              isDark 
+                ? 'bg-[#1C2235]/80 text-gray-200 border border-white/5 shadow-[0_4px_20px_rgba(0,0,0,0.3)]' 
+                : 'bg-white/80 text-gray-700 border border-gray-200/60 shadow-[0_4px_20px_rgba(0,0,0,0.06)]'
+            }`}
+          >
+            <MoreVertical size={22} strokeWidth={2.5} />
+          </button>
+          
+          {isMenuOpen && (
+            <>
+              <div 
+                className="fixed inset-0 z-40"
+                onClick={() => setIsMenuOpen(false)}
+              ></div>
+              <div className={`absolute right-0 top-14 w-48 rounded-2xl shadow-xl z-50 overflow-hidden border backdrop-blur-xl ${
+                isDark ? 'bg-[#1C2235]/90 border-white/10' : 'bg-white/90 border-gray-200/60'
+              }`}>
+                <button 
+                  onClick={clearChat}
+                  className={`w-full text-left px-4 py-3 text-sm font-medium transition-colors ${
+                    isDark ? 'text-red-400 hover:bg-white/5' : 'text-red-600 hover:bg-red-50'
+                  }`}
+                >
+                  Clear Chat
+                </button>
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
       
       <div className="fixed top-0 left-0 w-screen h-[100lvh] z-0 pointer-events-none">
         <WebGLCanvas ref={webGLRef} config={{ waveSpeed: 0.6, waveThickness: 1, waveGlow: 1, particleSpeed: 1 }} />
+        
       </div>
       
 
@@ -224,36 +268,55 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
       <div 
         style={{ paddingBottom: isKeyboardOpen ? '4px' : 'calc(env(safe-area-inset-bottom, 24px) + 6px)' }}
         className="absolute bottom-0 left-0 right-0 p-4 z-20 pointer-events-none">
-        <form 
-          style={{ pointerEvents: "auto", borderRadius: input.length > 40 ? "24px" : "50px" }}
-          onSubmit={handleSend} 
-          className={`max-w-[700px] mx-auto relative flex items-center gap-2 w-full min-h-[64px] sm:min-h-[72px] ${isDark ? 'bg-[#1C2235]/90 border-indigo-500/30' : 'bg-white/90 border-indigo-500/30'} backdrop-blur-2xl border pl-2 pr-2 shadow-[0_0_30px_rgba(99,102,241,0.2)] ring-1 ring-indigo-500/20 transition-all duration-300`}
-        >
-          <button type="button" className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center shrink-0 transition-all ${isDark ? 'text-gray-400 hover:text-gray-200 hover:bg-white/5' : 'text-gray-500 hover:text-gray-700 hover:bg-gray-100'}`}>
-            <Paperclip size={22} strokeWidth={2} />
-          </button>
-          
-          <input
-            type="text"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="Message"
-            disabled={isLoading}
-            className={`flex-1 bg-transparent border-none outline-none text-[17px] sm:text-[19px] font-normal ${isDark ? 'text-white placeholder:text-[#8f9298]' : 'text-gray-900 placeholder:text-gray-500'} py-2`}
+        <div className="w-full max-w-[700px] mx-auto relative flex flex-col items-center">
+          {/* Deep Blue Bottom Aura from Gemini */}
+          <div 
+            className={`absolute bottom-[-50px] left-1/2 -translate-x-1/2 w-[250%] h-[350px] bg-[radial-gradient(ellipse_at_bottom,_var(--tw-gradient-stops))] ${isDark ? 'from-[#0A4BBF]/25 via-[#0A4BBF]/5' : 'from-[#0A4BBF]/10 via-[#0A4BBF]/0'} to-transparent pointer-events-none transition-all duration-[1200ms] ease-out ${showAura ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-[100px] scale-95'}`} 
+            style={{ zIndex: -1 }}
           />
 
-          <button
-            type="submit"
-            disabled={!input.trim() || isLoading}
-            className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center shrink-0 transition-all active:scale-95 ${
-              input.trim() && !isLoading
-                ? 'bg-[#007AFF] text-white shadow-md hover:bg-blue-600'
-                : 'bg-transparent text-gray-500'
-            }`}
+          <form 
+            style={{ 
+              pointerEvents: "auto", 
+              borderRadius: (textareaRef.current?.scrollHeight || 0) > 80 ? "24px" : "50px",
+            }}
+            onSubmit={(e) => { e.preventDefault(); handleSend(e); }} 
+            className={`max-w-[600px] mx-auto relative flex items-end w-full min-h-[72px] ${
+              isDark ? 'bg-[#2b2d31]' : 'bg-white'
+            } shadow-[0_10px_25px_rgba(0,0,0,0.08)] transition-all duration-300 overflow-hidden`}
           >
-            <ArrowUp size={24} strokeWidth={2.5} />
-          </button>
-        </form>
+            <textarea
+              ref={textareaRef}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  if (input.trim() && !isLoading) handleSend(e as any);
+                }
+              }}
+              placeholder="Search"
+              disabled={isLoading}
+              rows={1}
+              style={{ minHeight: '72px' }}
+              className={`flex-1 bg-transparent border-none outline-none text-[20px] sm:text-[24px] font-normal ${
+                isDark ? 'text-[#e3e3e3] placeholder:text-[#8f9298]' : 'text-gray-900 placeholder:text-gray-500'
+              } py-5 pl-8 pr-16 resize-none overflow-y-auto max-h-[140px]`}
+            />
+
+            <button
+              type="submit"
+              disabled={!input.trim() || isLoading}
+              className={`absolute right-3 bottom-[12px] w-[48px] h-[48px] rounded-full flex items-center justify-center shrink-0 transition-all active:scale-95 ${
+                input.trim() && !isLoading
+                  ? (isDark ? 'bg-white text-[#2b2d31] shadow-md hover:bg-gray-200' : 'bg-gray-900 text-white shadow-md hover:bg-gray-800')
+                  : 'bg-transparent text-gray-500'
+              }`}
+            >
+              <ArrowUp size={24} strokeWidth={2.5} />
+            </button>
+          </form>
+        </div>
       </div>
     </div>
     </div>

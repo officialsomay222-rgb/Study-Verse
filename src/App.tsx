@@ -22,6 +22,10 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'home' | 'owner' | 'profile'>('home');
   const [activeAIModule, setActiveAIModule] = useState<AppModule | null>(null);
 
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [activeTab, activeAIModule]);
+
   // Route / Admin state
   const [isAdminView, setIsAdminView] = useState<boolean>(() => {
     const path = window.location.pathname;
