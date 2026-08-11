@@ -1,4 +1,33 @@
 import React, { useState, useRef, useEffect } from 'react';
+
+const TypewriterMarkdown: React.FC<{ text: string, isAi: boolean, isNew?: boolean, onUpdate: () => void }> = ({ text, isAi, isNew, onUpdate }) => {
+  const [displayedText, setDisplayedText] = useState(isAi && isNew ? '' : text);
+  
+  useEffect(() => {
+    if (!isAi || !isNew) {
+      setDisplayedText(text);
+      return;
+    }
+    
+    let currentIndex = 0;
+    const interval = setInterval(() => {
+      // Type 2-3 characters at a time for smooth speed without breaking too much markdown rendering
+      if (currentIndex < text.length) {
+        currentIndex += Math.floor(Math.random() * 2) + 2;
+        if (currentIndex > text.length) currentIndex = text.length;
+        setDisplayedText(text.slice(0, currentIndex));
+        onUpdate();
+      } else {
+        clearInterval(interval);
+      }
+    }, 15);
+    
+    return () => clearInterval(interval);
+  }, [text, isAi, isNew, onUpdate]);
+
+  return <ReactMarkdown remarkPlugins={[remarkGfm]}>{displayedText}</ReactMarkdown>;
+};
+
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ArrowUp, User, Bot, X, ArrowLeft, MoreVertical, Plus, Mic } from 'lucide-react';
@@ -75,9 +104,6 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
 
   useEffect(() => {
     document.body.style.overflow = 'hidden';
-    document.body.style.position = 'fixed';
-    document.body.style.top = `-${window.scrollY}px`;
-    document.body.style.width = '100%';
     
     const handleResize = () => {
       if (window.visualViewport) {
@@ -97,11 +123,6 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
     
     return () => {
       document.body.style.overflow = '';
-      const scrollY = document.body.style.top;
-      document.body.style.position = '';
-      document.body.style.top = '';
-      window.scrollTo(0, parseInt(scrollY || '0') * -1);
-      document.body.style.width = '';
       if (window.visualViewport) {
         window.visualViewport.removeEventListener('resize', handleResize);
       } else {
@@ -134,7 +155,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
 
       if (response.ok) {
         const data = await response.json();
-        const aiMessage: Message = { id: Date.now().toString() + 'ai', role: 'model', text: data.text };
+        const aiMessage = { id: Date.now().toString() + 'ai', role: 'model', text: data.text, isNew: true } as Message;
         setMessages(prev => [...prev, aiMessage]);
       } else {
         const errData = await response.json();
@@ -235,7 +256,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
       
 
 
-      <div className="flex-1 overflow-y-auto relative z-10 p-5 pb-32 space-y-5 scroll-smooth">
+      <div className="flex-1 overflow-y-auto relative z-10 p-5 pb-32 space-y-5 scroll-smooth" style={{ WebkitOverflowScrolling: 'touch' }}>
         {messages.map((msg) => (
           <div key={msg.id} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} w-full max-w-5xl mx-auto`}>
             <div className={`px-5 py-3.5 rounded-[1.25rem] ${msg.role === 'user' ? 'max-w-[85%]' : 'max-w-full w-full'} shadow-sm ${
@@ -246,7 +267,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
                   : 'bg-transparent text-gray-900 !shadow-none !px-2'
             }`}>
               <div className="markdown-body text-[15.5px] leading-[1.7]">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.text}</ReactMarkdown>
+                <TypewriterMarkdown text={msg.text} isAi={msg.role === 'model'} isNew={(msg as any).isNew} onUpdate={scrollToBottom} />
               </div>
             </div>
           </div>
@@ -254,10 +275,10 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
         {isLoading && (
           <div className="flex justify-start w-full max-w-5xl mx-auto">
             <div className={`px-5 py-4 ${isDark ? 'bg-transparent' : 'bg-transparent'} rounded-bl-sm`}>
-              <div className="flex gap-1.5">
-                <div className="w-2 h-2 bg-indigo-400 rounded-full animate-bounce"></div>
-                <div className="w-2 h-2 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '0.15s' }}></div>
-                <div className="w-2 h-2 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '0.3s' }}></div>
+              <div className="flex items-center gap-1.5 h-6">
+                <div className="w-2 h-2 rounded-full bg-indigo-500/80 animate-[bounce_1s_infinite] shadow-[0_0_8px_rgba(99,102,241,0.6)]" style={{ animationDelay: '0s' }}></div>
+                <div className="w-2 h-2 rounded-full bg-indigo-500/80 animate-[bounce_1s_infinite] shadow-[0_0_8px_rgba(99,102,241,0.6)]" style={{ animationDelay: '0.2s' }}></div>
+                <div className="w-2 h-2 rounded-full bg-indigo-500/80 animate-[bounce_1s_infinite] shadow-[0_0_8px_rgba(99,102,241,0.6)]" style={{ animationDelay: '0.4s' }}></div>
               </div>
             </div>
           </div>
