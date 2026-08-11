@@ -609,7 +609,7 @@ export const DEFAULT_USER: UserConfig = {
                           type="file"
                           accept="image/*"
                           onChange={handleModuleImageUpload}
-                          className="hidden"
+                          className="absolute w-0 h-0 opacity-0 pointer-events-none" tabIndex={-1}
                         />
 
                         <input
@@ -741,7 +741,7 @@ export const DEFAULT_USER: UserConfig = {
                     type="file"
                     accept="image/*"
                     onChange={handleOwnerAvatarUpload}
-                    className="hidden"
+                    className="absolute w-0 h-0 opacity-0 pointer-events-none" tabIndex={-1}
                   />
                 </div>
               </div>

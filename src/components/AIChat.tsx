@@ -127,7 +127,9 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
     <>
   
 
-    <div className={`fixed top-0 left-0 w-full z-[100] flex flex-col transition-all duration-300 ${isDark ? "bg-black/30 backdrop-blur-md" : "bg-black/20 backdrop-blur-md"}`} style={{ height: viewportHeight ? `${viewportHeight}px` : "100dvh" }}>
+    <div className="fixed inset-0 z-[100]">
+      <div className={`absolute inset-0 transition-all duration-300 ${isDark ? "bg-black/30 backdrop-blur-md" : "bg-black/20 backdrop-blur-md"}`}></div>
+      <div className="absolute top-0 left-0 w-full flex flex-col transition-all duration-300" style={{ height: viewportHeight ? `${viewportHeight}px` : "100dvh" }}>
       <div 
         style={{ paddingTop: 'max(env(safe-area-inset-top), 16px)' }}
         className={`flex items-center justify-between px-5 pb-4 border-b ${isDark ? 'border-white/10 bg-[#090C15]/90' : 'border-gray-200 bg-white/90'} backdrop-blur-md shadow-sm sticky top-0 z-10`}>
@@ -219,6 +221,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
           </button>
         </form>
       </div>
+    </div>
     </div>
     </>
   );

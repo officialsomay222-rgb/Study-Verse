@@ -145,7 +145,7 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
               type="file"
               accept="image/*"
               onChange={handleFileUpload}
-              className="hidden"
+              className="absolute w-0 h-0 opacity-0 pointer-events-none" tabIndex={-1}
             />
 
             {/* Choose from Gallery Button */}
