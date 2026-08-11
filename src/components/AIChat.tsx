@@ -1,33 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
 
-const TypewriterMarkdown: React.FC<{ text: string, isAi: boolean, isNew?: boolean, onUpdate: () => void }> = ({ text, isAi, isNew, onUpdate }) => {
-  const [displayedText, setDisplayedText] = useState(isAi && isNew ? '' : text);
-  
-  useEffect(() => {
-    if (!isAi || !isNew) {
-      setDisplayedText(text);
-      return;
-    }
-    
-    let currentIndex = 0;
-    const interval = setInterval(() => {
-      // Type 2-3 characters at a time for smooth speed without breaking too much markdown rendering
-      if (currentIndex < text.length) {
-        currentIndex += Math.floor(Math.random() * 2) + 2;
-        if (currentIndex > text.length) currentIndex = text.length;
-        setDisplayedText(text.slice(0, currentIndex));
-        onUpdate();
-      } else {
-        clearInterval(interval);
-      }
-    }, 15);
-    
-    return () => clearInterval(interval);
-  }, [text, isAi, isNew, onUpdate]);
-
-  return <ReactMarkdown remarkPlugins={[remarkGfm]}>{displayedText}</ReactMarkdown>;
-};
-
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ArrowUp, User, Bot, X, ArrowLeft, MoreVertical, Plus, Mic } from 'lucide-react';
@@ -172,7 +144,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
     <>
   
 
-    <div className="fixed inset-0 z-[100]">
+    <div className="fixed inset-0 z-[100] overscroll-none touch-none">
       <div className={`absolute inset-0 transition-all duration-300 ${isDark ? "bg-[#090C15]/50 backdrop-blur-[40px]" : "bg-[#f4f6f9]/60 backdrop-blur-[40px]"}`}></div>
       <div className="absolute top-0 left-0 w-full flex flex-col" style={{ height: viewportHeight ? `${viewportHeight}px` : "100dvh" }}>
       <div 
@@ -256,7 +228,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
       
 
 
-      <div className="flex-1 overflow-y-auto relative z-10 p-5 pb-32 space-y-5 scroll-smooth" style={{ WebkitOverflowScrolling: 'touch' }}>
+      <div className="flex-1 overflow-y-auto touch-pan-y overscroll-none overscroll-y-none relative z-10 p-5 pb-32 space-y-5 scroll-smooth" style={{ WebkitOverflowScrolling: 'touch' }}>
         {messages.map((msg) => (
           <div key={msg.id} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} w-full max-w-5xl mx-auto`}>
             <div className={`px-5 py-3.5 rounded-[1.25rem] ${msg.role === 'user' ? 'max-w-[85%]' : 'max-w-full w-full'} shadow-sm ${
@@ -267,7 +239,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
                   : 'bg-transparent text-gray-900 !shadow-none !px-2'
             }`}>
               <div className="markdown-body text-[15.5px] leading-[1.7]">
-                <TypewriterMarkdown text={msg.text} isAi={msg.role === 'model'} isNew={(msg as any).isNew} onUpdate={scrollToBottom} />
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.text}</ReactMarkdown>
               </div>
             </div>
           </div>
@@ -287,7 +259,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
       </div>
 
       <div 
-        style={{ paddingBottom: isKeyboardOpen ? '4px' : 'calc(env(safe-area-inset-bottom, 24px) + 6px)' }}
+        style={{ paddingBottom: isKeyboardOpen ? '16px' : 'calc(env(safe-area-inset-bottom, 24px) + 6px)' }}
         className="absolute bottom-0 left-0 right-0 p-4 z-20 pointer-events-none">
         <div className="w-full max-w-[700px] mx-auto relative flex flex-col items-center">
           {/* Deep Blue Bottom Aura from Gemini */}
