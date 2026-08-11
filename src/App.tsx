@@ -397,7 +397,7 @@ export default function App() {
         }
         dark:bg-[#111623]/90 dark:border-[#1C2235]
         bg-white/90 border-gray-100`}
-        style={{ bottom: 'calc(env(safe-area-inset-bottom, 24px) + 2px)' }}
+        style={{ bottom: 'calc(env(safe-area-inset-bottom, 24px) + 6px)' }}
       >
         <button 
           onClick={() => setActiveTab('home')}

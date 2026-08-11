@@ -1,7 +1,6 @@
 import express from "express";
 import path from "path";
 import fs from "fs";
-import { createServer as createViteServer } from "vite";
 
 // We dynamically import from data.ts in dev, or it will be bundled in prod
 import { INITIAL_MODULES, DEFAULT_OWNER } from "./src/data.js";
@@ -12,7 +11,7 @@ const PORT = 3000;
 // Enable large JSON body limit for gallery image uploads
 app.use(express.json({ limit: "20mb" }));
 
-const STORE_PATH = path.join(process.cwd(), "store.json");
+const STORE_PATH = process.env.VERCEL ? path.join("/tmp", "store.json") : path.join(process.cwd(), "store.json");
 
 // Default initial global configuration based on data.ts
 const INITIAL_STORE = {
@@ -211,6 +210,7 @@ export const DEFAULT_USER: UserConfig = {
 
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
@@ -229,4 +229,8 @@ async function startServer() {
   });
 }
 
-startServer();
+if (!process.env.VERCEL) {
+  startServer();
+}
+
+export default app;
