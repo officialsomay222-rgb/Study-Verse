@@ -282,8 +282,10 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
             }}
             onSubmit={(e) => { e.preventDefault(); handleSend(e); }} 
             className={`max-w-[600px] mx-auto relative flex items-end w-full min-h-[72px] ${
-              isDark ? 'bg-[#2b2d31]' : 'bg-white'
-            } shadow-[0_10px_25px_rgba(0,0,0,0.08)] transition-all duration-300 overflow-hidden`}
+              isDark 
+                ? 'bg-[#1C2235]/80 border border-white/10 ring-1 ring-indigo-500/30 shadow-[0_4px_30px_rgba(0,0,0,0.3)]' 
+                : 'bg-white/80 border border-indigo-500/20 ring-1 ring-indigo-500/10 shadow-[0_4px_30px_rgba(99,102,241,0.15)]'
+            } backdrop-blur-3xl transition-all duration-300 overflow-hidden`}
           >
             <textarea
               ref={textareaRef}
@@ -295,13 +297,13 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
                   if (input.trim() && !isLoading) handleSend(e as any);
                 }
               }}
-              placeholder="Search"
+              placeholder="Ask anything..."
               disabled={isLoading}
               rows={1}
               style={{ minHeight: '72px' }}
-              className={`flex-1 bg-transparent border-none outline-none text-[20px] sm:text-[24px] font-normal ${
-                isDark ? 'text-[#e3e3e3] placeholder:text-[#8f9298]' : 'text-gray-900 placeholder:text-gray-500'
-              } py-5 pl-8 pr-16 resize-none overflow-y-auto max-h-[140px]`}
+              className={`flex-1 bg-transparent border-none outline-none text-[18px] sm:text-[20px] font-normal ${
+                isDark ? 'text-white placeholder:text-gray-400' : 'text-gray-900 placeholder:text-gray-500'
+              } py-[22px] pl-8 pr-16 resize-none overflow-y-auto max-h-[140px]`}
             />
 
             <button
@@ -309,7 +311,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
               disabled={!input.trim() || isLoading}
               className={`absolute right-3 bottom-[12px] w-[48px] h-[48px] rounded-full flex items-center justify-center shrink-0 transition-all active:scale-95 ${
                 input.trim() && !isLoading
-                  ? (isDark ? 'bg-white text-[#2b2d31] shadow-md hover:bg-gray-200' : 'bg-gray-900 text-white shadow-md hover:bg-gray-800')
+                  ? 'bg-indigo-600 text-white shadow-[0_0_15px_rgba(79,70,229,0.4)] hover:bg-indigo-500'
                   : 'bg-transparent text-gray-500'
               }`}
             >
