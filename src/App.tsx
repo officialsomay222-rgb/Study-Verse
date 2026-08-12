@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { Home, User as UserIcon, X, ExternalLink, RefreshCw } from 'lucide-react';
 import { AppModule, OwnerConfig, UserConfig } from './types';
 import { INITIAL_MODULES, DEFAULT_OWNER, DEFAULT_USER } from './data';
@@ -24,7 +24,7 @@ export default function App() {
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, [activeTab, activeAIModule]);
+  }, [activeTab]);
 
   // Route / Admin state
   const [isAdminView, setIsAdminView] = useState<boolean>(() => {
@@ -452,7 +452,7 @@ export default function App() {
       </div>
       {/* AI Chat Overlay */}
       {activeAIModule && (
-        <AIChat
+                <AIChat
           module={activeAIModule}
           isDark={isDark}
           onClose={() => setActiveAIModule(null)}
@@ -460,6 +460,7 @@ export default function App() {
           userName={user.name}
           ownerAvatar={ownerConfig.avatarUrl}
         />
+
       )}
 
     </div>

@@ -31,6 +31,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
   const [input, setInput] = useState('');
   const [showAura, setShowAura] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (textareaRef.current) {
@@ -48,7 +49,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
   };
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const [viewportHeight, setViewportHeight] = useState(typeof window !== "undefined" ? window.innerHeight : 0);
+  const [viewportHeight, setViewportHeight] = useState(typeof window !== "undefined" ? (window.visualViewport ? window.visualViewport.height : window.innerHeight) : 0);
   const webGLRef = useRef<WebGLCanvasRef>(null);
   const isKeyboardOpen = typeof window !== "undefined" && window.innerHeight - viewportHeight > 50;
 
@@ -66,7 +67,9 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
   }, []);
 
   const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTo({ top: scrollContainerRef.current.scrollHeight, behavior: 'smooth' });
+    }
   };
 
   useEffect(() => {
@@ -75,8 +78,8 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
 
 
   useEffect(() => {
-    document.body.style.overflow = 'hidden';
-    document.body.style.overscrollBehavior = 'none';
+    // document.body.style.overflow = 'hidden';
+    // document.body.style.overscrollBehavior = 'none';
     
     const handleResize = () => {
       if (window.visualViewport) {
@@ -95,8 +98,8 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
     }
     
     return () => {
-      document.body.style.overflow = '';
-      document.body.style.overscrollBehavior = '';
+      // document.body.style.overflow = '';
+      // document.body.style.overscrollBehavior = '';
       if (window.visualViewport) {
         window.visualViewport.removeEventListener('resize', handleResize);
       } else {
@@ -148,6 +151,7 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
 
     <div className="fixed inset-0 z-[100] overflow-hidden overscroll-none">
       <div className={`absolute inset-0 transition-all duration-300 ${isDark ? "bg-[#090C15]" : "bg-[#ffffff]"}`}></div>
+      <div className="absolute inset-0 w-full h-full z-0 pointer-events-none"><WebGLCanvas ref={webGLRef} config={{ waveSpeed: 0.6, waveThickness: 1, waveGlow: 1, particleSpeed: 1 }} /></div>
       <div className="absolute top-0 left-0 w-full flex flex-col" style={{ height: viewportHeight ? `${viewportHeight}px` : "100%" }}>
       <div 
         style={{ paddingTop: 'max(env(safe-area-inset-top), 16px)' }}
@@ -223,16 +227,13 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
       </div>
 
       
-      <div className="absolute inset-0 w-full h-full z-0 pointer-events-none">
-        <WebGLCanvas ref={webGLRef} config={{ waveSpeed: 0.6, waveThickness: 1, waveGlow: 1, particleSpeed: 1 }} />
-        
-      </div>
+
       
 
 
-      <div className="flex-1 overflow-y-auto relative z-10 p-5 pb-32 space-y-5" style={{ WebkitOverflowScrolling: 'touch' }}>
+      <div ref={scrollContainerRef} className="flex-1 overflow-y-auto overscroll-y-none relative z-10 p-5 pb-32 space-y-5" style={{ WebkitOverflowScrolling: 'touch' }}>
         {messages.map((msg) => (
-          <div key={msg.id} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} w-full max-w-5xl mx-auto`}>
+          <div key={msg.id} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} w-full max-w-5xl mx-auto items-end gap-3 animate-in fade-in slide-in-from-bottom-2 duration-300`}>
             <div className={`px-5 py-3.5 rounded-[1.25rem] ${msg.role === 'user' ? 'max-w-[85%]' : 'max-w-full w-full'} shadow-sm ${
               msg.role === 'user'
                 ? 'bg-gradient-to-tr from-indigo-600 to-indigo-500 text-white rounded-br-sm'
@@ -278,9 +279,9 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
             onSubmit={(e) => { e.preventDefault(); handleSend(e); }} 
             className={`max-w-[600px] mx-auto relative flex items-end w-full min-h-[72px] ${
               isDark 
-                ? 'bg-[#1C2235]/80 border border-white/10 ring-1 ring-indigo-500/30 shadow-[0_4px_30px_rgba(0,0,0,0.3)]' 
-                : 'bg-white/80 border border-indigo-500/20 ring-1 ring-indigo-500/10 shadow-[0_4px_30px_rgba(99,102,241,0.15)]'
-            } backdrop-blur-3xl transition-all duration-300 overflow-hidden`}
+                ? 'bg-[#161C2C]/90 border border-white/5 ring-1 ring-white/10 shadow-[0_8px_40px_rgba(0,0,0,0.5)]' 
+                : 'bg-white/90 border border-gray-200/80 ring-1 ring-black/5 shadow-[0_8px_40px_rgba(0,0,0,0.08)]'
+            } backdrop-blur-3xl transition-colors duration-300 overflow-hidden`}
           >
             <textarea
               ref={textareaRef}

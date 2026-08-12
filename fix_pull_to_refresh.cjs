@@ -1,18 +1,10 @@
 const fs = require('fs');
 let code = fs.readFileSync('src/components/AIChat.tsx', 'utf-8');
 
-const effectStart = `document.body.style.overflow = 'hidden';`;
-const effectEnd = `document.body.style.overflow = '';`;
-
 code = code.replace(
-    effectStart,
-    `document.body.style.overflow = 'hidden';\n    document.body.style.overscrollBehavior = 'none';`
-);
-
-code = code.replace(
-    effectEnd,
-    `document.body.style.overflow = '';\n      document.body.style.overscrollBehavior = '';`
+  'className="flex-1 overflow-y-auto relative z-10 p-5 pb-32 space-y-5" style={{ WebkitOverflowScrolling: \'touch\' }}>',
+  'className="flex-1 overflow-y-auto overscroll-y-none relative z-10 p-5 pb-32 space-y-5" style={{ WebkitOverflowScrolling: \'touch\' }}>'
 );
 
 fs.writeFileSync('src/components/AIChat.tsx', code);
-console.log("Fixed pull to refresh");
+console.log("Added overscroll-y-none");
