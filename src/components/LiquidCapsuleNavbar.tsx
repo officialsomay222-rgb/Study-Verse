@@ -1,6 +1,6 @@
 import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { Home, User as UserIcon } from 'lucide-react';
-import { OwnerConfig, ThemeId } from '../types';
+import { OwnerConfig, ThemeId, GlassSettings } from '../types';
 import { ImageWithFallback } from './ImageWithFallback';
 
 interface LiquidCapsuleNavbarProps {
@@ -10,6 +10,7 @@ interface LiquidCapsuleNavbarProps {
   isDark: boolean;
   themeId: ThemeId;
   isHidden?: boolean;
+  glassSettings?: GlassSettings;
 }
 
 const TABS: Array<'home' | 'owner' | 'profile'> = ['home', 'owner', 'profile'];
@@ -21,6 +22,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
   isDark,
   themeId,
   isHidden = false,
+  glassSettings,
 }) => {
   const trackRef = useRef<HTMLDivElement>(null);
   
@@ -317,6 +319,10 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerCancel}
+          style={{
+            backdropFilter: glassSettings ? `blur(${Math.max(glassSettings.blur, 4)}px) saturate(170%)` : undefined,
+            WebkitBackdropFilter: glassSettings ? `blur(${Math.max(glassSettings.blur, 4)}px) saturate(170%)` : undefined,
+          }}
           className={`relative h-[60px] rounded-full px-1.5 py-1 flex items-center touch-none cursor-grab active:cursor-grabbing backdrop-blur-2xl liquid-glass-dock overflow-visible ${
             isDark
               ? 'bg-[#0E1322]/85 shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.32),inset_0_-1.5px_2px_rgba(0,0,0,0.45)]'
@@ -360,6 +366,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
                 }`}
                 style={{
                   transform: `translateX(${-dragVelocity * 6}px)`,
+                  display: glassSettings?.lowEndPerformanceMode ? 'none' : 'block',
                 }}
                 aria-hidden="true"
               />
@@ -369,11 +376,18 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
                 className={`absolute -inset-2.5 rounded-full blur-[10px] pointer-events-none transition-opacity duration-300 ${
                   isPressed ? 'opacity-95 scale-110' : 'opacity-20 scale-95'
                 } ${getThemeAccentGlow()}`}
+                style={{
+                  display: glassSettings?.lowEndPerformanceMode ? 'none' : 'block',
+                }}
                 aria-hidden="true"
               />
 
               {/* Droplet Glass Body - Crystal Clear Translucent Glass with Multi-layer Specular Refraction */}
               <div
+                style={{
+                  backdropFilter: glassSettings ? `blur(${glassSettings.blur}px)` : undefined,
+                  WebkitBackdropFilter: glassSettings ? `blur(${glassSettings.blur}px)` : undefined,
+                }}
                 className={`w-full h-full rounded-full relative overflow-hidden backdrop-blur-xl transition-all ${
                   isPressed ? 'duration-75' : 'duration-300 ease-out'
                 } ${

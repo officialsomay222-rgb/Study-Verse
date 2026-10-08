@@ -1,6 +1,6 @@
 import React from 'react';
 import {
-  User as UserIcon, Shield, LogOut, ChevronRight, Edit3, Sparkles, Palette, Check
+  User as UserIcon, Shield, LogOut, ChevronRight, Edit3, Sparkles, Palette, Check, Sliders
 } from 'lucide-react';
 import { UserConfig, ThemeId } from '../types';
 import { THEME_OPTIONS } from '../themes';
@@ -12,6 +12,7 @@ interface ProfileTabProps {
   themeId: ThemeId;
   onSelectTheme: (id: ThemeId) => void;
   onOpenNameModal: () => void;
+  onOpenGlassSettings: () => void;
 }
 
 export const ProfileTab: React.FC<ProfileTabProps> = ({
@@ -20,6 +21,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   themeId,
   onSelectTheme,
   onOpenNameModal,
+  onOpenGlassSettings,
 }) => {
   const displayName = user.name.trim() || 'Student User';
 
@@ -163,6 +165,29 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
             ? 'bg-[#0D1324]/70 border border-white/10 shadow-[0_16px_40px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.18)]' 
             : 'bg-white/75 border border-white/80 shadow-[0_16px_36px_rgba(99,102,241,0.08),inset_0_1px_2px_rgba(255,255,255,0.95)]'
         }`}>
+          {/* Glass & Blur Customizer */}
+          <button
+            onClick={onOpenGlassSettings}
+            className="w-full flex items-center justify-between p-4.5 hover:bg-black/5 dark:hover:bg-white/5 transition-colors group text-left"
+          >
+            <div className="flex items-center gap-3.5">
+              <div className={`w-10 h-10 rounded-2xl flex items-center justify-center transition-transform group-hover:scale-110 shadow-sm ${
+                isDark ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/20' : 'bg-cyan-50 text-cyan-600'
+              }`}>
+                <Sliders size={18} />
+              </div>
+              <div>
+                <span className={`font-bold text-sm block ${isDark ? 'text-white' : 'text-gray-900'}`}>
+                  Glass & Blur Optics Studio
+                </span>
+                <span className="text-xs text-gray-400">Customize blur, opacity & 60FPS mobile boost</span>
+              </div>
+            </div>
+            <ChevronRight size={18} className="text-gray-500 group-hover:text-cyan-400 transition-colors" />
+          </button>
+
+          <div className={`h-[1px] w-full ${isDark ? 'bg-white/5' : 'bg-gray-100'}`}></div>
+
           {/* Edit Profile */}
           <button
             onClick={onOpenNameModal}

@@ -48,3 +48,19 @@ export interface OwnerConfig {
   quoteAuthor: string;
   adminPin?: string;
 }
+
+export interface GlassSettings {
+  blur: number; // in px: 0 to 40
+  opacity: number; // in %: 10 to 95
+  specularIntensity: number; // in %: 0 to 100
+  glowIntensity: number; // in %: 0 to 100
+  lowEndPerformanceMode: boolean; // lowers blur & shadow passes for smooth 60fps
+}
+
+export const DEFAULT_GLASS_SETTINGS: GlassSettings = {
+  blur: 16,
+  opacity: 65,
+  specularIntensity: 80,
+  glowIntensity: 70,
+  lowEndPerformanceMode: false,
+};

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { Home, User as UserIcon, X, ExternalLink, RefreshCw } from 'lucide-react';
-import { AppModule, OwnerConfig, UserConfig, ThemeId } from './types';
+import { AppModule, OwnerConfig, UserConfig, ThemeId, GlassSettings, DEFAULT_GLASS_SETTINGS } from './types';
 import { INITIAL_MODULES, DEFAULT_OWNER, DEFAULT_USER } from './data';
 import { THEME_OPTIONS } from './themes';
 import { Header } from './components/Header';
@@ -12,6 +12,9 @@ import { NameSetupModal } from './components/NameSetupModal';
 import { ImageWithFallback } from './components/ImageWithFallback';
 import { AIChat } from './components/AIChat';
 import { LiquidCapsuleNavbar } from './components/LiquidCapsuleNavbar';
+import { GlassSettingsDrawer } from './components/GlassSettingsDrawer';
+import { YouTubeTopBar } from './components/YouTubeTopBar';
+import { AppSkeletonLoader } from './components/AppSkeletonLoader';
 
 export default function App() {
   // Theme state
@@ -49,6 +52,48 @@ export default function App() {
   // Active tab state
   const [activeTab, setActiveTab] = useState<'home' | 'owner' | 'profile'>('home');
   const [activeAIModule, setActiveAIModule] = useState<AppModule | null>(null);
+  const [isPageLoading, setIsPageLoading] = useState<boolean>(false);
+
+  // Glass & Blur customization state
+  const [glassSettings, setGlassSettings] = useState<GlassSettings>(() => {
+    const saved = localStorage.getItem('app_glass_settings');
+    if (saved) {
+      try {
+        return { ...DEFAULT_GLASS_SETTINGS, ...JSON.parse(saved) };
+      } catch (e) {
+        console.error('Error parsing glass settings', e);
+      }
+    }
+    return DEFAULT_GLASS_SETTINGS;
+  });
+
+  const [isGlassDrawerOpen, setIsGlassDrawerOpen] = useState<boolean>(false);
+
+  // Apply glass settings to root CSS variables for dynamic live rendering across all components
+  useEffect(() => {
+    localStorage.setItem('app_glass_settings', JSON.stringify(glassSettings));
+    const root = document.documentElement;
+    root.style.setProperty('--glass-blur', `${glassSettings.blur}px`);
+    root.style.setProperty('--glass-dock-blur', `${Math.max(glassSettings.blur, 4)}px`);
+    root.style.setProperty('--glass-opacity', `${glassSettings.opacity / 100}`);
+    root.style.setProperty('--glass-specular', `${glassSettings.specularIntensity / 100}`);
+    root.style.setProperty('--glass-glow', `${glassSettings.glowIntensity / 100}`);
+  }, [glassSettings]);
+
+  const handleTabChange = (newTab: 'home' | 'owner' | 'profile') => {
+    if (newTab === activeTab) return;
+    setIsPageLoading(true);
+    // Smooth YouTube-style whole part load: briefly simulate buffer, then display complete target view in one cohesive render
+    const timer1 = setTimeout(() => {
+      setActiveTab(newTab);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      const timer2 = setTimeout(() => {
+        setIsPageLoading(false);
+      }, 160);
+      return () => clearTimeout(timer2);
+    }, 180);
+    return () => clearTimeout(timer1);
+  };
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -470,8 +515,11 @@ export default function App() {
         />
       </div>
 
+      {/* Top Loading Indicator Bar */}
+      <YouTubeTopBar isLoading={isPageLoading} />
+
       <div className="relative z-10">
-        {/* Header */}
+        {/* Header (3 pristine quick buttons: Theme switch, Dark/Light, Notifications) */}
         <Header
           user={user}
           isDark={isDark}
@@ -481,31 +529,38 @@ export default function App() {
           onOpenNameModal={() => setIsNameModalOpen(true)}
         />
 
-        {/* Main Tab Views */}
-        {activeTab === 'home' && (
-          <HomeTab
-            modules={modules}
-            ownerConfig={ownerConfig}
-            isDark={isDark}
-            onOpenAIChat={(mod) => setActiveAIModule(mod)}
-          />
-        )}
+        {/* Main Tab Views with Cohesive Whole Part Skeleton Loading */}
+        {isPageLoading ? (
+          <AppSkeletonLoader isDark={isDark} type={activeTab} />
+        ) : (
+          <>
+            {activeTab === 'home' && (
+              <HomeTab
+                modules={modules}
+                ownerConfig={ownerConfig}
+                isDark={isDark}
+                onOpenAIChat={(mod) => setActiveAIModule(mod)}
+              />
+            )}
 
-        {activeTab === 'owner' && (
-          <OwnerTab
-            ownerConfig={ownerConfig}
-            isDark={isDark}
-          />
-        )}
+            {activeTab === 'owner' && (
+              <OwnerTab
+                ownerConfig={ownerConfig}
+                isDark={isDark}
+              />
+            )}
 
-        {activeTab === 'profile' && (
-          <ProfileTab
-            user={user}
-            isDark={isDark}
-            themeId={themeId}
-            onSelectTheme={handleSelectTheme}
-            onOpenNameModal={() => setIsNameModalOpen(true)}
-          />
+            {activeTab === 'profile' && (
+              <ProfileTab
+                user={user}
+                isDark={isDark}
+                themeId={themeId}
+                onSelectTheme={handleSelectTheme}
+                onOpenNameModal={() => setIsNameModalOpen(true)}
+                onOpenGlassSettings={() => setIsGlassDrawerOpen(true)}
+              />
+            )}
+          </>
         )}
       </div>
 
@@ -519,14 +574,24 @@ export default function App() {
         onClose={() => setIsNameModalOpen(false)}
       />
 
+      {/* Customizable Liquid Glass Studio Slide-in Drawer */}
+      <GlassSettingsDrawer
+        isOpen={isGlassDrawerOpen}
+        onClose={() => setIsGlassDrawerOpen(false)}
+        settings={glassSettings}
+        onUpdateSettings={setGlassSettings}
+        isDark={isDark}
+      />
+
       {/* Apple Liquid Glass Capsule Bottom Navigation Bar with Sliding Bubble */}
       <LiquidCapsuleNavbar
         activeTab={activeTab}
-        setActiveTab={setActiveTab}
+        setActiveTab={handleTabChange}
         ownerConfig={ownerConfig}
         isDark={isDark}
         themeId={themeId}
         isHidden={!!activeAIModule}
+        glassSettings={glassSettings}
       />
 
       {/* AI Chat Overlay */}

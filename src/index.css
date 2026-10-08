@@ -2,6 +2,28 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+:root {
+  --glass-blur: 16px;
+  --glass-dock-blur: 18px;
+  --glass-opacity: 0.65;
+  --glass-specular: 0.8;
+  --glass-glow: 0.7;
+}
+
+/* Silky Smooth Scrolling across all mobile & desktop browsers */
+html {
+  scroll-behavior: smooth;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: none;
+}
+
+body {
+  overflow-x: hidden;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
 @theme {
   --animate-shimmer: shimmer 2s infinite;
 
@@ -13,6 +35,62 @@
       transform: translateX(150%) rotate(45deg);
     }
   }
+}
+
+/* YouTube Style Skeleton Wave Shimmer */
+@keyframes yt-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.animate-yt-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.animate-yt-shimmer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.08) 50%,
+    transparent 100%
+  );
+  animation: yt-shimmer 1.5s ease-in-out infinite;
+}
+
+.dark .animate-yt-shimmer::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.06) 50%,
+    transparent 100%
+  );
+}
+
+/* YouTube Top Progress Pulse Bar */
+@keyframes yt-glow {
+  0%, 100% {
+    opacity: 0.9;
+    box-shadow: 0 0 10px rgba(239, 68, 68, 0.9), 0 0 4px rgba(239, 68, 68, 0.6);
+  }
+  50% {
+    opacity: 1;
+    box-shadow: 0 0 14px rgba(239, 68, 68, 1), 0 0 8px rgba(239, 68, 68, 0.8);
+  }
+}
+
+.yt-progress-glow {
+  animation: yt-glow 1.2s ease-in-out infinite;
 }
 
 /* Liquid Glass Keyframes & Glows */
@@ -77,29 +155,29 @@
   animation: liquid-drift-3 26s ease-in-out infinite;
 }
 
-/* Liquid Glass Theme Surfaces - GPU Hardware Accelerated & Ultra Crisp on Low-End Mobile */
+/* Liquid Glass Theme Surfaces - GPU Hardware Accelerated & Dynamic Customizable */
 .liquid-glass-surface {
-  backdrop-filter: blur(12px) saturate(160%);
-  -webkit-backdrop-filter: blur(12px) saturate(160%);
+  backdrop-filter: blur(var(--glass-blur, 16px)) saturate(160%);
+  -webkit-backdrop-filter: blur(var(--glass-blur, 16px)) saturate(160%);
   transform: translateZ(0);
 }
 
 .liquid-glass-dock {
-  backdrop-filter: blur(14px) saturate(170%);
-  -webkit-backdrop-filter: blur(14px) saturate(170%);
+  backdrop-filter: blur(var(--glass-dock-blur, 18px)) saturate(170%);
+  -webkit-backdrop-filter: blur(var(--glass-dock-blur, 18px)) saturate(170%);
   transform: translateZ(0);
 }
 
 .liquid-specular-rim {
   position: relative;
 }
-/* Replaced harsh line with subtle diffused radial specular highlight */
+/* Replaced harsh line with subtle diffused radial specular highlight with dynamic intensity */
 .liquid-specular-rim::before {
   content: '';
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: radial-gradient(ellipse at 50% 0%, rgba(255, 255, 255, 0.25) 0%, transparent 70%);
+  background: radial-gradient(ellipse at 50% 0%, rgba(255, 255, 255, calc(var(--glass-specular, 0.8) * 0.32)) 0%, transparent 70%);
   pointer-events: none;
 }
 
