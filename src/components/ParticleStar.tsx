@@ -4,6 +4,7 @@ export const ParticleStar: React.FC<{ show: boolean, isDark: boolean }> = ({ sho
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
+    if (!show) return; // Do not animate when not showing to save GPU on mobile!
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -14,15 +15,16 @@ export const ParticleStar: React.FC<{ show: boolean, isDark: boolean }> = ({ sho
 
     const initParticles = () => {
        particles = [];
-       // Dense particles
-       for(let i=0; i<300; i++) {
+       // Optimized particle count for high frame rate on mobile
+       const count = 45;
+       for(let i=0; i<count; i++) {
           particles.push({
              x: Math.random() * canvas.width,
-             y: Math.random() * canvas.height + (show ? 0 : canvas.height), // Start lower if not showing
+             y: Math.random() * canvas.height,
              r: Math.random() * 1.5 + 0.5,
              vx: (Math.random() - 0.5) * 0.4,
-             vy: (Math.random() * -1.5) - 0.5, // Move upwards to simulate liquid flow
-             hue: isDark ? 210 + Math.random() * 60 : 200 + Math.random() * 50 // Blue/purple spectrum
+             vy: (Math.random() * -1.2) - 0.4, // Move upwards
+             hue: isDark ? 210 + Math.random() * 60 : 200 + Math.random() * 50
           });
        }
     };
@@ -47,7 +49,7 @@ export const ParticleStar: React.FC<{ show: boolean, isDark: boolean }> = ({ sho
 
          ctx.beginPath();
          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-         ctx.fillStyle = \`hsla(\${p.hue}, 90%, 65%, \${isDark ? 0.8 : 0.6})\`;
+         ctx.fillStyle = `hsla(${p.hue}, 90%, 65%, ${isDark ? 0.75 : 0.55})`;
          ctx.fill();
       });
 
@@ -64,17 +66,16 @@ export const ParticleStar: React.FC<{ show: boolean, isDark: boolean }> = ({ sho
 
   return (
     <div 
-       className={\`absolute top-[-100px] left-1/2 -translate-x-1/2 w-[80px] h-[80px] transition-all duration-[2000ms] cubic-bezier(0.4, 0, 0.2, 1) pointer-events-none z-0
-        \${show ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-[80px] scale-75'}\`}
+       className={`absolute top-[-100px] left-1/2 -translate-x-1/2 w-[80px] h-[80px] transition-all duration-[2000ms] cubic-bezier(0.4, 0, 0.2, 1) pointer-events-none z-0 ${show ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-[80px] scale-75'}`}
     >
        <div 
          className="w-full h-full relative"
          style={{
-           WebkitMaskImage: \`url("\${starSvg}")\`,
+           WebkitMaskImage: `url("${starSvg}")`,
            WebkitMaskSize: 'contain',
            WebkitMaskRepeat: 'no-repeat',
            WebkitMaskPosition: 'center',
-           maskImage: \`url("\${starSvg}")\`,
+           maskImage: `url("${starSvg}")`,
            maskSize: 'contain',
            maskRepeat: 'no-repeat',
            maskPosition: 'center',
@@ -82,7 +83,7 @@ export const ParticleStar: React.FC<{ show: boolean, isDark: boolean }> = ({ sho
          }}
        >
           {/* Liquid flow fill overlay */}
-          <div className={\`absolute inset-0 bg-white/30 mix-blend-overlay transition-transform duration-[2500ms] ease-out \${show ? 'translate-y-[-100%]' : 'translate-y-0'}\`} />
+          <div className={`absolute inset-0 bg-white/30 mix-blend-overlay transition-transform duration-[2500ms] ease-out ${show ? 'translate-y-[-100%]' : 'translate-y-0'}`} />
           <canvas 
              ref={canvasRef}
              width={160} 
@@ -91,7 +92,7 @@ export const ParticleStar: React.FC<{ show: boolean, isDark: boolean }> = ({ sho
           />
        </div>
        {/* Outer Glow */}
-       <div className={\`absolute inset-0 blur-2xl rounded-full mix-blend-screen \${isDark ? 'bg-blue-500/40' : 'bg-blue-400/30'}\`} />
+       <div className={`absolute inset-0 blur-2xl rounded-full mix-blend-screen ${isDark ? 'bg-blue-500/40' : 'bg-blue-400/30'}`} />
     </div>
   );
-}
+};

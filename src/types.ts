@@ -16,6 +16,29 @@ export interface UserConfig {
   isFirstTime: boolean;
 }
 
+export type ThemeId =
+  | 'liquid-dark'
+  | 'liquid-light'
+  | 'cyber-neon'
+  | 'sunset-rose'
+  | 'midnight-oled'
+  | 'cosmic-purple';
+
+export interface ThemeOption {
+  id: ThemeId;
+  name: string;
+  category: 'dark' | 'light';
+  description: string;
+  badge: string;
+  previewColors: string[];
+  ambientColors: {
+    orb1: string;
+    orb2: string;
+    orb3: string;
+  };
+  accentColor: string;
+}
+
 export interface OwnerConfig {
   name: string;
   avatarUrl: string;

@@ -1,7 +1,8 @@
 import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { Home, User as UserIcon, X, ExternalLink, RefreshCw } from 'lucide-react';
-import { AppModule, OwnerConfig, UserConfig } from './types';
+import { AppModule, OwnerConfig, UserConfig, ThemeId } from './types';
 import { INITIAL_MODULES, DEFAULT_OWNER, DEFAULT_USER } from './data';
+import { THEME_OPTIONS } from './themes';
 import { Header } from './components/Header';
 import { HomeTab } from './components/HomeTab';
 import { OwnerTab } from './components/OwnerTab';
@@ -10,13 +11,40 @@ import { AdminPanel } from './components/AdminPanel';
 import { NameSetupModal } from './components/NameSetupModal';
 import { ImageWithFallback } from './components/ImageWithFallback';
 import { AIChat } from './components/AIChat';
+import { LiquidCapsuleNavbar } from './components/LiquidCapsuleNavbar';
 
 export default function App() {
   // Theme state
-  const [isDark, setIsDark] = useState<boolean>(() => {
-    const saved = localStorage.getItem('app_theme');
-    return saved !== null ? JSON.parse(saved) : true;
+  const [themeId, setThemeId] = useState<ThemeId>(() => {
+    const savedId = localStorage.getItem('app_theme_id') as ThemeId | null;
+    if (savedId && THEME_OPTIONS.some(t => t.id === savedId)) {
+      return savedId;
+    }
+    const savedDark = localStorage.getItem('app_theme');
+    if (savedDark !== null) {
+      try {
+        return JSON.parse(savedDark) ? 'liquid-dark' : 'liquid-light';
+      } catch {
+        return 'liquid-dark';
+      }
+    }
+    return 'liquid-dark';
   });
+
+  const isDark = themeId !== 'liquid-light';
+  const currentTheme = THEME_OPTIONS.find(t => t.id === themeId) || THEME_OPTIONS[0];
+
+  const handleSelectTheme = (id: ThemeId) => {
+    setThemeId(id);
+    localStorage.setItem('app_theme_id', id);
+    localStorage.setItem('app_theme', JSON.stringify(id !== 'liquid-light'));
+  };
+
+  const handleCycleTheme = () => {
+    const currentIndex = THEME_OPTIONS.findIndex(t => t.id === themeId);
+    const nextIndex = (currentIndex + 1) % THEME_OPTIONS.length;
+    handleSelectTheme(THEME_OPTIONS[nextIndex].id);
+  };
 
   // Active tab state
   const [activeTab, setActiveTab] = useState<'home' | 'owner' | 'profile'>('home');
@@ -117,12 +145,14 @@ export default function App() {
   // Save changes to localStorage
   useEffect(() => {
     localStorage.setItem('app_theme', JSON.stringify(isDark));
+    localStorage.setItem('app_theme_id', themeId);
+    document.documentElement.setAttribute('data-theme', themeId);
     if (isDark) {
       document.documentElement.classList.add('dark');
     } else {
       document.documentElement.classList.remove('dark');
     }
-  }, [isDark]);
+  }, [isDark, themeId]);
 
   useEffect(() => {
     localStorage.setItem('app_user_config', JSON.stringify(user));
@@ -322,17 +352,19 @@ export default function App() {
   };
 
   const toggleTheme = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const nextId: ThemeId = isDark ? 'liquid-light' : 'liquid-dark';
+
+    if (!document.startViewTransition) {
+      handleSelectTheme(nextId);
+      return;
+    }
+
     const rect = e.currentTarget.getBoundingClientRect();
     const x = rect.left + rect.width / 2;
     const y = rect.top + rect.height / 2;
 
-    if (!document.startViewTransition) {
-      setIsDark(!isDark);
-      return;
-    }
-
     const transition = document.startViewTransition(() => {
-      setIsDark((prev) => !prev);
+      handleSelectTheme(nextId);
     });
 
     transition.ready.then(() => {
@@ -394,24 +426,48 @@ export default function App() {
     );
   }
 
+  const getThemeBgClass = () => {
+    switch (themeId) {
+      case 'liquid-light':
+        return 'bg-gradient-to-b from-[#F0F4F8] via-[#F8FAFC] to-[#EEF2F6] text-gray-900';
+      case 'cyber-neon':
+        return 'bg-gradient-to-b from-[#02100D] via-[#041B15] to-[#02100D] text-white';
+      case 'sunset-rose':
+        return 'bg-gradient-to-b from-[#140614] via-[#1E091E] to-[#120512] text-white';
+      case 'midnight-oled':
+        return 'bg-[#000000] text-white';
+      case 'cosmic-purple':
+        return 'bg-gradient-to-b from-[#0D041A] via-[#150729] to-[#0B0317] text-white';
+      default:
+        return 'bg-gradient-to-b from-[#070913] via-[#0B101E] to-[#070913] text-white';
+    }
+  };
+
   return (
-    <div className={`min-h-screen font-sans pb-28 relative overflow-x-hidden transition-colors duration-500 selection:bg-indigo-500/30 ${
-      isDark ? 'bg-[#070913] text-white' : 'bg-[#F3F6FD] text-gray-900'
-    }`}>
-      {/* Ambient Liquid Glass Floating Fluid Orbs */}
-      <div className="fixed inset-0 overflow-hidden pointer-events-none z-0" aria-hidden="true">
-        {/* Liquid Orb 1 - Deep Indigo / Cyan */}
-        <div className={`absolute -top-32 -left-28 w-[28rem] h-[28rem] rounded-full blur-[120px] animate-liquid-1 transition-opacity duration-1000 ${
-          isDark ? 'bg-indigo-600/25 opacity-80' : 'bg-indigo-300/40 opacity-70'
-        }`} />
-        {/* Liquid Orb 2 - Purple / Magenta */}
-        <div className={`absolute top-1/3 -right-28 w-[30rem] h-[30rem] rounded-full blur-[130px] animate-liquid-2 transition-opacity duration-1000 ${
-          isDark ? 'bg-purple-600/20 opacity-75' : 'bg-purple-300/35 opacity-65'
-        }`} />
-        {/* Liquid Orb 3 - Cyan / Emerald Sheen */}
-        <div className={`absolute -bottom-24 left-1/4 w-[26rem] h-[26rem] rounded-full blur-[110px] animate-liquid-3 transition-opacity duration-1000 ${
-          isDark ? 'bg-cyan-500/18 opacity-70' : 'bg-cyan-200/45 opacity-60'
-        }`} />
+    <div className={`min-h-screen font-sans pb-32 relative overflow-x-hidden transition-colors duration-500 selection:bg-indigo-500/30 ${getThemeBgClass()}`}>
+      {/* Ambient Liquid Glass Floating Fluid Orbs - Hardware Accelerated GPU Layers */}
+      <div className="fixed inset-0 overflow-hidden pointer-events-none z-0 transform-gpu" aria-hidden="true">
+        {/* Liquid Orb 1 */}
+        <div 
+          className={`absolute -top-32 -left-28 w-[24rem] h-[24rem] sm:w-[28rem] sm:h-[28rem] rounded-full blur-[60px] sm:blur-[80px] animate-liquid-1 transition-all duration-1000 ${
+            currentTheme.ambientColors.orb1
+          } ${isDark ? 'opacity-70' : 'opacity-60'}`}
+          style={{ willChange: 'transform', transform: 'translateZ(0)' }}
+        />
+        {/* Liquid Orb 2 */}
+        <div 
+          className={`absolute top-1/3 -right-24 w-[24rem] h-[24rem] sm:w-[30rem] sm:h-[30rem] rounded-full blur-[60px] sm:blur-[85px] animate-liquid-2 transition-all duration-1000 ${
+            currentTheme.ambientColors.orb2
+          } ${isDark ? 'opacity-65' : 'opacity-55'}`}
+          style={{ willChange: 'transform', transform: 'translateZ(0)' }}
+        />
+        {/* Liquid Orb 3 */}
+        <div 
+          className={`absolute -bottom-24 left-1/4 w-[22rem] h-[22rem] sm:w-[26rem] sm:h-[26rem] rounded-full blur-[55px] sm:blur-[75px] animate-liquid-3 transition-all duration-1000 ${
+            currentTheme.ambientColors.orb3
+          } ${isDark ? 'opacity-60' : 'opacity-50'}`}
+          style={{ willChange: 'transform', transform: 'translateZ(0)' }}
+        />
       </div>
 
       <div className="relative z-10">
@@ -419,6 +475,8 @@ export default function App() {
         <Header
           user={user}
           isDark={isDark}
+          themeId={themeId}
+          onCycleTheme={handleCycleTheme}
           onToggleTheme={toggleTheme}
           onOpenNameModal={() => setIsNameModalOpen(true)}
         />
@@ -444,6 +502,8 @@ export default function App() {
           <ProfileTab
             user={user}
             isDark={isDark}
+            themeId={themeId}
+            onSelectTheme={handleSelectTheme}
             onOpenNameModal={() => setIsNameModalOpen(true)}
           />
         )}
@@ -459,87 +519,19 @@ export default function App() {
         onClose={() => setIsNameModalOpen(false)}
       />
 
-      {/* Liquid Glass Bottom Navigation Bar */}
-      <div 
-        className={`fixed left-1/2 -translate-x-1/2 w-[95%] sm:w-[90%] max-w-sm rounded-[2.25rem] p-2 flex items-center justify-around z-40 liquid-glass-dock liquid-specular-rim transition-all duration-300 ${
-          activeAIModule ? 'translate-y-28 opacity-0 pointer-events-none' : 'translate-y-0 opacity-100'
-        } ${
-          isDark
-            ? 'bg-[#0B101E]/75 border border-white/10 shadow-[0_20px_50px_rgba(0,0,0,0.5),inset_0_1px_1px_rgba(255,255,255,0.18)]'
-            : 'bg-white/75 border border-white/80 shadow-[0_20px_40px_rgba(99,102,241,0.12),inset_0_1px_2px_rgba(255,255,255,0.9)]'
-        }`}
-        style={{ bottom: 'calc(env(safe-area-inset-bottom, 24px) + 6px)' }}
-      >
-        <button 
-          onClick={() => setActiveTab('home')}
-          className={`flex flex-col items-center gap-1.5 px-4 py-2 rounded-2xl transition-all duration-300 active:scale-95 relative ${
-            activeTab === 'home' 
-              ? isDark ? 'text-indigo-300' : 'text-indigo-600'
-              : 'text-gray-400 hover:text-gray-200'
-          }`}
-        >
-          {activeTab === 'home' && (
-            <div className={`absolute inset-0 rounded-2xl -z-10 liquid-glass-surface ${
-              isDark ? 'bg-indigo-500/15 border border-indigo-400/20' : 'bg-indigo-50/80 border border-indigo-200/50'
-            }`} />
-          )}
-          <div className="relative">
-            <Home size={22} strokeWidth={activeTab === 'home' ? 2.5 : 2} className={activeTab === 'home' ? 'drop-shadow-[0_2px_8px_rgba(99,102,241,0.5)]' : ''} />
-          </div>
-          <span className={`text-[10px] font-extrabold tracking-wider ${activeTab === 'home' ? 'opacity-100' : 'opacity-70'}`}>HOME</span>
-        </button>
+      {/* Apple Liquid Glass Capsule Bottom Navigation Bar with Sliding Bubble */}
+      <LiquidCapsuleNavbar
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
+        ownerConfig={ownerConfig}
+        isDark={isDark}
+        themeId={themeId}
+        isHidden={!!activeAIModule}
+      />
 
-        <button 
-          onClick={() => setActiveTab('owner')}
-          className={`flex flex-col items-center gap-1.5 px-4 py-2 rounded-2xl transition-all duration-300 active:scale-95 relative ${
-            activeTab === 'owner' 
-              ? isDark ? 'text-indigo-300' : 'text-indigo-600'
-              : 'text-gray-400 hover:text-gray-200'
-          }`}
-        >
-          {activeTab === 'owner' && (
-            <div className={`absolute inset-0 rounded-2xl -z-10 liquid-glass-surface ${
-              isDark ? 'bg-indigo-500/15 border border-indigo-400/20' : 'bg-indigo-50/80 border border-indigo-200/50'
-            }`} />
-          )}
-          <div className="relative flex items-center justify-center w-7 h-7 rounded-full shadow-inner">
-            <ImageWithFallback 
-              src={ownerConfig.avatarUrl}
-              alt={ownerConfig.name}
-              fallbackText={ownerConfig.name}
-              className={`w-full h-full rounded-full object-cover transition-all ${
-                activeTab === 'owner' 
-                  ? 'border-2 border-indigo-400 shadow-[0_0_12px_rgba(99,102,241,0.6)]' 
-                  : 'opacity-70 grayscale'
-              }`}
-              containerClassName="w-full h-full rounded-full"
-            />
-          </div>
-          <span className={`text-[10px] font-extrabold tracking-wider ${activeTab === 'owner' ? 'opacity-100' : 'opacity-70'}`}>OWNER</span>
-        </button>
-
-        <button 
-          onClick={() => setActiveTab('profile')}
-          className={`flex flex-col items-center gap-1.5 px-4 py-2 rounded-2xl transition-all duration-300 active:scale-95 relative ${
-            activeTab === 'profile' 
-              ? isDark ? 'text-indigo-300' : 'text-indigo-600'
-              : 'text-gray-400 hover:text-gray-200'
-          }`}
-        >
-          {activeTab === 'profile' && (
-            <div className={`absolute inset-0 rounded-2xl -z-10 liquid-glass-surface ${
-              isDark ? 'bg-indigo-500/15 border border-indigo-400/20' : 'bg-indigo-50/80 border border-indigo-200/50'
-            }`} />
-          )}
-          <div className="relative">
-            <UserIcon size={22} strokeWidth={activeTab === 'profile' ? 2.5 : 2} className={activeTab === 'profile' ? 'drop-shadow-[0_2px_8px_rgba(99,102,241,0.5)]' : ''} />
-          </div>
-          <span className={`text-[10px] font-extrabold tracking-wider ${activeTab === 'profile' ? 'opacity-100' : 'opacity-70'}`}>PROFILE</span>
-        </button>
-      </div>
       {/* AI Chat Overlay */}
       {activeAIModule && (
-                <AIChat
+        <AIChat
           module={activeAIModule}
           isDark={isDark}
           onClose={() => setActiveAIModule(null)}
@@ -547,9 +539,7 @@ export default function App() {
           userName={user.name}
           ownerAvatar={ownerConfig.avatarUrl}
         />
-
       )}
-
     </div>
   );
 }

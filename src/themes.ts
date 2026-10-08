@@ -1,0 +1,88 @@
+import { ThemeId, ThemeOption } from './types';
+
+export const THEME_OPTIONS: ThemeOption[] = [
+  {
+    id: 'liquid-dark',
+    name: 'Liquid Obsidian',
+    category: 'dark',
+    description: 'Deep obsidian glass with cyan & indigo fluid luminescence',
+    badge: 'Popular',
+    previewColors: ['#0B101E', '#6366F1', '#06B6D4'],
+    ambientColors: {
+      orb1: 'bg-indigo-600/25',
+      orb2: 'bg-purple-600/20',
+      orb3: 'bg-cyan-500/20',
+    },
+    accentColor: 'from-indigo-500 to-cyan-500',
+  },
+  {
+    id: 'liquid-light',
+    name: 'Crystal Milk-Glass',
+    category: 'light',
+    description: 'Ultra-clear frosted crystal with iridescent prism reflections',
+    badge: 'Bright',
+    previewColors: ['#F8FAFC', '#38BDF8', '#818CF8'],
+    ambientColors: {
+      orb1: 'bg-sky-300/40',
+      orb2: 'bg-indigo-300/35',
+      orb3: 'bg-teal-200/45',
+    },
+    accentColor: 'from-sky-500 to-indigo-600',
+  },
+  {
+    id: 'cyber-neon',
+    name: 'Cyber Aurora',
+    category: 'dark',
+    description: 'Futuristic matrix with emerald, electric mint & teal glow',
+    badge: 'Vibrant',
+    previewColors: ['#041512', '#10B981', '#06D6A0'],
+    ambientColors: {
+      orb1: 'bg-emerald-600/25',
+      orb2: 'bg-teal-500/20',
+      orb3: 'bg-green-500/20',
+    },
+    accentColor: 'from-emerald-500 to-teal-400',
+  },
+  {
+    id: 'sunset-rose',
+    name: 'Sunset Velvet',
+    category: 'dark',
+    description: 'Warm twilight hues with rose gold, plum & glowing amber',
+    badge: 'Warm',
+    previewColors: ['#1A0B1A', '#F43F5E', '#FB923C'],
+    ambientColors: {
+      orb1: 'bg-rose-600/25',
+      orb2: 'bg-orange-500/20',
+      orb3: 'bg-pink-600/20',
+    },
+    accentColor: 'from-rose-500 to-amber-500',
+  },
+  {
+    id: 'midnight-oled',
+    name: 'Midnight OLED',
+    category: 'dark',
+    description: 'Pure 100% black glass with starlight diamond reflections',
+    badge: 'True Black',
+    previewColors: ['#000000', '#38BDF8', '#FFFFFF'],
+    ambientColors: {
+      orb1: 'bg-blue-600/15',
+      orb2: 'bg-slate-700/20',
+      orb3: 'bg-cyan-500/15',
+    },
+    accentColor: 'from-blue-500 to-slate-200',
+  },
+  {
+    id: 'cosmic-purple',
+    name: 'Cosmic Amethyst',
+    category: 'dark',
+    description: 'Interstellar royal violet, ultraviolet & fuchsia plasma',
+    badge: 'Cosmic',
+    previewColors: ['#110726', '#8B5CF6', '#EC4899'],
+    ambientColors: {
+      orb1: 'bg-purple-600/25',
+      orb2: 'bg-fuchsia-600/20',
+      orb3: 'bg-violet-500/20',
+    },
+    accentColor: 'from-purple-500 to-pink-500',
+  },
+];

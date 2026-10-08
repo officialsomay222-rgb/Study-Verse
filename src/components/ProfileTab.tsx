@@ -1,25 +1,30 @@
 import React from 'react';
 import {
-  User as UserIcon, Shield, LogOut, ChevronRight, Edit3, Moon, Sun, Sparkles
+  User as UserIcon, Shield, LogOut, ChevronRight, Edit3, Sparkles, Palette, Check
 } from 'lucide-react';
-import { UserConfig } from '../types';
+import { UserConfig, ThemeId } from '../types';
+import { THEME_OPTIONS } from '../themes';
 import { ImageWithFallback } from './ImageWithFallback';
 
 interface ProfileTabProps {
   user: UserConfig;
   isDark: boolean;
+  themeId: ThemeId;
+  onSelectTheme: (id: ThemeId) => void;
   onOpenNameModal: () => void;
 }
 
 export const ProfileTab: React.FC<ProfileTabProps> = ({
   user,
   isDark,
+  themeId,
+  onSelectTheme,
   onOpenNameModal,
 }) => {
   const displayName = user.name.trim() || 'Student User';
 
   return (
-    <main className="px-5 mt-4 space-y-6 pb-32 animate-in fade-in zoom-in-95 duration-300 relative z-10">
+    <main className="px-5 mt-4 space-y-7 pb-36 animate-in fade-in zoom-in-95 duration-300 relative z-10">
       {/* Liquid Glass Profile Header */}
       <div className={`p-6 rounded-[2rem] text-center relative overflow-hidden transition-all duration-300 liquid-glass-surface liquid-specular-rim ${
         isDark 
@@ -61,6 +66,89 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
           >
             Edit Profile & Photo
           </button>
+        </div>
+      </div>
+
+      {/* Theme & Appearance Section */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between px-1">
+          <h3 className="text-xs font-extrabold tracking-[0.16em] uppercase text-gray-400 dark:text-gray-400 flex items-center gap-2">
+            <Palette size={14} className="text-indigo-400" />
+            Liquid Glass Themes
+          </h3>
+          <span className="text-[10px] font-extrabold tracking-wider text-indigo-400 dark:text-indigo-300">
+            {THEME_OPTIONS.length} THEMES
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {THEME_OPTIONS.map((theme) => {
+            const isActive = themeId === theme.id;
+            return (
+              <button
+                key={theme.id}
+                onClick={() => {
+                  onSelectTheme(theme.id);
+                  if (typeof window !== 'undefined' && 'navigator' in window && navigator.vibrate) {
+                    navigator.vibrate(10);
+                  }
+                }}
+                className={`p-4 rounded-[1.75rem] text-left relative overflow-hidden transition-all duration-300 group active:scale-[0.98] liquid-glass-surface liquid-specular-rim ${
+                  isActive
+                    ? isDark
+                      ? 'bg-[#131C38]/90 border-2 border-indigo-400/80 shadow-[0_12px_36px_rgba(99,102,241,0.3),inset_0_1px_2px_rgba(255,255,255,0.3)]'
+                      : 'bg-white/95 border-2 border-indigo-500 shadow-[0_12px_32px_rgba(99,102,241,0.22),inset_0_1px_2px_rgba(255,255,255,1)]'
+                    : isDark
+                    ? 'bg-[#0D1324]/70 border border-white/10 hover:border-white/20 hover:bg-[#121A30]/80 shadow-[0_8px_24px_rgba(0,0,0,0.3)]'
+                    : 'bg-white/75 border border-white/80 hover:border-indigo-200 hover:bg-white/90 shadow-[0_8px_20px_rgba(0,0,0,0.04)]'
+                }`}
+              >
+                {/* Iridescent active border glow */}
+                {isActive && (
+                  <div className="absolute top-0 right-0 w-24 h-24 bg-gradient-to-bl from-indigo-500/25 to-transparent rounded-bl-full pointer-events-none" />
+                )}
+
+                <div className="flex items-start justify-between mb-3 relative z-10">
+                  <div className="flex items-center gap-2">
+                    {/* Color Swatches */}
+                    <div className="flex -space-x-1.5 p-1 rounded-full bg-black/10 dark:bg-white/5 border border-white/10">
+                      {theme.previewColors.map((color, i) => (
+                        <div
+                          key={i}
+                          className="w-4.5 h-4.5 rounded-full border border-white/40 shadow-sm"
+                          style={{ backgroundColor: color }}
+                        />
+                      ))}
+                    </div>
+                    <span className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold tracking-wider ${
+                      theme.category === 'light'
+                        ? 'bg-amber-400/20 text-amber-500 border border-amber-400/30'
+                        : 'bg-indigo-500/20 text-indigo-300 border border-indigo-400/30'
+                    }`}>
+                      {theme.badge}
+                    </span>
+                  </div>
+
+                  {isActive && (
+                    <div className="w-6 h-6 rounded-full bg-gradient-to-r from-indigo-500 to-cyan-500 text-white flex items-center justify-center shadow-md animate-in zoom-in-75">
+                      <Check size={14} strokeWidth={3} />
+                    </div>
+                  )}
+                </div>
+
+                <div className="relative z-10">
+                  <div className={`font-bold text-sm tracking-tight flex items-center gap-1.5 ${
+                    isDark ? 'text-white' : 'text-gray-900'
+                  }`}>
+                    {theme.name}
+                  </div>
+                  <div className="text-[11px] text-gray-400 mt-0.5 line-clamp-2">
+                    {theme.description}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -128,4 +216,5 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
     </main>
   );
 };
+
 

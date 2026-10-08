@@ -1,11 +1,14 @@
 import React from 'react';
-import { Bell, Sun, Moon, Sparkles } from 'lucide-react';
-import { UserConfig } from '../types';
+import { Bell, Sun, Moon, Palette } from 'lucide-react';
+import { UserConfig, ThemeId } from '../types';
+import { THEME_OPTIONS } from '../themes';
 import { ImageWithFallback } from './ImageWithFallback';
 
 interface HeaderProps {
   user: UserConfig;
   isDark: boolean;
+  themeId: ThemeId;
+  onCycleTheme: () => void;
   onToggleTheme: (e: React.MouseEvent<HTMLButtonElement>) => void;
   onOpenNameModal: () => void;
 }
@@ -13,10 +16,13 @@ interface HeaderProps {
 export const Header: React.FC<HeaderProps> = ({
   user,
   isDark,
+  themeId,
+  onCycleTheme,
   onToggleTheme,
   onOpenNameModal,
 }) => {
   const displayName = user.name.trim() || 'Student';
+  const currentTheme = THEME_OPTIONS.find(t => t.id === themeId) || THEME_OPTIONS[0];
 
   return (
     <header className="flex items-center justify-between px-5 py-4 pt-7 relative z-20">
@@ -53,6 +59,21 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       <div className="flex items-center gap-2">
+        {/* Quick Theme Switcher Button */}
+        <button
+          onClick={onCycleTheme}
+          title={`Theme: ${currentTheme.name} (Click to switch)`}
+          aria-label="Cycle liquid glass theme"
+          className={`p-2.5 rounded-full flex items-center gap-1.5 transition-all duration-300 active:scale-90 liquid-glass-surface liquid-specular-rim ${
+            isDark
+              ? 'bg-white/[0.06] text-indigo-300 border border-white/10 hover:bg-white/[0.1] shadow-[0_4px_16px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.2)]'
+              : 'bg-white/75 text-indigo-600 border border-white/80 hover:bg-white/95 shadow-[0_4px_14px_rgba(99,102,241,0.08),inset_0_1px_2px_rgba(255,255,255,0.9)]'
+          }`}
+        >
+          <Palette size={18} className="drop-shadow-[0_0_8px_rgba(99,102,241,0.5)]" />
+        </button>
+
+        {/* Light/Dark Toggle */}
         <button
           onClick={onToggleTheme}
           aria-label="Toggle dark/light mode"
@@ -64,6 +85,8 @@ export const Header: React.FC<HeaderProps> = ({
         >
           {isDark ? <Sun size={19} className="drop-shadow-[0_0_6px_rgba(251,191,36,0.5)]" /> : <Moon size={19} />}
         </button>
+
+        {/* Notifications */}
         <button
           aria-label="Notifications"
           className={`p-2.5 rounded-full transition-all duration-300 active:scale-90 liquid-glass-surface liquid-specular-rim ${
@@ -78,3 +101,4 @@ export const Header: React.FC<HeaderProps> = ({
     </header>
   );
 };
+

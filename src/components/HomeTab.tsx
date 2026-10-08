@@ -40,7 +40,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   onOpenAIChat,
 }) => {
   return (
-    <main className="px-5 mt-3 space-y-7 pb-32 animate-in fade-in zoom-in-95 duration-300 relative z-10">
+    <main className="px-5 mt-3 space-y-7 pb-36 animate-in fade-in zoom-in-95 duration-300 relative z-10">
       {/* Liquid Glass Welcome Card */}
       <div className={`relative overflow-hidden rounded-[2rem] p-6 liquid-glass-surface liquid-specular-rim transition-all duration-300 ${
         isDark 
@@ -69,32 +69,6 @@ export const HomeTab: React.FC<HomeTabProps> = ({
           
           <div className={`mt-4 text-right text-xs font-bold tracking-wide ${isDark ? 'text-indigo-300' : 'text-indigo-600'}`}>
             — {ownerConfig.quoteAuthor}
-          </div>
-        </div>
-      </div>
-
-      {/* Liquid Glass Ideathon Banner */}
-      <div className={`rounded-[2rem] overflow-hidden relative w-full liquid-glass-surface liquid-specular-rim transition-all duration-300 ${
-        isDark 
-          ? 'bg-[#0B101E]/80 border border-white/10 shadow-[0_16px_40px_rgba(0,0,0,0.5),inset_0_1px_1px_rgba(255,255,255,0.18)]' 
-          : 'bg-white/80 border border-white/80 shadow-[0_16px_36px_rgba(99,102,241,0.1),inset_0_1px_2px_rgba(255,255,255,0.95)]'
-      }`}>
-        <div className="relative overflow-hidden group">
-          <img 
-            src="/ideathon-image.jpg" 
-            alt="Ideathon Promotional Banner" 
-            className="w-full h-auto object-cover min-h-[150px] max-h-[220px] transition-transform duration-500 group-hover:scale-105" 
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-black/10 flex flex-col justify-between p-4.5 pointer-events-none">
-            <div className="flex justify-between items-start">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-extrabold tracking-wider text-white liquid-glass-surface bg-white/15 backdrop-blur-md border border-white/30 shadow-md">
-                <Sparkles size={11} className="text-amber-300 fill-amber-300" /> IDEATHON
-              </span>
-            </div>
-            <div>
-              <span className="text-white font-extrabold text-base tracking-tight drop-shadow-md block">Join the Ideathon 2026</span>
-              <span className="text-white/85 text-xs font-medium mt-0.5 drop-shadow block">Participate and showcase your skills to win awards!</span>
-            </div>
           </div>
         </div>
       </div>
