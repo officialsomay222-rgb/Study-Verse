@@ -266,7 +266,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
   return (
     <nav
       aria-label="Bottom Navigation"
-      className={`fixed left-1/2 -translate-x-1/2 w-[92%] sm:w-[350px] max-w-[360px] z-40 transition-transform duration-300 select-none ${
+      className={`fixed left-1/2 -translate-x-1/2 w-[76%] sm:w-[272px] max-w-[280px] z-40 transition-transform duration-300 select-none ${
         isHidden ? 'translate-y-32 opacity-0 pointer-events-none' : 'translate-y-0 opacity-100'
       }`}
       style={{
@@ -301,7 +301,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerCancel}
-          className={`relative h-[62px] rounded-full px-1.5 py-1.5 flex items-center touch-none cursor-grab active:cursor-grabbing backdrop-blur-2xl liquid-glass-dock overflow-visible ${
+          className={`relative h-[58px] rounded-full px-1 py-1 flex items-center touch-none cursor-grab active:cursor-grabbing backdrop-blur-2xl liquid-glass-dock overflow-visible ${
             isDark
               ? 'bg-[#0E1322]/85 shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.32),inset_0_-1.5px_2px_rgba(0,0,0,0.45)]'
               : 'bg-white/85 shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.95),inset_0_-1px_2px_rgba(99,102,241,0.1)]'
@@ -309,7 +309,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
         >
           {/* Top Edge Specular Glint Crescent along capsule roof */}
           <div 
-            className="absolute top-0 inset-x-8 h-[1px] bg-gradient-to-r from-transparent via-white/80 to-transparent pointer-events-none z-10" 
+            className="absolute top-0 inset-x-6 h-[1px] bg-gradient-to-r from-transparent via-white/80 to-transparent pointer-events-none z-10" 
             aria-hidden="true"
           />
 
@@ -318,15 +318,15 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
             
             {/* REALISTIC SLIDING & STRETCHING LIQUID GLASS BUBBLE (EXTENDS OUTSIDE MAIN BODY FROM TOP AND BOTTOM SIDES, NEVER NARROW) */}
             <div
-              className={`absolute inset-y-0.5 pointer-events-none z-20 ${
-                isPressed
-                  ? 'transition-none will-change-transform'
-                  : 'transition-all duration-350 cubic-bezier(0.34, 1.35, 0.64, 1)'
-              }`}
+              className="absolute inset-y-0.5 pointer-events-none z-20"
               style={{
                 width: '33.3333%',
                 transform: `translate3d(${translateXPercent}%, 0px, 0) scale(${stretchScaleX}, ${stretchScaleY}) skewX(${tiltSkew}deg)`,
                 transformOrigin: 'center center',
+                transition: isPressed
+                  ? 'none'
+                  : 'transform 440ms cubic-bezier(0.175, 1.32, 0.28, 1), opacity 240ms ease',
+                willChange: 'transform',
               }}
             >
               {/* Outer Liquid Glass Refraction Halo (Spills generously outside top and bottom borders when held) */}
@@ -355,7 +355,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
 
                 {/* Top Specular Curved Highlight */}
                 <div 
-                  className={`absolute top-[2px] inset-x-3.5 h-[2.5px] rounded-full bg-gradient-to-r from-transparent via-white to-transparent pointer-events-none transition-all duration-200 ${
+                  className={`absolute top-[2px] inset-x-3 h-[2.5px] rounded-full bg-gradient-to-r from-transparent via-white to-transparent pointer-events-none transition-all duration-200 ${
                     isPressed ? 'scale-x-115 opacity-100' : 'opacity-85'
                   }`} 
                   aria-hidden="true"
@@ -363,7 +363,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
 
                 {/* Bottom Caustic Light Lens */}
                 <div 
-                  className="absolute bottom-[2px] inset-x-4 h-[2px] rounded-full bg-gradient-to-r from-transparent via-white/70 to-transparent pointer-events-none" 
+                  className="absolute bottom-[2px] inset-x-3.5 h-[2px] rounded-full bg-gradient-to-r from-transparent via-white/70 to-transparent pointer-events-none" 
                   aria-hidden="true"
                 />
 
@@ -386,7 +386,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
             >
               <div className="relative flex items-center justify-center">
                 <Home
-                  size={20}
+                  size={18}
                   strokeWidth={activeTab === 'home' ? 2.5 : 2}
                   className={`transition-all duration-300 ${
                     activeTab === 'home'
@@ -400,7 +400,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
                 />
               </div>
               <span
-                className={`text-[9.5px] font-black tracking-wider mt-0.5 transition-all duration-300 ${
+                className={`text-[9px] font-black tracking-wider mt-0.5 transition-all duration-300 ${
                   activeTab === 'home'
                     ? isDark
                       ? 'text-white drop-shadow-sm'
@@ -421,7 +421,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
               className="flex-1 relative z-30 h-full flex flex-col items-center justify-center rounded-full transition-all duration-200 outline-none active:scale-95 group"
               aria-label="Owner Tab"
             >
-              <div className="relative flex items-center justify-center w-6 h-6 rounded-full">
+              <div className="relative flex items-center justify-center w-5.5 h-5.5 rounded-full">
                 <ImageWithFallback
                   src={ownerConfig.avatarUrl}
                   alt={ownerConfig.name}
@@ -435,7 +435,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
                 />
               </div>
               <span
-                className={`text-[9.5px] font-black tracking-wider mt-0.5 transition-all duration-300 ${
+                className={`text-[9px] font-black tracking-wider mt-0.5 transition-all duration-300 ${
                   activeTab === 'owner'
                     ? isDark
                       ? 'text-white drop-shadow-sm'
@@ -458,7 +458,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
             >
               <div className="relative flex items-center justify-center">
                 <UserIcon
-                  size={20}
+                  size={18}
                   strokeWidth={activeTab === 'profile' ? 2.5 : 2}
                   className={`transition-all duration-300 ${
                     activeTab === 'profile'
@@ -472,7 +472,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
                 />
               </div>
               <span
-                className={`text-[9.5px] font-black tracking-wider mt-0.5 transition-all duration-300 ${
+                className={`text-[9px] font-black tracking-wider mt-0.5 transition-all duration-300 ${
                   activeTab === 'profile'
                     ? isDark
                       ? 'text-white drop-shadow-sm'

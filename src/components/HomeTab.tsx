@@ -97,17 +97,29 @@ export const HomeTab: React.FC<HomeTabProps> = ({
               <>
                 <div className="flex items-start justify-between mb-3.5 relative z-10">
                   {mod.imageUrl ? (
-                    <div className="w-13 h-13 rounded-2xl overflow-hidden shrink-0 border border-white/20 dark:border-white/10 shadow-md">
-                      <ImageWithFallback
-                        src={mod.imageUrl}
-                        alt={mod.name}
-                        fallbackText={mod.name}
-                        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                      />
+                    <div className="relative w-14 h-14 rounded-2xl p-[1.5px] shrink-0 transition-transform duration-300 ease-out group-hover:scale-105 shadow-[0_8px_18px_rgba(0,0,0,0.22),0_2px_6px_rgba(0,0,0,0.12)]">
+                      {/* Crystalline Glass Outer Bezel Rim */}
+                      <div className="absolute inset-0 rounded-2xl bg-gradient-to-br from-white/70 via-white/20 to-white/5 dark:from-white/35 dark:via-white/10 dark:to-transparent pointer-events-none" />
+                      
+                      {/* Photo inner container */}
+                      <div className="relative w-full h-full rounded-[14px] overflow-hidden bg-black/10">
+                        <ImageWithFallback
+                          src={mod.imageUrl}
+                          alt={mod.name}
+                          fallbackText={mod.name}
+                          className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-110"
+                        />
+                        {/* Specular gloss sheen along top corner */}
+                        <div className="absolute top-0 inset-x-0 h-1/2 bg-gradient-to-b from-white/25 to-transparent pointer-events-none" />
+                      </div>
                     </div>
                   ) : (
-                    <div className={`w-13 h-13 rounded-2xl flex items-center justify-center shadow-md transition-transform duration-300 group-hover:scale-105 ${mod.iconBg || 'bg-indigo-500 text-white'}`}>
-                      <IconComp size={26} strokeWidth={1.8} />
+                    <div className="relative w-14 h-14 rounded-2xl p-[1.5px] shrink-0 transition-transform duration-300 ease-out group-hover:scale-105 shadow-[0_8px_18px_rgba(0,0,0,0.22)]">
+                      <div className="absolute inset-0 rounded-2xl bg-gradient-to-br from-white/70 via-white/20 to-white/5 dark:from-white/35 dark:via-white/10 dark:to-transparent pointer-events-none" />
+                      <div className={`relative w-full h-full rounded-[14px] flex items-center justify-center ${mod.iconBg || 'bg-indigo-500 text-white'} shadow-inner`}>
+                        <IconComp size={24} strokeWidth={1.8} />
+                        <div className="absolute top-0 inset-x-0 h-1/2 rounded-t-[14px] bg-gradient-to-b from-white/20 to-transparent pointer-events-none" />
+                      </div>
                     </div>
                   )}
                   <span className={`px-2 py-0.5 rounded-lg text-[9px] font-extrabold tracking-wider text-white shadow-sm liquid-specular-rim ${mod.tagBg || 'bg-indigo-600'}`}>

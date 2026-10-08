@@ -24,14 +24,21 @@ export const OwnerTab: React.FC<OwnerTabProps> = ({ ownerConfig, isDark }) => {
       <div className="flex flex-col items-center justify-center pt-6 pb-4 text-center">
         <div className="relative w-32 h-32 mb-6 animate-float transform-gpu">
           <div className="absolute inset-0 bg-gradient-to-tr from-indigo-500 via-purple-500 to-pink-500 rounded-full animate-[spin_6s_linear_infinite] opacity-40 blur-xl"></div>
-          <ImageWithFallback
-            src={ownerConfig.avatarUrl}
-            alt={ownerConfig.name}
-            fallbackText={ownerConfig.name}
-            className="w-full h-full rounded-full object-cover border-4 border-white/20 dark:border-white/10 shadow-2xl relative z-10"
-            containerClassName="w-full h-full rounded-full border-4 border-white/20 dark:border-white/10"
-          />
-          <div className="absolute -bottom-2 -right-2 bg-gradient-to-r from-amber-400 to-yellow-500 w-10 h-10 rounded-full flex items-center justify-center border-3 border-[#070913] z-20 shadow-lg">
+          
+          {/* Crystalline Glass Outer Bezel */}
+          <div className="relative w-full h-full rounded-full p-[3px] bg-gradient-to-b from-white/70 via-white/20 to-white/5 dark:from-white/40 dark:via-white/15 dark:to-transparent shadow-[0_16px_36px_rgba(0,0,0,0.4),0_0_24px_rgba(99,102,241,0.25)]">
+            <div className="w-full h-full rounded-full overflow-hidden bg-black/20">
+              <ImageWithFallback
+                src={ownerConfig.avatarUrl}
+                alt={ownerConfig.name}
+                fallbackText={ownerConfig.name}
+                className="w-full h-full rounded-full object-cover relative z-10"
+                containerClassName="w-full h-full rounded-full"
+              />
+            </div>
+          </div>
+
+          <div className="absolute -bottom-2 -right-2 bg-gradient-to-r from-amber-400 to-yellow-500 w-10 h-10 rounded-full flex items-center justify-center border-2 border-white/80 dark:border-[#070913] z-20 shadow-lg">
             <Crown size={19} className="text-black" />
           </div>
         </div>
