@@ -160,20 +160,20 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
         {/* Left Circle (Back/Close) */}
         <button
           onClick={onClose}
-          className={`w-11 h-11 rounded-full flex items-center justify-center backdrop-blur-xl transition-all active:scale-95 ${
+          className={`w-11 h-11 rounded-full flex items-center justify-center liquid-glass-surface liquid-specular-rim transition-all active:scale-95 ${
             isDark 
-              ? 'bg-[#1C2235]/80 text-gray-200 border border-white/5 shadow-[0_4px_20px_rgba(0,0,0,0.3)]' 
-              : 'bg-white/80 text-gray-700 border border-gray-200/60 shadow-[0_4px_20px_rgba(0,0,0,0.06)]'
+              ? 'bg-[#0B101E]/80 text-gray-200 border border-white/10 shadow-[0_4px_20px_rgba(0,0,0,0.4)]' 
+              : 'bg-white/80 text-gray-700 border border-white/80 shadow-[0_4px_20px_rgba(99,102,241,0.08)]'
           }`}
         >
           <ArrowLeft size={22} strokeWidth={2.5} />
         </button>
 
         {/* Center Capsule */}
-        <div className={`flex-1 mx-3 flex items-center gap-3 pl-[1px] pr-4 py-[1px] rounded-full backdrop-blur-xl transition-all ${
+        <div className={`flex-1 mx-3 flex items-center gap-3 pl-[1px] pr-4 py-[1px] rounded-full liquid-glass-surface liquid-specular-rim transition-all ${
           isDark
-            ? 'bg-[#1C2235]/80 border border-white/5 shadow-[0_4px_20px_rgba(0,0,0,0.3)]'
-            : 'bg-white/80 border border-gray-200/60 shadow-[0_4px_20px_rgba(0,0,0,0.06)]'
+            ? 'bg-[#0B101E]/80 border border-white/10 shadow-[0_4px_20px_rgba(0,0,0,0.4)]'
+            : 'bg-white/80 border border-white/80 shadow-[0_4px_20px_rgba(99,102,241,0.08)]'
         }`}>
           {module.imageUrl ? (
             <div className="w-[40px] h-[40px] rounded-full overflow-hidden shrink-0 shadow-sm">

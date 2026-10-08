@@ -513,7 +513,7 @@ export const DEFAULT_USER: UserConfig = {
 
             {/* Add / Edit Module Form Card */}
             {isAddingModule && (
-              <form onSubmit={handleAddOrUpdateModule} className={`p-6 rounded-[1.8rem] border ${isDark ? 'bg-[#111623] border-[#1C2235]' : 'bg-white border-gray-200'} space-y-4 shadow-xl`}>
+              <form onSubmit={handleAddOrUpdateModule} className={`p-6 rounded-[2rem] liquid-glass-surface liquid-specular-rim border ${isDark ? 'bg-[#0D1324]/80 border-white/10' : 'bg-white/85 border-white/80'} space-y-4 shadow-xl`}>
                 <h3 className="text-base font-bold flex items-center gap-2">
                   <Sparkles size={18} className="text-indigo-400" />
                   {editingModuleId !== null ? 'Edit Module' : 'Add New Module'}
@@ -647,9 +647,9 @@ export const DEFAULT_USER: UserConfig = {
               {modules.map((mod, index) => (
                 <div
                   key={mod.id}
-                  className={`p-4 rounded-[1.5rem] border ${
-                    isDark ? 'bg-[#111623] border-[#1C2235]' : 'bg-white border-gray-200'
-                  } flex items-center justify-between gap-3 shadow-sm hover:shadow-md transition-all animate-in fade-in slide-in-from-bottom-4 duration-500`}
+                  className={`p-4.5 rounded-[1.8rem] liquid-glass-surface liquid-specular-rim border ${
+                    isDark ? 'bg-[#0D1324]/70 border-white/10' : 'bg-white/80 border-white/80'
+                  } flex items-center justify-between gap-3 shadow-md hover:shadow-lg transition-all animate-in fade-in slide-in-from-bottom-4 duration-500`}
                   style={{ animationDelay: `${index * 50}ms`, animationFillMode: 'both' }}
                 >
                   <div className="flex items-center gap-3 min-w-0">

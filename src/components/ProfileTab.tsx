@@ -19,26 +19,24 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   const displayName = user.name.trim() || 'Student User';
 
   return (
-    <main className="px-5 mt-4 space-y-6 pb-32 animate-in fade-in zoom-in-95 duration-300">
-      {/* Clean Profile Header */}
-      <div className={`p-6 rounded-[2rem] text-center relative overflow-hidden transition-all ${
-        isDark ? 'bg-[#111623] border border-[#1C2235]' : 'bg-white border border-gray-100 shadow-md'
+    <main className="px-5 mt-4 space-y-6 pb-32 animate-in fade-in zoom-in-95 duration-300 relative z-10">
+      {/* Liquid Glass Profile Header */}
+      <div className={`p-6 rounded-[2rem] text-center relative overflow-hidden transition-all duration-300 liquid-glass-surface liquid-specular-rim ${
+        isDark 
+          ? 'bg-[#0D1324]/70 border border-white/10 shadow-[0_16px_40px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.18)]' 
+          : 'bg-white/75 border border-white/80 shadow-[0_16px_36px_rgba(99,102,241,0.08),inset_0_1px_2px_rgba(255,255,255,0.95)]'
       }`}>
-        {/* Glow backdrop */}
-        {isDark && (
-          <div className="absolute top-[-20%] right-[-10%] w-40 h-40 bg-indigo-500/10 rounded-full blur-[40px] pointer-events-none"></div>
-        )}
-
         <div className="flex flex-col items-center justify-center relative z-10">
           <div className="relative group cursor-pointer" onClick={onOpenNameModal}>
+            <div className="absolute -inset-1 rounded-full bg-gradient-to-tr from-indigo-500/40 to-purple-500/40 blur-[6px] -z-10 group-hover:opacity-100 opacity-60 transition-opacity"></div>
             <ImageWithFallback
               src={user.avatarUrl}
               alt={displayName}
               fallbackText={displayName}
-              className="w-24 h-24 rounded-full object-cover border-4 border-indigo-500/30 shadow-xl group-hover:scale-105 transition-transform"
-              containerClassName="w-24 h-24 rounded-full border-4 border-indigo-500/30"
+              className="w-24 h-24 rounded-full object-cover border-3 border-indigo-400/80 shadow-xl group-hover:scale-105 transition-transform"
+              containerClassName="w-24 h-24 rounded-full border-3 border-indigo-400/80"
             />
-            <div className="absolute bottom-0 right-0 w-8 h-8 bg-gradient-to-r from-indigo-500 to-purple-600 text-white rounded-full flex items-center justify-center border-2 border-[#111623] shadow-lg group-hover:scale-110 transition-transform">
+            <div className="absolute bottom-0 right-0 w-8 h-8 bg-gradient-to-r from-indigo-500 to-purple-600 text-white rounded-full flex items-center justify-center border-2 border-[#070913] shadow-lg group-hover:scale-110 transition-transform">
               <Edit3 size={14} />
             </div>
           </div>
@@ -48,37 +46,43 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
           </h2>
 
           <div className="flex items-center gap-2 mt-2">
-            <span className="inline-flex items-center gap-1 px-3 py-1 bg-indigo-500/10 text-indigo-400 rounded-full text-xs font-bold tracking-wide border border-indigo-500/20 shadow-sm">
+            <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold tracking-wide liquid-glass-surface ${
+              isDark 
+                ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-400/25 shadow-[0_0_12px_rgba(99,102,241,0.2)]' 
+                : 'bg-indigo-50 text-indigo-600 border border-indigo-200'
+            }`}>
               <Sparkles size={12} /> ACTIVE MEMBER
             </span>
           </div>
 
           <button
             onClick={onOpenNameModal}
-            className="mt-5 px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white text-xs font-bold shadow-md shadow-indigo-500/20 transition-all active:scale-95"
+            className="mt-5 px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white text-xs font-bold shadow-md shadow-indigo-500/25 transition-all active:scale-95 liquid-specular-rim"
           >
             Edit Profile & Photo
           </button>
         </div>
       </div>
 
-      {/* Clean Settings List */}
+      {/* Clean Liquid Glass Settings List */}
       <div className="space-y-3">
-        <h3 className="text-xs font-extrabold tracking-[0.15em] uppercase text-gray-500 px-1 pt-1">
+        <h3 className="text-xs font-extrabold tracking-[0.16em] uppercase text-gray-400 dark:text-gray-400 px-1 pt-1">
           Account Settings
         </h3>
         
-        <div className={`rounded-[1.8rem] overflow-hidden ${
-          isDark ? 'bg-[#111623] border border-[#1C2235]' : 'bg-white border border-gray-100 shadow-sm'
+        <div className={`rounded-[2rem] overflow-hidden liquid-glass-surface liquid-specular-rim transition-all duration-300 ${
+          isDark 
+            ? 'bg-[#0D1324]/70 border border-white/10 shadow-[0_16px_40px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.18)]' 
+            : 'bg-white/75 border border-white/80 shadow-[0_16px_36px_rgba(99,102,241,0.08),inset_0_1px_2px_rgba(255,255,255,0.95)]'
         }`}>
           {/* Edit Profile */}
           <button
             onClick={onOpenNameModal}
-            className="w-full flex items-center justify-between p-4 hover:bg-black/5 dark:hover:bg-white/5 transition-colors group text-left"
+            className="w-full flex items-center justify-between p-4.5 hover:bg-black/5 dark:hover:bg-white/5 transition-colors group text-left"
           >
             <div className="flex items-center gap-3.5">
-              <div className={`w-10 h-10 rounded-2xl flex items-center justify-center transition-transform group-hover:scale-110 ${
-                isDark ? 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/20' : 'bg-indigo-50 text-indigo-600'
+              <div className={`w-10 h-10 rounded-2xl flex items-center justify-center transition-transform group-hover:scale-110 shadow-sm ${
+                isDark ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/20' : 'bg-indigo-50 text-indigo-600'
               }`}>
                 <UserIcon size={18} />
               </div>
@@ -89,15 +93,15 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                 <span className="text-xs text-gray-400">Choose photo from gallery or enter custom name</span>
               </div>
             </div>
-            <ChevronRight size={18} className="text-gray-500 group-hover:text-indigo-500 transition-colors" />
+            <ChevronRight size={18} className="text-gray-500 group-hover:text-indigo-400 transition-colors" />
           </button>
 
-          <div className={`h-[1px] w-full ${isDark ? 'bg-[#1C2235]' : 'bg-gray-100'}`}></div>
+          <div className={`h-[1px] w-full ${isDark ? 'bg-white/5' : 'bg-gray-100'}`}></div>
 
           {/* Privacy Notice */}
-          <div className="p-4 flex items-center gap-3.5">
-            <div className={`w-10 h-10 rounded-2xl flex items-center justify-center ${
-              isDark ? 'bg-purple-500/10 text-purple-400 border border-purple-500/20' : 'bg-purple-50 text-purple-600'
+          <div className="p-4.5 flex items-center gap-3.5">
+            <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shadow-sm ${
+              isDark ? 'bg-purple-500/15 text-purple-300 border border-purple-500/20' : 'bg-purple-50 text-purple-600'
             }`}>
               <Shield size={18} />
             </div>
@@ -115,7 +119,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
       <div className="pt-2">
         <button
           onClick={onOpenNameModal}
-          className="w-full flex items-center justify-center gap-2 p-4 rounded-[1.5rem] bg-red-500/10 hover:bg-red-500/20 text-red-400 font-bold active:scale-[0.98] transition-all text-xs border border-red-500/20"
+          className="w-full flex items-center justify-center gap-2 p-4 rounded-[1.75rem] bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 font-bold active:scale-[0.98] transition-all text-xs border border-rose-500/20 liquid-glass-surface"
         >
           <LogOut size={16} />
           Reset Profile Details

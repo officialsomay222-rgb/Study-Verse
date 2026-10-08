@@ -98,28 +98,29 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="w-full max-w-md bg-[#111623] text-white border border-[#1C2235] rounded-[2.2rem] p-6 shadow-2xl space-y-6 relative overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xl animate-in fade-in duration-200">
+      <div className="w-full max-w-md liquid-glass-surface liquid-specular-rim bg-[#0B101E]/85 text-white border border-white/15 rounded-[2.5rem] p-6.5 shadow-[0_25px_60px_rgba(0,0,0,0.7),inset_0_1px_1px_rgba(255,255,255,0.2)] space-y-6 relative overflow-hidden">
         {/* Glow effect */}
-        <div className="absolute top-[-20%] right-[-10%] w-48 h-48 bg-indigo-500/20 rounded-full blur-[50px] pointer-events-none"></div>
+        <div className="absolute top-[-20%] right-[-10%] w-56 h-56 bg-indigo-500/25 rounded-full blur-[60px] pointer-events-none"></div>
+        <div className="absolute bottom-[-20%] left-[-10%] w-48 h-48 bg-purple-500/20 rounded-full blur-[50px] pointer-events-none"></div>
 
-        <div className="text-center space-y-2">
-          <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-indigo-500/10 text-indigo-400 mb-2 border border-indigo-500/20 shadow-inner">
+        <div className="text-center space-y-2 relative z-10">
+          <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl liquid-glass-surface bg-indigo-500/15 text-indigo-300 mb-2 border border-indigo-400/25 shadow-inner">
             <Sparkles size={24} />
           </div>
           <h2 className="text-2xl font-extrabold tracking-tight">
-            {isFirstTime ? 'Welcome to the Platform!' : 'Edit Profile'}
+            {isFirstTime ? 'Welcome to StudyVerse!' : 'Edit Profile'}
           </h2>
           <p className="text-xs text-gray-400">
             {isFirstTime ? 'Set your display name and photo to personalize your profile.' : 'Update your username and profile picture.'}
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-5">
+        <form onSubmit={handleSubmit} className="space-y-5 relative z-10">
           {/* Main Avatar Preview + Gallery Upload Button */}
           <div className="flex flex-col items-center justify-center gap-3">
             <div className="relative group">
-              <div className="w-24 h-24 rounded-full overflow-hidden border-4 border-indigo-500/40 p-1 bg-[#1C2235] shadow-xl">
+              <div className="w-24 h-24 rounded-full overflow-hidden border-3 border-indigo-400/60 p-1 bg-white/[0.04] shadow-xl">
                 <ImageWithFallback
                   src={avatarUrl}
                   alt="Avatar Preview"
@@ -132,10 +133,10 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="absolute bottom-0 right-0 w-8 h-8 rounded-full bg-gradient-to-r from-indigo-500 to-purple-600 text-white flex items-center justify-center shadow-lg border-2 border-[#111623] hover:scale-110 active:scale-95 transition-transform"
+                className="absolute bottom-0 right-0 w-8 h-8 rounded-full bg-gradient-to-r from-indigo-500 to-purple-600 text-white flex items-center justify-center shadow-lg border-2 border-[#0B101E] hover:scale-110 active:scale-95 transition-transform"
                 title="Choose from Gallery"
               >
-                <Camera size={16} />
+                <Camera size={15} />
               </button>
             </div>
 
@@ -152,7 +153,7 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#1C2235] hover:bg-[#252D45] text-xs font-bold text-indigo-300 border border-indigo-500/30 transition-all active:scale-95 shadow-md"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl liquid-glass-surface bg-white/[0.06] hover:bg-white/[0.1] text-xs font-bold text-indigo-300 border border-white/10 transition-all active:scale-95 shadow-md"
             >
               <Upload size={14} /> Choose Photo from Gallery
             </button>
@@ -171,7 +172,7 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
                   onClick={() => { setAvatarUrl(url); setShowCustomInput(false); }}
                   className={`relative rounded-full p-0.5 transition-all ${
                     avatarUrl === url && !showCustomInput
-                      ? 'ring-2 ring-indigo-500 ring-offset-2 ring-offset-[#111623] scale-105'
+                      ? 'ring-2 ring-indigo-400 ring-offset-2 ring-offset-[#0B101E] scale-105 shadow-[0_0_12px_rgba(99,102,241,0.5)]'
                       : 'opacity-70 hover:opacity-100'
                   }`}
                 >
@@ -209,7 +210,7 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
                       setCustomAvatarInput(e.target.value);
                       if (e.target.value) setAvatarUrl(e.target.value);
                     }}
-                    className="w-full bg-[#1C2235] border border-gray-700 rounded-xl px-3 py-2 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-indigo-500"
+                    className="w-full liquid-glass-surface bg-white/[0.05] border border-white/10 rounded-xl px-3 py-2 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-indigo-400"
                   />
                 </div>
               )}
@@ -232,7 +233,7 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
                 placeholder="Enter your name (e.g. Somay)"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="w-full bg-[#1C2235] border border-[#2A3441] text-white text-sm rounded-xl pl-10 pr-4 py-3 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all font-semibold"
+                className="w-full liquid-glass-surface bg-white/[0.05] border border-white/10 text-white text-sm rounded-xl pl-10 pr-4 py-3 focus:outline-none focus:border-indigo-400 focus:ring-1 focus:ring-indigo-400 transition-all font-semibold"
               />
             </div>
           </div>
@@ -243,14 +244,14 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="flex-1 py-3 px-4 rounded-xl bg-[#1C2235] text-gray-300 font-bold text-sm hover:bg-[#252D45] transition-colors"
+                className="flex-1 py-3 px-4 rounded-xl liquid-glass-surface bg-white/[0.06] text-gray-300 font-bold text-sm hover:bg-white/[0.1] transition-colors border border-white/10"
               >
                 Cancel
               </button>
             )}
             <button
               type="submit"
-              className="flex-1 py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white font-bold text-sm shadow-lg shadow-indigo-500/25 transition-all transform active:scale-[0.98]"
+              className="flex-1 py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white font-bold text-sm shadow-lg shadow-indigo-500/25 transition-all transform active:scale-[0.98] liquid-specular-rim"
             >
               Save Profile
             </button>
