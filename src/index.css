@@ -93,16 +93,14 @@
 .liquid-specular-rim {
   position: relative;
 }
+/* Replaced harsh line with subtle diffused radial specular highlight */
 .liquid-specular-rim::before {
   content: '';
   position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 1px;
-  background: linear-gradient(90deg, transparent 5%, rgba(255, 255, 255, 0.45) 50%, transparent 95%);
-  pointer-events: none;
+  inset: 0;
   border-radius: inherit;
+  background: radial-gradient(ellipse at 50% 0%, rgba(255, 255, 255, 0.25) 0%, transparent 70%);
+  pointer-events: none;
 }
 
 /* Markdown Styles for AI Chat */

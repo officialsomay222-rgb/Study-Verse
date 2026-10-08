@@ -41,6 +41,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
   const [stretchScaleX, setStretchScaleX] = useState<number>(1);
   const [stretchScaleY, setStretchScaleY] = useState<number>(1);
   const [tiltSkew, setTiltSkew] = useState<number>(0);
+  const [dragVelocity, setDragVelocity] = useState<number>(0);
 
   const startXRef = useRef<number>(0);
   const startProgressRef = useRef<number>(0);
@@ -57,6 +58,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
       setStretchScaleX(1);
       setStretchScaleY(1);
       setTiltSkew(0);
+      setDragVelocity(0);
     }
   }, [activeTab, activeIndex, isPressed, isDragging]);
 
@@ -147,7 +149,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
     const clientX = e.clientX;
     const distFromStart = Math.abs(clientX - startXRef.current);
     
-    if (distFromStart > 4 && !isDragging) {
+    if (distFromStart > 3 && !isDragging) {
       setIsDragging(true);
     }
 
@@ -162,20 +164,24 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
       const instantaneousVelocity = dx / dt; // px per ms
       lastXRef.current = clientX;
       lastTimeRef.current = now;
-      velocityRef.current = instantaneousVelocity;
+
+      // Low-pass filtered velocity for silky-smooth motion response without touch jitter
+      const smoothedVelocity = Math.max(-2.2, Math.min(2.2, velocityRef.current * 0.35 + instantaneousVelocity * 0.65));
+      velocityRef.current = smoothedVelocity;
+      setDragVelocity(smoothedVelocity);
 
       const { clampedProgress, index } = calculateProgressFromX(clientX);
       setDragProgress(clampedProgress);
 
-      // Liquid Viscosity stretch physics:
+      // Organic Fluid Viscosity stretch physics:
       // Bubble extends outward from top and bottom side and does NOT narrow while held/dragged
-      const absSpeed = Math.min(Math.abs(instantaneousVelocity), 1.8);
-      // Horizontal elongation: wide and never narrow (base 1.28 up to 1.45 based on velocity)
-      const dynamicStretchX = 1.28 + absSpeed * 0.10;
-      // Vertical thickness: visibly out of top and bottom side (1.54 to 1.66), never narrow!
-      const dynamicStretchY = 1.54 + Math.min(0.12, absSpeed * 0.05);
-      // Dynamic tilt skew in direction of drag
-      const dynamicTilt = Math.max(-5.5, Math.min(5.5, instantaneousVelocity * 2.8));
+      const absSpeed = Math.abs(smoothedVelocity);
+      // Fluid dynamic elongation along movement direction (base 1.28 up to 1.48 when moving swiftly)
+      const dynamicStretchX = 1.28 + Math.min(0.20, absSpeed * 0.12);
+      // Vertical thickness bulges symmetrically outside top and bottom borders (1.56 to 1.68), never narrow!
+      const dynamicStretchY = 1.56 + Math.min(0.12, absSpeed * 0.08);
+      // Fluid shear deformation angle reacting dynamically to velocity vector
+      const dynamicTilt = Math.max(-6.5, Math.min(6.5, smoothedVelocity * 3.2));
 
       setStretchScaleX(dynamicStretchX);
       setStretchScaleY(dynamicStretchY);
@@ -195,6 +201,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
 
     setIsPressed(false);
     setIsDragging(false);
+    setDragVelocity(0);
 
     const { index } = calculateProgressFromX(e.clientX);
     const targetTab = TABS[index];
@@ -202,7 +209,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
     setActiveTab(targetTab);
     setDragProgress(index === 0 ? 0 : index === 1 ? 0.5 : 1);
     
-    // Elastic bounce back to default
+    // Elastic viscous bounce back to rest
     setStretchScaleX(1);
     setStretchScaleY(1);
     setTiltSkew(0);
@@ -220,6 +227,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
     if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current);
     setIsPressed(false);
     setIsDragging(false);
+    setDragVelocity(0);
     setDragProgress(activeIndex === 0 ? 0 : activeIndex === 1 ? 0.5 : 1);
     setStretchScaleX(1);
     setStretchScaleY(1);
@@ -266,13 +274,21 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
   return (
     <nav
       aria-label="Bottom Navigation"
-      className={`fixed left-1/2 -translate-x-1/2 w-[76%] sm:w-[272px] max-w-[280px] z-40 transition-transform duration-300 select-none ${
+      className={`fixed left-1/2 -translate-x-1/2 w-[84%] sm:w-[316px] max-w-[324px] z-40 transition-transform duration-300 select-none ${
         isHidden ? 'translate-y-32 opacity-0 pointer-events-none' : 'translate-y-0 opacity-100'
       }`}
       style={{
         bottom: 'calc(env(safe-area-inset-bottom, 12px) + 12px)',
       }}
     >
+      {/* Bottom Ambient Blur Grounding under the capsule */}
+      <div 
+        className={`absolute -bottom-3 inset-x-4 h-8 rounded-full blur-xl pointer-events-none -z-10 transition-opacity duration-300 ${
+          isDark ? 'bg-black/75' : 'bg-indigo-500/20'
+        }`}
+        aria-hidden="true"
+      />
+
       {/* Outer Floating Liquid Glass Capsule Shell */}
       <div className="relative rounded-full p-[1px] group shadow-[0_20px_50px_rgba(0,0,0,0.55),0_6px_20px_rgba(0,0,0,0.35)]">
         
@@ -301,7 +317,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerCancel}
-          className={`relative h-[58px] rounded-full px-1 py-1 flex items-center touch-none cursor-grab active:cursor-grabbing backdrop-blur-2xl liquid-glass-dock overflow-visible ${
+          className={`relative h-[60px] rounded-full px-1.5 py-1 flex items-center touch-none cursor-grab active:cursor-grabbing backdrop-blur-2xl liquid-glass-dock overflow-visible ${
             isDark
               ? 'bg-[#0E1322]/85 shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.32),inset_0_-1.5px_2px_rgba(0,0,0,0.45)]'
               : 'bg-white/85 shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.95),inset_0_-1px_2px_rgba(99,102,241,0.1)]'
@@ -329,49 +345,93 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
                 willChange: 'transform',
               }}
             >
+              {/* Dedicated Bottom Liquid Droplet Projection Blur & Shadow (spills beneath the bubble on hold, trails fluidly with velocity) */}
+              <div
+                className={`absolute -bottom-3.5 inset-x-2 h-4.5 rounded-full blur-[8px] pointer-events-none transition-all ${
+                  isPressed ? 'duration-75' : 'duration-300'
+                } ${
+                  isPressed 
+                    ? 'opacity-85 scale-110 translate-y-1' 
+                    : 'opacity-25 scale-95 translate-y-0'
+                } ${
+                  isDark
+                    ? 'bg-black/80 shadow-[0_8px_24px_rgba(0,0,0,0.95)]'
+                    : 'bg-indigo-950/30 shadow-[0_6px_18px_rgba(99,102,241,0.35)]'
+                }`}
+                style={{
+                  transform: `translateX(${-dragVelocity * 6}px)`,
+                }}
+                aria-hidden="true"
+              />
+
               {/* Outer Liquid Glass Refraction Halo (Spills generously outside top and bottom borders when held) */}
               <div
-                className={`absolute -inset-2 rounded-full blur-[8px] pointer-events-none transition-opacity duration-300 ${
-                  isPressed ? 'opacity-90 scale-110' : 'opacity-20 scale-95'
+                className={`absolute -inset-2.5 rounded-full blur-[10px] pointer-events-none transition-opacity duration-300 ${
+                  isPressed ? 'opacity-95 scale-110' : 'opacity-20 scale-95'
                 } ${getThemeAccentGlow()}`}
                 aria-hidden="true"
               />
 
-              {/* Droplet Glass Body - Pill Shape with Multi-layer Specular Refraction */}
+              {/* Droplet Glass Body - Crystal Clear Translucent Glass with Multi-layer Specular Refraction */}
               <div
-                className={`w-full h-full rounded-full relative overflow-hidden backdrop-blur-xl transition-all duration-200 ${
+                className={`w-full h-full rounded-full relative overflow-hidden backdrop-blur-xl transition-all ${
+                  isPressed ? 'duration-75' : 'duration-300 ease-out'
+                } ${
                   isDark
-                    ? 'bg-gradient-to-b from-white/[0.38] via-white/[0.20] to-white/[0.08] border-[1.5px] border-white/60 shadow-[0_16px_36px_rgba(0,0,0,0.65),0_0_20px_rgba(99,102,241,0.3),inset_0_2px_4px_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(0,0,0,0.45)]'
-                    : 'bg-gradient-to-b from-white via-white/95 to-white/90 border-[1.5px] border-white shadow-[0_16px_34px_rgba(99,102,241,0.32),0_0_18px_rgba(99,102,241,0.22),inset_0_2px_3px_rgba(255,255,255,1),inset_0_-1px_2px_rgba(99,102,241,0.18)]'
+                    ? isPressed
+                      ? 'bg-gradient-to-b from-white/[0.18] via-white/[0.07] to-transparent border-[1.5px] border-white/50 shadow-[0_18px_40px_rgba(0,0,0,0.7),inset_0_1.5px_3px_rgba(255,255,255,0.6),inset_0_-2px_4px_rgba(0,0,0,0.5)]'
+                      : 'bg-gradient-to-b from-white/[0.14] via-white/[0.05] to-transparent border border-white/25 shadow-[0_8px_20px_rgba(0,0,0,0.45),inset_0_1px_2px_rgba(255,255,255,0.35)]'
+                    : isPressed
+                      ? 'bg-gradient-to-b from-white/35 via-white/18 to-white/08 border-[1.5px] border-white/80 shadow-[0_16px_36px_rgba(99,102,241,0.25),inset_0_1.5px_3px_rgba(255,255,255,0.8),inset_0_-1.5px_3px_rgba(99,102,241,0.12)]'
+                      : 'bg-gradient-to-b from-white/30 via-white/15 to-white/05 border border-white/60 shadow-[0_6px_18px_rgba(99,102,241,0.12),inset_0_1px_2px_rgba(255,255,255,0.45)]'
                 }`}
               >
-                {/* Internal Refraction Prism Dispersion Sheen (blooms realistically on hold/stretch) */}
+                {/* Secondary inner glass perimeter meniscus refraction ring */}
+                <div 
+                  className={`absolute inset-[1px] rounded-full border transition-opacity duration-200 pointer-events-none ${
+                    isDark ? 'border-white/20' : 'border-white/40'
+                  } ${isPressed ? 'opacity-80' : 'opacity-40'}`} 
+                  aria-hidden="true" 
+                />
+
+                {/* Internal Refraction Prism Dispersion Sheen (crystal clear iridescent dispersion inside liquid that reacts to motion) */}
                 <div
-                  className={`absolute inset-0 bg-gradient-to-tr from-cyan-400/35 via-fuchsia-400/25 to-amber-300/35 transition-opacity duration-200 pointer-events-none ${
-                    isPressed ? 'opacity-95' : 'opacity-35'
+                  className={`absolute inset-0 bg-gradient-to-tr from-cyan-400/25 via-fuchsia-400/20 to-amber-300/25 transition-opacity duration-200 pointer-events-none mix-blend-overlay ${
+                    isPressed ? 'opacity-90' : 'opacity-25'
                   }`}
+                  style={{
+                    transform: `translateX(${dragVelocity * 8}px)`,
+                  }}
                   aria-hidden="true"
                 />
 
-                {/* Top Specular Curved Highlight */}
+                {/* Symmetrical Top Specular Curved Highlight (clean centered meniscus reflection with NO whitish spot on top left) */}
                 <div 
-                  className={`absolute top-[2px] inset-x-3 h-[2.5px] rounded-full bg-gradient-to-r from-transparent via-white to-transparent pointer-events-none transition-all duration-200 ${
-                    isPressed ? 'scale-x-115 opacity-100' : 'opacity-85'
+                  className={`absolute top-[2px] inset-x-4 h-[1.5px] rounded-full bg-gradient-to-r from-transparent via-white to-transparent pointer-events-none transition-all duration-200 ${
+                    isPressed ? 'scale-x-115 opacity-95 via-white h-[2px]' : 'opacity-50 scale-x-90'
                   }`} 
                   aria-hidden="true"
                 />
 
-                {/* Bottom Caustic Light Lens */}
+                {/* Bottom Caustic Light Lens (Focused light refraction rim that shifts dynamically with motion) */}
                 <div 
-                  className="absolute bottom-[2px] inset-x-3.5 h-[2px] rounded-full bg-gradient-to-r from-transparent via-white/70 to-transparent pointer-events-none" 
+                  className={`absolute bottom-[2px] inset-x-3.5 h-[2px] rounded-full bg-gradient-to-r from-transparent via-white/80 to-transparent pointer-events-none transition-all duration-200 ${
+                    isPressed ? 'opacity-100' : 'opacity-40'
+                  }`} 
+                  style={{
+                    transform: `translateX(${-dragVelocity * 5}px)`,
+                  }}
                   aria-hidden="true"
                 />
 
                 {/* Ambient Liquid Glow Core */}
                 <div
                   className={`absolute -bottom-1 inset-x-2 h-4 blur-[6px] rounded-full bg-gradient-to-r pointer-events-none transition-opacity duration-200 ${
-                    isPressed ? 'opacity-95' : 'opacity-55'
+                    isPressed ? 'opacity-85' : 'opacity-35'
                   } ${getThemeAccentGlow()}`}
+                  style={{
+                    transform: `translateX(${dragVelocity * 4}px)`,
+                  }}
                   aria-hidden="true"
                 />
               </div>
