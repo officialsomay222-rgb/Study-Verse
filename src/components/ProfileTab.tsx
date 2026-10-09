@@ -24,12 +24,15 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   onOpenGlassSettings,
 }) => {
   const displayName = user.name.trim() || 'Student User';
+  const isFullOfGlass = themeId === 'full-of-glass';
 
   return (
     <main className="px-5 mt-4 space-y-7 pb-36 animate-in fade-in zoom-in-95 duration-300 relative z-10">
-      {/* Liquid Glass Profile Header */}
-      <div className={`p-6 rounded-[2rem] text-center relative overflow-hidden transition-all duration-300 liquid-glass-surface liquid-specular-rim ${
-        isDark 
+      {/* Liquid Glass Profile Header with 3D Parallax */}
+      <div className={`p-6 rounded-[2rem] text-center relative overflow-hidden transition-all duration-300 liquid-glass-surface liquid-specular-rim parallax-float-hero ${
+        isFullOfGlass
+          ? 'bg-white/[0.09] border border-white/35 shadow-[0_20px_50px_rgba(6,182,212,0.18),inset_0_1.5px_2px_rgba(255,255,255,0.45)]'
+          : isDark 
           ? 'bg-[#0D1324]/70 border border-white/10 shadow-[0_16px_40px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.18)]' 
           : 'bg-white/75 border border-white/80 shadow-[0_16px_36px_rgba(99,102,241,0.08),inset_0_1px_2px_rgba(255,255,255,0.95)]'
       }`}>
@@ -95,7 +98,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                     navigator.vibrate(10);
                   }
                 }}
-                className={`p-4 rounded-[1.75rem] text-left relative overflow-hidden transition-all duration-300 group active:scale-[0.98] liquid-glass-surface liquid-specular-rim ${
+                className={`p-4 rounded-[1.75rem] text-left relative overflow-hidden transition-all duration-300 group active:scale-[0.98] liquid-glass-surface liquid-specular-rim parallax-float-card-alt ${
                   isActive
                     ? isDark
                       ? 'bg-[#131C38]/90 border-2 border-indigo-400/80 shadow-[0_12px_36px_rgba(99,102,241,0.3),inset_0_1px_2px_rgba(255,255,255,0.3)]'
@@ -160,8 +163,10 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
           Account Settings
         </h3>
         
-        <div className={`rounded-[2rem] overflow-hidden liquid-glass-surface liquid-specular-rim transition-all duration-300 ${
-          isDark 
+        <div className={`rounded-[2rem] overflow-hidden liquid-glass-surface liquid-specular-rim parallax-float-card transition-all duration-300 ${
+          isFullOfGlass
+            ? 'bg-white/[0.08] border border-white/25 shadow-[0_16px_40px_rgba(6,182,212,0.15),inset_0_1.5px_2px_rgba(255,255,255,0.4)]'
+            : isDark 
             ? 'bg-[#0D1324]/70 border border-white/10 shadow-[0_16px_40px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.18)]' 
             : 'bg-white/75 border border-white/80 shadow-[0_16px_36px_rgba(99,102,241,0.08),inset_0_1px_2px_rgba(255,255,255,0.95)]'
         }`}>

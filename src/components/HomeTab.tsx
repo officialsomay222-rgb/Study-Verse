@@ -45,8 +45,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({
 
   return (
     <main className="px-5 mt-3 space-y-7 pb-36 animate-in fade-in zoom-in-95 duration-300 relative z-10">
-      {/* Liquid Glass Welcome Card */}
-      <div className={`relative overflow-hidden rounded-[2rem] p-6 liquid-glass-surface liquid-specular-rim transition-all duration-300 ${
+      {/* Liquid Glass Welcome Card with 3D Floating Parallax */}
+      <div className={`relative overflow-hidden rounded-[2rem] p-6 liquid-glass-surface liquid-specular-rim parallax-float-hero transition-all duration-300 ${
         isFullOfGlass
           ? 'bg-white/[0.09] border border-white/35 shadow-[0_20px_50px_rgba(6,182,212,0.18),inset_0_1.5px_2px_rgba(255,255,255,0.45)]'
           : isDark 
@@ -58,7 +58,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         <div className="absolute -bottom-12 -left-12 w-44 h-44 rounded-full blur-[40px] pointer-events-none bg-gradient-to-tr from-cyan-500/15 via-indigo-500/10 to-transparent"></div>
 
         <div className="relative z-10">
-          <div className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[10px] font-extrabold tracking-wider mb-4 liquid-glass-surface ${
+          <div className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[10px] font-extrabold tracking-wider mb-4 liquid-glass-surface parallax-float-badge ${
             isDark 
               ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-400/25 shadow-[0_0_12px_rgba(99,102,241,0.2)]' 
               : 'bg-indigo-50/90 text-indigo-600 border border-indigo-200/80 shadow-sm'
@@ -95,15 +95,16 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         </div>
 
         <div className="grid grid-cols-2 gap-3.5">
-          {modules.map((mod) => {
+          {modules.map((mod, index) => {
             const IconComp = getIconComponent(mod.iconName);
             const isAIModule = mod.name.toLowerCase().includes('ai') || mod.id === 1;
+            const parallaxClass = index % 2 === 0 ? 'parallax-float-card' : 'parallax-float-card-alt';
             
             const innerContent = (
               <>
                 <div className="flex items-start justify-between mb-3.5 relative z-10">
                   {mod.imageUrl ? (
-                    <div className="relative w-14 h-14 rounded-2xl p-[1.5px] shrink-0 transition-transform duration-300 ease-out group-hover:scale-105 shadow-[0_8px_18px_rgba(0,0,0,0.22),0_2px_6px_rgba(0,0,0,0.12)]">
+                    <div className="relative w-14 h-14 rounded-2xl p-[1.5px] shrink-0 transition-transform duration-300 ease-out group-hover:scale-105 shadow-[0_8px_18px_rgba(0,0,0,0.22),0_2px_6px_rgba(0,0,0,0.12)] parallax-float-photo">
                       {/* Crystalline Glass Outer Bezel Rim */}
                       <div className="absolute inset-0 rounded-2xl bg-gradient-to-br from-white/70 via-white/20 to-white/5 dark:from-white/35 dark:via-white/10 dark:to-transparent pointer-events-none" />
                       
@@ -120,7 +121,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                       </div>
                     </div>
                   ) : (
-                    <div className="relative w-14 h-14 rounded-2xl p-[1.5px] shrink-0 transition-transform duration-300 ease-out group-hover:scale-105 shadow-[0_8px_18px_rgba(0,0,0,0.22)]">
+                    <div className="relative w-14 h-14 rounded-2xl p-[1.5px] shrink-0 transition-transform duration-300 ease-out group-hover:scale-105 shadow-[0_8px_18px_rgba(0,0,0,0.22)] parallax-float-photo">
                       <div className="absolute inset-0 rounded-2xl bg-gradient-to-br from-white/70 via-white/20 to-white/5 dark:from-white/35 dark:via-white/10 dark:to-transparent pointer-events-none" />
                       <div className={`relative w-full h-full rounded-[14px] flex items-center justify-center ${mod.iconBg || 'bg-indigo-500 text-white'} shadow-inner`}>
                         <IconComp size={24} strokeWidth={1.8} />
@@ -128,7 +129,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                       </div>
                     </div>
                   )}
-                  <span className={`px-2 py-0.5 rounded-lg text-[9px] font-extrabold tracking-wider text-white shadow-sm liquid-specular-rim ${mod.tagBg || 'bg-indigo-600'}`}>
+                  <span className={`px-2 py-0.5 rounded-lg text-[9px] font-extrabold tracking-wider text-white shadow-sm liquid-specular-rim parallax-float-badge ${mod.tagBg || 'bg-indigo-600'}`}>
                     {mod.tag}
                   </span>
                 </div>
@@ -155,7 +156,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
               </>
             );
 
-            const cardClassName = `w-full text-left group block p-4 rounded-[1.75rem] relative overflow-hidden transition-all duration-300 hover:-translate-y-1.5 active:scale-[0.98] liquid-glass-surface liquid-specular-rim ${
+            const cardClassName = `w-full text-left group block p-4 rounded-[1.75rem] relative overflow-hidden transition-all duration-300 hover:-translate-y-1.5 active:scale-[0.98] liquid-glass-surface liquid-specular-rim ${parallaxClass} ${
               isFullOfGlass
                 ? 'bg-white/[0.08] border border-white/25 hover:border-cyan-300/50 hover:bg-white/[0.12] shadow-[0_12px_32px_rgba(0,0,0,0.35),inset_0_1px_1.5px_rgba(255,255,255,0.35)] hover:shadow-[0_20px_45px_rgba(6,182,212,0.22),inset_0_1.5px_2px_rgba(255,255,255,0.45)]'
                 : isDark

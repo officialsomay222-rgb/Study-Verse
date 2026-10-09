@@ -81,6 +81,81 @@ export default function App() {
     root.style.setProperty('--glass-glow', `${glassSettings.glowIntensity / 100}`);
   }, [glassSettings]);
 
+  // Floating 3D Parallax Controller (Tracks mouse position & device orientation tilt)
+  useEffect(() => {
+    let targetX = 0;
+    let targetY = 0;
+    let currentX = 0;
+    let currentY = 0;
+    let rafId: number | null = null;
+    let isTracking = true;
+
+    const root = document.documentElement;
+
+    const updateParallax = () => {
+      if (!isTracking) return;
+      // Smooth lerp (0.08 interpolation factor for organic, floating physical inertia)
+      currentX += (targetX - currentX) * 0.085;
+      currentY += (targetY - currentY) * 0.085;
+
+      root.style.setProperty('--tilt-x', currentX.toFixed(4));
+      root.style.setProperty('--tilt-y', currentY.toFixed(4));
+
+      rafId = requestAnimationFrame(updateParallax);
+    };
+
+    rafId = requestAnimationFrame(updateParallax);
+
+    // Mouse Move (Desktop & Laptop pointer)
+    const handlePointerMove = (e: MouseEvent | PointerEvent) => {
+      const halfWidth = window.innerWidth / 2;
+      const halfHeight = window.innerHeight / 2;
+      targetX = Math.max(-1, Math.min(1, (e.clientX - halfWidth) / halfWidth));
+      targetY = Math.max(-1, Math.min(1, (e.clientY - halfHeight) / halfHeight));
+    };
+
+    // Device Orientation Tilt (Mobile Gyroscope)
+    const handleDeviceOrientation = (e: DeviceOrientationEvent) => {
+      if (e.gamma !== null && e.beta !== null) {
+        targetX = Math.max(-1, Math.min(1, e.gamma / 30));
+        targetY = Math.max(-1, Math.min(1, (e.beta - 35) / 30));
+      }
+    };
+
+    // Touch Move (Fallback on mobile touch drags)
+    const handleTouchMove = (e: TouchEvent) => {
+      if (e.touches.length > 0) {
+        const touch = e.touches[0];
+        const halfWidth = window.innerWidth / 2;
+        const halfHeight = window.innerHeight / 2;
+        targetX = Math.max(-1, Math.min(1, (touch.clientX - halfWidth) / halfWidth));
+        targetY = Math.max(-1, Math.min(1, (touch.clientY - halfHeight) / halfHeight));
+      }
+    };
+
+    const handlePointerLeave = () => {
+      targetX = 0;
+      targetY = 0;
+    };
+
+    window.addEventListener('pointermove', handlePointerMove, { passive: true });
+    window.addEventListener('touchmove', handleTouchMove, { passive: true });
+    window.addEventListener('mouseleave', handlePointerLeave, { passive: true });
+
+    if (typeof window !== 'undefined' && 'DeviceOrientationEvent' in window) {
+      window.addEventListener('deviceorientation', handleDeviceOrientation, { passive: true });
+    }
+
+    return () => {
+      isTracking = false;
+      if (rafId) cancelAnimationFrame(rafId);
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('touchmove', handleTouchMove);
+      window.removeEventListener('mouseleave', handlePointerLeave);
+      window.removeEventListener('deviceorientation', handleDeviceOrientation);
+    };
+  }, []);
+
   const handleTabChange = (newTab: 'home' | 'owner' | 'profile') => {
     if (newTab === activeTab) return;
     setActiveTab(newTab);
@@ -491,21 +566,21 @@ export default function App() {
       <div className="fixed inset-0 overflow-hidden pointer-events-none z-0 transform-gpu" aria-hidden="true">
         {/* Liquid Orb 1 */}
         <div 
-          className={`absolute -top-32 -left-28 w-[24rem] h-[24rem] sm:w-[28rem] sm:h-[28rem] rounded-full blur-[60px] sm:blur-[80px] animate-liquid-1 transition-all duration-1000 ${
+          className={`absolute -top-32 -left-28 w-[24rem] h-[24rem] sm:w-[28rem] sm:h-[28rem] rounded-full blur-[60px] sm:blur-[80px] animate-liquid-1 parallax-float-orbs transition-all duration-1000 ${
             currentTheme.ambientColors.orb1
           } ${isDark ? 'opacity-70' : 'opacity-60'}`}
           style={{ willChange: 'transform', transform: 'translateZ(0)' }}
         />
         {/* Liquid Orb 2 */}
         <div 
-          className={`absolute top-1/3 -right-24 w-[24rem] h-[24rem] sm:w-[30rem] sm:h-[30rem] rounded-full blur-[60px] sm:blur-[85px] animate-liquid-2 transition-all duration-1000 ${
+          className={`absolute top-1/3 -right-24 w-[24rem] h-[24rem] sm:w-[30rem] sm:h-[30rem] rounded-full blur-[60px] sm:blur-[85px] animate-liquid-2 parallax-float-orbs-alt transition-all duration-1000 ${
             currentTheme.ambientColors.orb2
           } ${isDark ? 'opacity-65' : 'opacity-55'}`}
           style={{ willChange: 'transform', transform: 'translateZ(0)' }}
         />
         {/* Liquid Orb 3 */}
         <div 
-          className={`absolute -bottom-24 left-1/4 w-[22rem] h-[22rem] sm:w-[26rem] sm:h-[26rem] rounded-full blur-[55px] sm:blur-[75px] animate-liquid-3 transition-all duration-1000 ${
+          className={`absolute -bottom-24 left-1/4 w-[22rem] h-[22rem] sm:w-[26rem] sm:h-[26rem] rounded-full blur-[55px] sm:blur-[75px] animate-liquid-3 parallax-float-orbs transition-all duration-1000 ${
             currentTheme.ambientColors.orb3
           } ${isDark ? 'opacity-60' : 'opacity-50'}`}
           style={{ willChange: 'transform', transform: 'translateZ(0)' }}
@@ -526,9 +601,9 @@ export default function App() {
           onOpenNameModal={() => setIsNameModalOpen(true)}
         />
 
-        {/* Main Tab Views with Cohesive Whole Part Skeleton Loading & Depth Unzoom on Dock Press */}
+        {/* Main Tab Views with Cohesive Whole Part Skeleton Loading, 3D Parallax & Depth Unzoom on Dock Press */}
         <div
-          className={`transition-all duration-300 ease-out origin-center ${
+          className={`parallax-stage transition-all duration-300 ease-out origin-center ${
             isDockPressed ? 'scale-[0.988] filter blur-[0.4px] brightness-[0.98]' : 'scale-100 filter blur-0 brightness-100'
           }`}
         >

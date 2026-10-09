@@ -24,7 +24,7 @@ export const OwnerTab: React.FC<OwnerTabProps> = ({ ownerConfig, isDark, themeId
       `}</style>
 
       <div className="flex flex-col items-center justify-center pt-6 pb-4 text-center">
-        <div className="relative w-32 h-32 mb-6 animate-float transform-gpu">
+        <div className="relative w-32 h-32 mb-6 animate-float parallax-float-hero transform-gpu">
           <div className="absolute inset-0 bg-gradient-to-tr from-indigo-500 via-purple-500 to-pink-500 rounded-full animate-[spin_6s_linear_infinite] opacity-40 blur-xl"></div>
           
           {/* Crystalline Glass Outer Bezel */}
@@ -40,7 +40,7 @@ export const OwnerTab: React.FC<OwnerTabProps> = ({ ownerConfig, isDark, themeId
             </div>
           </div>
 
-          <div className="absolute -bottom-2 -right-2 bg-gradient-to-r from-amber-400 to-yellow-500 w-10 h-10 rounded-full flex items-center justify-center border-2 border-white/80 dark:border-[#070913] z-20 shadow-lg">
+          <div className="absolute -bottom-2 -right-2 bg-gradient-to-r from-amber-400 to-yellow-500 w-10 h-10 rounded-full flex items-center justify-center border-2 border-white/80 dark:border-[#070913] z-20 shadow-lg parallax-float-badge">
             <Crown size={19} className="text-black" />
           </div>
         </div>
@@ -49,7 +49,7 @@ export const OwnerTab: React.FC<OwnerTabProps> = ({ ownerConfig, isDark, themeId
           {ownerConfig.name}
         </h2>
         
-        <p className={`text-xs font-bold px-3.5 py-1 rounded-full mb-3 liquid-glass-surface ${
+        <p className={`text-xs font-bold px-3.5 py-1 rounded-full mb-3 liquid-glass-surface parallax-float-badge ${
           isDark 
             ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-400/20 shadow-[0_0_12px_rgba(99,102,241,0.2)]' 
             : 'bg-indigo-50 text-indigo-600 border border-indigo-200'
@@ -62,7 +62,7 @@ export const OwnerTab: React.FC<OwnerTabProps> = ({ ownerConfig, isDark, themeId
         </p>
       </div>
 
-      <div className={`p-6 rounded-[2rem] liquid-glass-surface liquid-specular-rim transition-all duration-300 ${
+      <div className={`p-6 rounded-[2rem] liquid-glass-surface liquid-specular-rim parallax-float-card transition-all duration-300 ${
         isFullOfGlass
           ? 'bg-white/[0.09] border border-white/35 shadow-[0_20px_50px_rgba(6,182,212,0.18),inset_0_1.5px_2px_rgba(255,255,255,0.45)]'
           : isDark 
