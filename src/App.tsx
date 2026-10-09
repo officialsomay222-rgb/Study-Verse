@@ -53,6 +53,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'home' | 'owner' | 'profile'>('home');
   const [activeAIModule, setActiveAIModule] = useState<AppModule | null>(null);
   const [isPageLoading, setIsPageLoading] = useState<boolean>(false);
+  const [isDockPressed, setIsDockPressed] = useState<boolean>(false);
 
   // Glass & Blur customization state
   const [glassSettings, setGlassSettings] = useState<GlassSettings>(() => {
@@ -525,41 +526,47 @@ export default function App() {
           onOpenNameModal={() => setIsNameModalOpen(true)}
         />
 
-        {/* Main Tab Views with Cohesive Whole Part Skeleton Loading */}
-        {isPageLoading ? (
-          <AppSkeletonLoader isDark={isDark} type={activeTab} />
-        ) : (
-          <>
-            {activeTab === 'home' && (
-              <HomeTab
-                modules={modules}
-                ownerConfig={ownerConfig}
-                isDark={isDark}
-                themeId={themeId}
-                onOpenAIChat={(mod) => setActiveAIModule(mod)}
-              />
-            )}
+        {/* Main Tab Views with Cohesive Whole Part Skeleton Loading & Depth Unzoom on Dock Press */}
+        <div
+          className={`transition-all duration-300 ease-out origin-center ${
+            isDockPressed ? 'scale-[0.988] filter blur-[0.4px] brightness-[0.98]' : 'scale-100 filter blur-0 brightness-100'
+          }`}
+        >
+          {isPageLoading ? (
+            <AppSkeletonLoader isDark={isDark} type={activeTab} />
+          ) : (
+            <>
+              {activeTab === 'home' && (
+                <HomeTab
+                  modules={modules}
+                  ownerConfig={ownerConfig}
+                  isDark={isDark}
+                  themeId={themeId}
+                  onOpenAIChat={(mod) => setActiveAIModule(mod)}
+                />
+              )}
 
-            {activeTab === 'owner' && (
-              <OwnerTab
-                ownerConfig={ownerConfig}
-                isDark={isDark}
-                themeId={themeId}
-              />
-            )}
+              {activeTab === 'owner' && (
+                <OwnerTab
+                  ownerConfig={ownerConfig}
+                  isDark={isDark}
+                  themeId={themeId}
+                />
+              )}
 
-            {activeTab === 'profile' && (
-              <ProfileTab
-                user={user}
-                isDark={isDark}
-                themeId={themeId}
-                onSelectTheme={handleSelectTheme}
-                onOpenNameModal={() => setIsNameModalOpen(true)}
-                onOpenGlassSettings={() => setIsGlassDrawerOpen(true)}
-              />
-            )}
-          </>
-        )}
+              {activeTab === 'profile' && (
+                <ProfileTab
+                  user={user}
+                  isDark={isDark}
+                  themeId={themeId}
+                  onSelectTheme={handleSelectTheme}
+                  onOpenNameModal={() => setIsNameModalOpen(true)}
+                  onOpenGlassSettings={() => setIsGlassDrawerOpen(true)}
+                />
+              )}
+            </>
+          )}
+        </div>
       </div>
 
       {/* Name Setup / Edit Modal */}
@@ -590,6 +597,7 @@ export default function App() {
         themeId={themeId}
         isHidden={!!activeAIModule}
         glassSettings={glassSettings}
+        onPressChange={setIsDockPressed}
       />
 
       {/* AI Chat Overlay */}

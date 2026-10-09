@@ -11,6 +11,7 @@ interface LiquidCapsuleNavbarProps {
   themeId: ThemeId;
   isHidden?: boolean;
   glassSettings?: GlassSettings;
+  onPressChange?: (isPressed: boolean) => void;
 }
 
 const TABS: Array<'home' | 'owner' | 'profile'> = ['home', 'owner', 'profile'];
@@ -23,6 +24,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
   themeId,
   isHidden = false,
   glassSettings,
+  onPressChange,
 }) => {
   const trackRef = useRef<HTMLDivElement>(null);
   
@@ -32,6 +34,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
   // State for press/hold stretch & drag
   const [isPressed, setIsPressed] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [rippleKey, setRippleKey] = useState<number>(0);
 
   // Position: 0 (home), 0.5 (owner), 1.0 (profile)
   const [dragProgress, setDragProgress] = useState<number>(() => {
@@ -55,7 +58,13 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
   const holdTimerRef = useRef<NodeJS.Timeout | null>(null);
   const rafIdRef = useRef<number | null>(null);
 
-  // Synchronize internalTab and dragProgress when external activeTab changes (e.g. initial load or parent navigation)
+  // Notify parent of press state for cinematic background depth blur & unzoom
+  const updatePressed = useCallback((pressed: boolean) => {
+    setIsPressed(pressed);
+    onPressChange?.(pressed);
+  }, [onPressChange]);
+
+  // Synchronize internalTab and dragProgress when external activeTab changes
   useEffect(() => {
     setInternalTab(activeTab);
     if (!isPressed && !isDragging) {
@@ -105,15 +114,17 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     
-    setIsPressed(true);
+    updatePressed(true);
     startXRef.current = e.clientX;
     lastXRef.current = e.clientX;
     lastTimeRef.current = performance.now();
     velocityRef.current = 0;
 
-    // KEY FIX: start from the BUBBLE's CURRENT resting position!
-    // The bubble NEVER jumps backward to where the finger pressed!
+    // Start from the BUBBLE's CURRENT resting position (never jumps backward!)
     startBubbleProgressRef.current = dragProgress;
+
+    // Trigger liquid ripple
+    setRippleKey(prev => prev + 1);
 
     // Immediately trigger fluid press stretch (extends outward symmetrically from top and bottom)
     setStretchScaleX(1.24);
@@ -123,8 +134,8 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
     // Deep hold stretch after 80ms if sustained (bulges prominently outside top and bottom borders, never narrow)
     if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
     holdTimerRef.current = setTimeout(() => {
-      setStretchScaleX(1.32);
-      setStretchScaleY(1.64);
+      setStretchScaleX(1.34);
+      setStretchScaleY(1.65);
       triggerHaptic('stretch');
     }, 80);
 
@@ -188,7 +199,6 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
       setDragProgress(clampedProgress);
 
       // Organic Fluid Viscosity stretch physics:
-      // Bubble extends outward from top and bottom side and does NOT narrow while held/dragged
       const absSpeed = Math.abs(smoothedVelocity);
       const dynamicStretchX = 1.25 + Math.min(0.22, absSpeed * 0.12);
       const dynamicStretchY = 1.54 + Math.min(0.14, absSpeed * 0.08);
@@ -212,7 +222,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
     if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
     if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current);
 
-    setIsPressed(false);
+    updatePressed(false);
     setIsDragging(false);
     setDragVelocity(0);
 
@@ -221,20 +231,15 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
 
     // Check if it was a quick tap or a drag
     if (Math.abs(deltaX) < 8) {
-      // Tap on track: jump directly to tapped tab
       const { index } = calculateTabFromX(e.clientX);
       targetIndex = index;
     } else {
-      // It was a drag: take into account flick velocity
       const velocity = velocityRef.current;
       if (velocity > 0.42 && dragProgress < 0.9) {
-        // Flicked to the right
         targetIndex = dragProgress < 0.35 ? 1 : 2;
       } else if (velocity < -0.42 && dragProgress > 0.1) {
-        // Flicked to the left
         targetIndex = dragProgress > 0.65 ? 1 : 0;
       } else {
-        // Snap to nearest milestone
         if (dragProgress < 0.28) targetIndex = 0;
         else if (dragProgress < 0.72) targetIndex = 1;
         else targetIndex = 2;
@@ -244,7 +249,10 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
     const targetTab = TABS[targetIndex];
     const targetProgress = targetIndex === 0 ? 0 : targetIndex === 1 ? 0.5 : 1;
 
-    // Immediately commit the destination tab locally so it NEVER snaps backward
+    // Trigger snap ripple wave
+    setRippleKey(prev => prev + 1);
+
+    // Immediately commit the destination tab locally
     setInternalTab(targetTab);
     setDragProgress(targetProgress);
     setActiveTab(targetTab);
@@ -265,7 +273,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
   const handlePointerCancel = () => {
     if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
     if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current);
-    setIsPressed(false);
+    updatePressed(false);
     setIsDragging(false);
     setDragVelocity(0);
     const targetP = internalTab === 'home' ? 0 : internalTab === 'owner' ? 0.5 : 1;
@@ -281,6 +289,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
     setInternalTab(tab);
     setDragProgress(index === 0 ? 0 : index === 1 ? 0.5 : 1);
     setActiveTab(tab);
+    setRippleKey(prev => prev + 1);
     // Micro stretch pulse on click without narrowing
     setStretchScaleX(1.18);
     setStretchScaleY(1.32);
@@ -292,14 +301,28 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
   };
 
   // Bubble position: 0 (tab 0), 100% (tab 1), 200% (tab 2)
-  // dragProgress moves from 0 to 1, representing 0% to 200% translation of 1 tab width
   const translateXPercent = dragProgress * 200;
+
+  // Optical Convex Lens Magnification Factors (0 to 1 continuous proximity to each tab)
+  // Distance from tab center: Tab 0 at 0, Tab 1 at 0.5, Tab 2 at 1.0
+  const prox0 = Math.max(0, 1 - Math.abs(dragProgress - 0) * 2.8);
+  const prox1 = Math.max(0, 1 - Math.abs(dragProgress - 0.5) * 2.8);
+  const prox2 = Math.max(0, 1 - Math.abs(dragProgress - 1.0) * 2.8);
+
+  // Dynamic lens scale & lift (icon zooms under the liquid glass droplet, unzooms smoothly when away)
+  const lensScale0 = 1 + prox0 * 0.22;
+  const lensScale1 = 1 + prox1 * 0.22;
+  const lensScale2 = 1 + prox2 * 0.22;
+
+  const lensLift0 = -prox0 * 2.5;
+  const lensLift1 = -prox1 * 2.5;
+  const lensLift2 = -prox2 * 2.5;
 
   // Theme-aware liquid glass glow
   const getThemeAccentGlow = () => {
     switch (themeId) {
       case 'full-of-glass':
-        return 'from-cyan-400/40 via-sky-300/30 to-white/40 text-cyan-200';
+        return 'from-cyan-400/45 via-sky-300/35 to-white/45 text-cyan-200';
       case 'cyber-neon':
         return 'from-emerald-500/35 via-teal-400/20 to-emerald-500/35 text-emerald-400';
       case 'sunset-rose':
@@ -327,27 +350,33 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
         bottom: 'calc(env(safe-area-inset-bottom, 12px) + 12px)',
       }}
     >
-      {/* Bottom Ambient Blur Grounding under the capsule */}
+      {/* Bottom Ambient Blur Grounding under the capsule (Deepens and expands on hold for 3D elevation) */}
       <div 
-        className={`absolute -bottom-3 inset-x-4 h-8 rounded-full blur-xl pointer-events-none -z-10 transition-opacity duration-300 ${
+        className={`absolute inset-x-3 rounded-full blur-2xl pointer-events-none -z-10 transition-all duration-300 ${
+          isPressed ? '-bottom-5 h-12 scale-110 opacity-95' : '-bottom-3 h-8 scale-100 opacity-60'
+        } ${
           isFullOfGlass
-            ? 'bg-cyan-500/25'
+            ? 'bg-cyan-500/30'
             : isDark
-            ? 'bg-black/75'
-            : 'bg-indigo-500/20'
+            ? 'bg-black/90'
+            : 'bg-indigo-500/25'
         }`}
         aria-hidden="true"
       />
 
-      {/* Outer Floating Liquid Glass Capsule Shell */}
-      <div className={`relative rounded-full p-[1px] group shadow-[0_20px_50px_rgba(0,0,0,0.55),0_6px_20px_rgba(0,0,0,0.35)] ${
+      {/* Outer Floating Liquid Glass Capsule Shell (elevates with deeper multi-layered shadow on hold) */}
+      <div className={`relative rounded-full p-[1px] group transition-all duration-300 ${
+        isPressed
+          ? 'shadow-[0_28px_60px_rgba(0,0,0,0.7),0_12px_28px_rgba(0,0,0,0.45)] -translate-y-0.5'
+          : 'shadow-[0_20px_50px_rgba(0,0,0,0.55),0_6px_20px_rgba(0,0,0,0.35)] translate-y-0'
+      } ${
         isFullOfGlass ? 'shadow-[0_20px_55px_rgba(6,182,212,0.25),0_8px_24px_rgba(0,0,0,0.4)]' : ''
       }`}>
         
         {/* Subtle Optical Prismatic Rainbow Refraction Rim */}
         <div
           className={`absolute -inset-[1px] rounded-full bg-gradient-to-r from-cyan-400/35 via-indigo-400/20 via-fuchsia-400/35 via-amber-300/25 to-cyan-400/35 blur-[2px] pointer-events-none transition-opacity duration-300 ${
-            isPressed ? 'opacity-90 scale-y-105' : isFullOfGlass ? 'opacity-70' : 'opacity-40'
+            isPressed ? 'opacity-95 scale-y-105' : isFullOfGlass ? 'opacity-70' : 'opacity-40'
           }`}
           aria-hidden="true"
         />
@@ -372,8 +401,8 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerCancel}
           style={{
-            backdropFilter: glassSettings ? `blur(${Math.max(glassSettings.blur, 4)}px) saturate(175%)` : undefined,
-            WebkitBackdropFilter: glassSettings ? `blur(${Math.max(glassSettings.blur, 4)}px) saturate(175%)` : undefined,
+            backdropFilter: glassSettings ? `blur(${Math.max(glassSettings.blur, 4)}px) saturate(180%)` : undefined,
+            WebkitBackdropFilter: glassSettings ? `blur(${Math.max(glassSettings.blur, 4)}px) saturate(180%)` : undefined,
           }}
           className={`relative h-[60px] rounded-full px-1.5 py-1 flex items-center touch-none cursor-grab active:cursor-grabbing backdrop-blur-2xl liquid-glass-dock overflow-visible ${
             isFullOfGlass
@@ -392,7 +421,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
           {/* INNER TRACK CONTAINING THE SLIDING & STRETCHING LIQUID BUBBLE */}
           <div className="relative w-full h-full flex items-center overflow-visible">
             
-            {/* REALISTIC SLIDING & STRETCHING LIQUID GLASS BUBBLE (EXTENDS OUTSIDE MAIN BODY FROM TOP AND BOTTOM SIDES, NEVER NARROW) */}
+            {/* REALISTIC SLIDING & STRETCHING LIQUID GLASS BUBBLE */}
             <div
               className="absolute inset-y-0.5 pointer-events-none z-20"
               style={{
@@ -405,20 +434,27 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
                 willChange: 'transform',
               }}
             >
+              {/* Concentric Expanding Liquid Shockwave Ripple Ring */}
+              <div 
+                key={rippleKey}
+                className="absolute inset-0 m-auto w-12 h-12 rounded-full border border-white/60 pointer-events-none animate-liquid-ripple"
+                aria-hidden="true"
+              />
+
               {/* Dedicated Bottom Liquid Droplet Projection Blur & Shadow */}
               <div
-                className={`absolute -bottom-3.5 inset-x-2 h-4.5 rounded-full blur-[8px] pointer-events-none transition-all ${
+                className={`absolute -bottom-4 inset-x-2 h-5 rounded-full blur-[9px] pointer-events-none transition-all ${
                   isPressed ? 'duration-75' : 'duration-300'
                 } ${
                   isPressed 
-                    ? 'opacity-85 scale-110 translate-y-1' 
-                    : 'opacity-25 scale-95 translate-y-0'
+                    ? 'opacity-90 scale-120 translate-y-1' 
+                    : 'opacity-30 scale-95 translate-y-0'
                 } ${
                   isFullOfGlass
-                    ? 'bg-cyan-950/50 shadow-[0_8px_24px_rgba(6,182,212,0.45)]'
+                    ? 'bg-cyan-950/60 shadow-[0_8px_24px_rgba(6,182,212,0.5)]'
                     : isDark
-                    ? 'bg-black/80 shadow-[0_8px_24px_rgba(0,0,0,0.95)]'
-                    : 'bg-indigo-950/30 shadow-[0_6px_18px_rgba(99,102,241,0.35)]'
+                    ? 'bg-black/90 shadow-[0_8px_24px_rgba(0,0,0,0.95)]'
+                    : 'bg-indigo-950/35 shadow-[0_6px_18px_rgba(99,102,241,0.4)]'
                 }`}
                 style={{
                   transform: `translateX(${-dragVelocity * 6}px)`,
@@ -430,7 +466,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
               {/* Outer Liquid Glass Refraction Halo */}
               <div
                 className={`absolute -inset-2.5 rounded-full blur-[10px] pointer-events-none transition-opacity duration-300 ${
-                  isPressed ? 'opacity-95 scale-110' : 'opacity-20 scale-95'
+                  isPressed ? 'opacity-95 scale-110' : 'opacity-25 scale-95'
                 } ${getThemeAccentGlow()}`}
                 style={{
                   display: glassSettings?.lowEndPerformanceMode ? 'none' : 'block',
@@ -438,11 +474,11 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
                 aria-hidden="true"
               />
 
-              {/* Droplet Glass Body - Crystal Clear Translucent Glass with Multi-layer Specular Refraction */}
+              {/* Droplet Glass Body - Multi-layer Specular Refraction */}
               <div
                 style={{
-                  backdropFilter: glassSettings ? `blur(${glassSettings.blur}px)` : undefined,
-                  WebkitBackdropFilter: glassSettings ? `blur(${glassSettings.blur}px)` : undefined,
+                  backdropFilter: glassSettings ? `blur(${glassSettings.blur}px) saturate(200%)` : undefined,
+                  WebkitBackdropFilter: glassSettings ? `blur(${glassSettings.blur}px) saturate(200%)` : undefined,
                 }}
                 className={`w-full h-full rounded-full relative overflow-hidden backdrop-blur-xl transition-all ${
                   isPressed ? 'duration-75' : 'duration-300 ease-out'
@@ -453,28 +489,28 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
                       : 'bg-gradient-to-b from-white/[0.22] via-white/[0.08] to-white/[0.02] border-[1.5px] border-white/55 shadow-[0_10px_25px_rgba(0,0,0,0.45),inset_0_1.5px_3px_rgba(255,255,255,0.8),inset_0_-1.5px_2px_rgba(255,255,255,0.2)]'
                     : isDark
                     ? isPressed
-                      ? 'bg-gradient-to-b from-white/[0.18] via-white/[0.07] to-transparent border-[1.5px] border-white/50 shadow-[0_18px_40px_rgba(0,0,0,0.7),inset_0_1.5px_3px_rgba(255,255,255,0.6),inset_0_-2px_4px_rgba(0,0,0,0.5)]'
-                      : 'bg-gradient-to-b from-white/[0.14] via-white/[0.05] to-transparent border border-white/25 shadow-[0_8px_20px_rgba(0,0,0,0.45),inset_0_1px_2px_rgba(255,255,255,0.35)]'
+                      ? 'bg-gradient-to-b from-white/[0.18] via-white/[0.07] to-transparent border-[1.5px] border-white/55 shadow-[0_18px_40px_rgba(0,0,0,0.7),inset_0_1.5px_3px_rgba(255,255,255,0.65),inset_0_-2px_4px_rgba(0,0,0,0.5)]'
+                      : 'bg-gradient-to-b from-white/[0.14] via-white/[0.05] to-transparent border border-white/30 shadow-[0_8px_20px_rgba(0,0,0,0.45),inset_0_1px_2px_rgba(255,255,255,0.4)]'
                     : isPressed
-                      ? 'bg-gradient-to-b from-white/35 via-white/18 to-white/08 border-[1.5px] border-white/80 shadow-[0_16px_36px_rgba(99,102,241,0.25),inset_0_1.5px_3px_rgba(255,255,255,0.8),inset_0_-1.5px_3px_rgba(99,102,241,0.12)]'
-                      : 'bg-gradient-to-b from-white/30 via-white/15 to-white/05 border border-white/60 shadow-[0_6px_18px_rgba(99,102,241,0.12),inset_0_1px_2px_rgba(255,255,255,0.45)]'
+                      ? 'bg-gradient-to-b from-white/35 via-white/18 to-white/08 border-[1.5px] border-white/85 shadow-[0_16px_36px_rgba(99,102,241,0.25),inset_0_1.5px_3px_rgba(255,255,255,0.85),inset_0_-1.5px_3px_rgba(99,102,241,0.12)]'
+                      : 'bg-gradient-to-b from-white/30 via-white/15 to-white/05 border border-white/65 shadow-[0_6px_18px_rgba(99,102,241,0.12),inset_0_1px_2px_rgba(255,255,255,0.5)]'
                 }`}
               >
                 {/* Secondary inner glass perimeter meniscus refraction ring */}
                 <div 
                   className={`absolute inset-[1px] rounded-full border transition-opacity duration-200 pointer-events-none ${
-                    isFullOfGlass ? 'border-white/30' : isDark ? 'border-white/20' : 'border-white/40'
-                  } ${isPressed ? 'opacity-85' : 'opacity-40'}`} 
+                    isFullOfGlass ? 'border-white/35' : isDark ? 'border-white/25' : 'border-white/45'
+                  } ${isPressed ? 'opacity-90' : 'opacity-40'}`} 
                   aria-hidden="true" 
                 />
 
                 {/* Internal Refraction Prism Dispersion Sheen */}
                 <div
                   className={`absolute inset-0 bg-gradient-to-tr from-cyan-400/25 via-fuchsia-400/20 to-amber-300/25 transition-opacity duration-200 pointer-events-none mix-blend-overlay ${
-                    isPressed ? 'opacity-90' : isFullOfGlass ? 'opacity-45' : 'opacity-25'
+                    isPressed ? 'opacity-95' : isFullOfGlass ? 'opacity-50' : 'opacity-30'
                   }`}
                   style={{
-                    transform: `translateX(${dragVelocity * 8}px)`,
+                    transform: `translateX(${dragVelocity * 8}px) rotate(${tiltSkew * 2}deg)`,
                   }}
                   aria-hidden="true"
                 />
@@ -482,15 +518,25 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
                 {/* Symmetrical Top Specular Curved Highlight */}
                 <div 
                   className={`absolute top-[2px] inset-x-4 h-[1.5px] rounded-full bg-gradient-to-r from-transparent via-white to-transparent pointer-events-none transition-all duration-200 ${
-                    isPressed ? 'scale-x-115 opacity-95 via-white h-[2px]' : 'opacity-60 scale-x-90'
+                    isPressed ? 'scale-x-120 opacity-100 via-white h-[2px]' : 'opacity-65 scale-x-90'
                   }`} 
                   aria-hidden="true" 
                 />
 
+                {/* Liquid Convex Lens Reflection Glint */}
+                <div
+                  className="absolute top-1 left-3 right-3 h-3 rounded-full bg-gradient-to-b from-white/40 to-transparent blur-[1px] pointer-events-none"
+                  style={{
+                    transform: `skewX(${tiltSkew * 1.5}deg)`,
+                    opacity: isPressed ? 0.9 : 0.5,
+                  }}
+                  aria-hidden="true"
+                />
+
                 {/* Bottom Caustic Light Lens */}
                 <div 
-                  className={`absolute bottom-[2px] inset-x-3.5 h-[2px] rounded-full bg-gradient-to-r from-transparent via-white/80 to-transparent pointer-events-none transition-all duration-200 ${
-                    isPressed ? 'opacity-100' : 'opacity-45'
+                  className={`absolute bottom-[2px] inset-x-3.5 h-[2px] rounded-full bg-gradient-to-r from-transparent via-white/85 to-transparent pointer-events-none transition-all duration-200 ${
+                    isPressed ? 'opacity-100' : 'opacity-50'
                   }`} 
                   style={{
                     transform: `translateX(${-dragVelocity * 5}px)`,
@@ -501,7 +547,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
                 {/* Ambient Liquid Glow Core */}
                 <div
                   className={`absolute -bottom-1 inset-x-2 h-4 blur-[6px] rounded-full bg-gradient-to-r pointer-events-none transition-opacity duration-200 ${
-                    isPressed ? 'opacity-85' : 'opacity-35'
+                    isPressed ? 'opacity-90' : 'opacity-40'
                   } ${getThemeAccentGlow()}`}
                   style={{
                     transform: `translateX(${dragVelocity * 4}px)`,
@@ -511,11 +557,15 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
               </div>
             </div>
 
-            {/* TAB 1: HOME */}
+            {/* TAB 1: HOME (Dynamic Lens Magnification / Unzoom) */}
             <button
               type="button"
               onClick={() => handleTabClick('home', 0)}
-              className="flex-1 relative z-30 h-full flex flex-col items-center justify-center rounded-full transition-all duration-200 outline-none active:scale-95 group"
+              className="flex-1 relative z-30 h-full flex flex-col items-center justify-center rounded-full outline-none group origin-center"
+              style={{
+                transform: `scale(${lensScale0}) translateY(${lensLift0}px)`,
+                transition: isPressed ? 'none' : 'transform 260ms cubic-bezier(0.2, 1, 0.3, 1)',
+              }}
               aria-label="Home Tab"
             >
               <div className="relative flex items-center justify-center">
@@ -525,10 +575,10 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
                   className={`transition-all duration-300 ${
                     internalTab === 'home'
                       ? isFullOfGlass
-                        ? 'text-cyan-200 drop-shadow-[0_0_12px_rgba(103,232,249,0.85)] scale-105'
+                        ? 'text-cyan-200 drop-shadow-[0_0_12px_rgba(103,232,249,0.9)] scale-105'
                         : isDark
-                        ? 'text-white drop-shadow-[0_0_12px_rgba(255,255,255,0.75)] scale-105'
-                        : 'text-indigo-600 drop-shadow-[0_2px_8px_rgba(99,102,241,0.5)] scale-105'
+                        ? 'text-white drop-shadow-[0_0_12px_rgba(255,255,255,0.85)] scale-105'
+                        : 'text-indigo-600 drop-shadow-[0_2px_8px_rgba(99,102,241,0.55)] scale-105'
                       : isDark || isFullOfGlass
                       ? 'text-gray-400 group-hover:text-gray-200'
                       : 'text-gray-500 group-hover:text-gray-800'
@@ -552,11 +602,15 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
               </span>
             </button>
 
-            {/* TAB 2: OWNER */}
+            {/* TAB 2: OWNER (Dynamic Lens Magnification / Unzoom) */}
             <button
               type="button"
               onClick={() => handleTabClick('owner', 1)}
-              className="flex-1 relative z-30 h-full flex flex-col items-center justify-center rounded-full transition-all duration-200 outline-none active:scale-95 group"
+              className="flex-1 relative z-30 h-full flex flex-col items-center justify-center rounded-full outline-none group origin-center"
+              style={{
+                transform: `scale(${lensScale1}) translateY(${lensLift1}px)`,
+                transition: isPressed ? 'none' : 'transform 260ms cubic-bezier(0.2, 1, 0.3, 1)',
+              }}
               aria-label="Owner Tab"
             >
               <div className="relative flex items-center justify-center w-5.5 h-5.5 rounded-full">
@@ -591,11 +645,15 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
               </span>
             </button>
 
-            {/* TAB 3: PROFILE */}
+            {/* TAB 3: PROFILE (Dynamic Lens Magnification / Unzoom) */}
             <button
               type="button"
               onClick={() => handleTabClick('profile', 2)}
-              className="flex-1 relative z-30 h-full flex flex-col items-center justify-center rounded-full transition-all duration-200 outline-none active:scale-95 group"
+              className="flex-1 relative z-30 h-full flex flex-col items-center justify-center rounded-full outline-none group origin-center"
+              style={{
+                transform: `scale(${lensScale2}) translateY(${lensLift2}px)`,
+                transition: isPressed ? 'none' : 'transform 260ms cubic-bezier(0.2, 1, 0.3, 1)',
+              }}
               aria-label="Profile Tab"
             >
               <div className="relative flex items-center justify-center">
@@ -605,10 +663,10 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
                   className={`transition-all duration-300 ${
                     internalTab === 'profile'
                       ? isFullOfGlass
-                        ? 'text-cyan-200 drop-shadow-[0_0_12px_rgba(103,232,249,0.85)] scale-105'
+                        ? 'text-cyan-200 drop-shadow-[0_0_12px_rgba(103,232,249,0.9)] scale-105'
                         : isDark
-                        ? 'text-white drop-shadow-[0_0_12px_rgba(255,255,255,0.75)] scale-105'
-                        : 'text-indigo-600 drop-shadow-[0_2px_8px_rgba(99,102,241,0.5)] scale-105'
+                        ? 'text-white drop-shadow-[0_0_12px_rgba(255,255,255,0.85)] scale-105'
+                        : 'text-indigo-600 drop-shadow-[0_2px_8px_rgba(99,102,241,0.55)] scale-105'
                       : isDark || isFullOfGlass
                       ? 'text-gray-400 group-hover:text-gray-200'
                       : 'text-gray-500 group-hover:text-gray-800'
