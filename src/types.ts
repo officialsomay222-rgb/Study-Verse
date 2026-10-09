@@ -22,7 +22,8 @@ export type ThemeId =
   | 'cyber-neon'
   | 'sunset-rose'
   | 'midnight-oled'
-  | 'cosmic-purple';
+  | 'cosmic-purple'
+  | 'full-of-glass';
 
 export interface ThemeOption {
   id: ThemeId;

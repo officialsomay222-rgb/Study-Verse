@@ -4,13 +4,14 @@ import {
   Globe, Video, Film, Tv, Tag, Music, MessageCircle,
   HelpCircle
 } from 'lucide-react';
-import { AppModule, OwnerConfig } from '../types';
+import { AppModule, OwnerConfig, ThemeId } from '../types';
 import { ImageWithFallback } from './ImageWithFallback';
 
 interface HomeTabProps {
   modules: AppModule[];
   ownerConfig: OwnerConfig;
   isDark: boolean;
+  themeId?: ThemeId;
   onOpenAIChat?: (module: AppModule) => void;
 }
 
@@ -37,13 +38,18 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   modules,
   ownerConfig,
   isDark,
+  themeId,
   onOpenAIChat,
 }) => {
+  const isFullOfGlass = themeId === 'full-of-glass';
+
   return (
     <main className="px-5 mt-3 space-y-7 pb-36 animate-in fade-in zoom-in-95 duration-300 relative z-10">
       {/* Liquid Glass Welcome Card */}
       <div className={`relative overflow-hidden rounded-[2rem] p-6 liquid-glass-surface liquid-specular-rim transition-all duration-300 ${
-        isDark 
+        isFullOfGlass
+          ? 'bg-white/[0.09] border border-white/35 shadow-[0_20px_50px_rgba(6,182,212,0.18),inset_0_1.5px_2px_rgba(255,255,255,0.45)]'
+          : isDark 
           ? 'bg-[#0D1324]/70 border border-white/10 shadow-[0_16px_40px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.18)]' 
           : 'bg-white/75 border border-white/80 shadow-[0_16px_36px_rgba(99,102,241,0.08),inset_0_1px_2px_rgba(255,255,255,0.95)]'
       }`}>
@@ -150,7 +156,9 @@ export const HomeTab: React.FC<HomeTabProps> = ({
             );
 
             const cardClassName = `w-full text-left group block p-4 rounded-[1.75rem] relative overflow-hidden transition-all duration-300 hover:-translate-y-1.5 active:scale-[0.98] liquid-glass-surface liquid-specular-rim ${
-              isDark
+              isFullOfGlass
+                ? 'bg-white/[0.08] border border-white/25 hover:border-cyan-300/50 hover:bg-white/[0.12] shadow-[0_12px_32px_rgba(0,0,0,0.35),inset_0_1px_1.5px_rgba(255,255,255,0.35)] hover:shadow-[0_20px_45px_rgba(6,182,212,0.22),inset_0_1.5px_2px_rgba(255,255,255,0.45)]'
+                : isDark
                 ? 'bg-[#0D1324]/70 border border-white/10 hover:border-indigo-400/40 hover:bg-[#121A30]/80 shadow-[0_12px_32px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.14)] hover:shadow-[0_20px_45px_rgba(0,0,0,0.6),0_0_24px_rgba(99,102,241,0.22),inset_0_1px_2px_rgba(255,255,255,0.25)]'
                 : 'bg-white/75 border border-white/80 hover:border-indigo-300/60 hover:bg-white/90 shadow-[0_12px_28px_rgba(99,102,241,0.08),inset_0_1px_2px_rgba(255,255,255,0.95)] hover:shadow-[0_20px_40px_rgba(99,102,241,0.16)]'
             }`;

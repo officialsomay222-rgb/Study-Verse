@@ -361,6 +361,24 @@ export const GlassSettingsDrawer: React.FC<GlassSettingsDrawerProps> = ({
               <button
                 onClick={() =>
                   handleApplyPreset({
+                    blur: 24,
+                    opacity: 20,
+                    specularIntensity: 100,
+                    glowIntensity: 90,
+                    lowEndPerformanceMode: false,
+                  })
+                }
+                className="p-2.5 rounded-xl border border-cyan-400/40 text-left bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 transition-all text-xs col-span-2"
+              >
+                <div className="font-bold flex items-center gap-1">
+                  Full of Glass Mode <Sparkles size={11} className="text-cyan-300" />
+                </div>
+                <div className="text-[10px] opacity-80 mt-0.5">24px optical blur • 20% pure translucency • 100% specular gloss</div>
+              </button>
+
+              <button
+                onClick={() =>
+                  handleApplyPreset({
                     blur: 4,
                     opacity: 85,
                     specularIntensity: 50,

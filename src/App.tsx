@@ -82,17 +82,13 @@ export default function App() {
 
   const handleTabChange = (newTab: 'home' | 'owner' | 'profile') => {
     if (newTab === activeTab) return;
+    setActiveTab(newTab);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
     setIsPageLoading(true);
-    // Smooth YouTube-style whole part load: briefly simulate buffer, then display complete target view in one cohesive render
-    const timer1 = setTimeout(() => {
-      setActiveTab(newTab);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      const timer2 = setTimeout(() => {
-        setIsPageLoading(false);
-      }, 160);
-      return () => clearTimeout(timer2);
+    const timer = setTimeout(() => {
+      setIsPageLoading(false);
     }, 180);
-    return () => clearTimeout(timer1);
+    return () => clearTimeout(timer);
   };
 
   useEffect(() => {
@@ -539,6 +535,7 @@ export default function App() {
                 modules={modules}
                 ownerConfig={ownerConfig}
                 isDark={isDark}
+                themeId={themeId}
                 onOpenAIChat={(mod) => setActiveAIModule(mod)}
               />
             )}
@@ -547,6 +544,7 @@ export default function App() {
               <OwnerTab
                 ownerConfig={ownerConfig}
                 isDark={isDark}
+                themeId={themeId}
               />
             )}
 

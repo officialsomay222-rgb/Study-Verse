@@ -85,4 +85,18 @@ export const THEME_OPTIONS: ThemeOption[] = [
     },
     accentColor: 'from-purple-500 to-pink-500',
   },
+  {
+    id: 'full-of-glass',
+    name: 'Full of Glass',
+    category: 'dark',
+    description: '100% Crystalline glass architecture — translucent nav capsule and refractive sliding bubble both crafted from pure glass',
+    badge: 'Pure Glass',
+    previewColors: ['#0A1226', '#38BDF8', '#FFFFFF'],
+    ambientColors: {
+      orb1: 'bg-cyan-500/30',
+      orb2: 'bg-sky-500/25',
+      orb3: 'bg-indigo-500/25',
+    },
+    accentColor: 'from-cyan-400 via-sky-300 to-white',
+  },
 ];

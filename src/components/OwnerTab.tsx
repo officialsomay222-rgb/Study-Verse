@@ -1,14 +1,16 @@
 import React from 'react';
 import { Crown, MessageSquare, Send } from 'lucide-react';
-import { OwnerConfig } from '../types';
+import { OwnerConfig, ThemeId } from '../types';
 import { ImageWithFallback } from './ImageWithFallback';
 
 interface OwnerTabProps {
   ownerConfig: OwnerConfig;
   isDark: boolean;
+  themeId?: ThemeId;
 }
 
-export const OwnerTab: React.FC<OwnerTabProps> = ({ ownerConfig, isDark }) => {
+export const OwnerTab: React.FC<OwnerTabProps> = ({ ownerConfig, isDark, themeId }) => {
+  const isFullOfGlass = themeId === 'full-of-glass';
   return (
     <main className="px-5 mt-4 space-y-6 pb-36 animate-in fade-in zoom-in-95 duration-300 relative z-10">
       <style>{`
@@ -61,7 +63,9 @@ export const OwnerTab: React.FC<OwnerTabProps> = ({ ownerConfig, isDark }) => {
       </div>
 
       <div className={`p-6 rounded-[2rem] liquid-glass-surface liquid-specular-rim transition-all duration-300 ${
-        isDark 
+        isFullOfGlass
+          ? 'bg-white/[0.09] border border-white/35 shadow-[0_20px_50px_rgba(6,182,212,0.18),inset_0_1.5px_2px_rgba(255,255,255,0.45)]'
+          : isDark 
           ? 'bg-[#0D1324]/70 border border-white/10 shadow-[0_16px_40px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.18)]' 
           : 'bg-white/75 border border-white/80 shadow-[0_16px_36px_rgba(99,102,241,0.08),inset_0_1px_2px_rgba(255,255,255,0.95)]'
       }`}>
