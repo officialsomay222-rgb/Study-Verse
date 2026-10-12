@@ -2,6 +2,7 @@ import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { Home, User as UserIcon } from 'lucide-react';
 import { OwnerConfig, ThemeId, GlassSettings } from '../types';
 import { ImageWithFallback } from './ImageWithFallback';
+import { releaseGpuLayers } from '../utils/gpuLayerManager';
 
 interface LiquidCapsuleNavbarProps {
   activeTab: 'home' | 'owner' | 'profile';
@@ -27,58 +28,33 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
   onPressChange,
 }) => {
   const trackRef = useRef<HTMLDivElement>(null);
+  const bubbleRef = useRef<HTMLDivElement>(null);
+  const shadowRef = useRef<HTMLDivElement>(null);
   
-  // Local active tab tracking to ensure zero rubberbanding or backward jumping on release
+  // Track active tab locally
   const [internalTab, setInternalTab] = useState<'home' | 'owner' | 'profile'>(activeTab);
-  
-  // State for press/hold stretch & drag
   const [isPressed, setIsPressed] = useState(false);
-  const [isDragging, setIsDragging] = useState(false);
   const [rippleKey, setRippleKey] = useState<number>(0);
 
-  // Position: 0 (home), 0.5 (owner), 1.0 (profile)
-  const [dragProgress, setDragProgress] = useState<number>(() => {
-    return activeTab === 'home' ? 0 : activeTab === 'owner' ? 0.5 : 1;
-  });
+  // Optical magnification state per tab (lightweight)
+  const [activeTabIdx, setActiveTabIdx] = useState<number>(() => (activeTab === 'home' ? 0 : activeTab === 'owner' ? 1 : 2));
 
-  // Stretch deformation values (GPU accelerated)
-  const [stretchScaleX, setStretchScaleX] = useState<number>(1);
-  const [stretchScaleY, setStretchScaleY] = useState<number>(1);
-  const [tiltSkew, setTiltSkew] = useState<number>(0);
-  const [dragVelocity, setDragVelocity] = useState<number>(0);
-
+  // Direct GPU motion tracking refs (completely bypass React re-render thrashing on drag)
+  const isInteractingRef = useRef(false);
   const startXRef = useRef<number>(0);
-  const startBubbleProgressRef = useRef<number>(0);
+  const startProgressRef = useRef<number>(activeTab === 'home' ? 0 : activeTab === 'owner' ? 0.5 : 1);
+  const currentProgressRef = useRef<number>(activeTab === 'home' ? 0 : activeTab === 'owner' ? 0.5 : 1);
   const lastXRef = useRef<number>(0);
   const lastTimeRef = useRef<number>(0);
   const velocityRef = useRef<number>(0);
-  const holdTimerRef = useRef<NodeJS.Timeout | null>(null);
   const rafIdRef = useRef<number | null>(null);
 
-  // Notify parent of press state for background depth scaling
-  const updatePressed = useCallback((pressed: boolean) => {
-    setIsPressed(pressed);
-    onPressChange?.(pressed);
-  }, [onPressChange]);
-
-  // Synchronize internalTab and dragProgress when external activeTab changes
-  useEffect(() => {
-    setInternalTab(activeTab);
-    if (!isPressed && !isDragging) {
-      const targetP = activeTab === 'home' ? 0 : activeTab === 'owner' ? 0.5 : 1;
-      setDragProgress(targetP);
-      setStretchScaleX(1);
-      setStretchScaleY(1);
-      setTiltSkew(0);
-      setDragVelocity(0);
-    }
-  }, [activeTab, isPressed, isDragging]);
-
+  // Helper to trigger haptics safely
   const triggerHaptic = useCallback((strength: 'soft' | 'medium' | 'stretch' = 'soft') => {
     try {
       if (typeof window !== 'undefined' && 'navigator' in window && navigator.vibrate) {
         if (strength === 'stretch') {
-          navigator.vibrate([6, 10, 6]);
+          navigator.vibrate([6, 8]);
         } else if (strength === 'medium') {
           navigator.vibrate(8);
         } else {
@@ -86,55 +62,86 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
         }
       }
     } catch {
-      // Ignore vibration error if not supported
+      // ignore
     }
   }, []);
 
-  // Map clientX directly to a target tab index for tap clicks
-  const calculateTabFromX = useCallback((clientX: number): { index: number; targetTab: 'home' | 'owner' | 'profile' } => {
-    if (!trackRef.current) return { index: 0, targetTab: 'home' };
-    const rect = trackRef.current.getBoundingClientRect();
-    const availableWidth = rect.width;
-    if (availableWidth <= 0) return { index: 0, targetTab: 'home' };
-
-    const rawX = clientX - rect.left;
-    const fraction = rawX / availableWidth;
-    let index = 0;
-    if (fraction < 0.333) index = 0;
-    else if (fraction < 0.666) index = 1;
-    else index = 2;
-
-    return { index, targetTab: TABS[index] };
+  // Update bubble DOM directly for 120fps/60fps GPU acceleration without React re-render lag
+  const applyBubbleTransform = useCallback((progress: number, scaleX: number, scaleY: number, skew: number) => {
+    if (!bubbleRef.current) return;
+    const translateXPercent = progress * 200; // 0% -> 100% -> 200%
+    bubbleRef.current.style.transform = `translate3d(${translateXPercent}%, 0px, 0px) scale3d(${scaleX}, ${scaleY}, 1) skewX(${skew}deg)`;
+    
+    if (shadowRef.current) {
+      shadowRef.current.style.transform = `translate3d(${translateXPercent}%, 0px, 0px) scale3d(${scaleX * 0.95}, 1, 1)`;
+    }
   }, []);
 
-  // Pointer Down (Touch or Mouse hold) - Lag-Free Hardware Execution
+  // Position bubble at rest based on tab
+  const setBubbleToTab = useCallback((tab: 'home' | 'owner' | 'profile', animate = true) => {
+    const idx = tab === 'home' ? 0 : tab === 'owner' ? 1 : 2;
+    const targetProgress = idx * 0.5;
+    currentProgressRef.current = targetProgress;
+    setActiveTabIdx(idx);
+
+    if (bubbleRef.current) {
+      bubbleRef.current.style.transition = animate 
+        ? 'transform 360ms cubic-bezier(0.19, 1, 0.22, 1)' 
+        : 'none';
+      bubbleRef.current.style.willChange = animate ? 'transform' : 'auto';
+      applyBubbleTransform(targetProgress, 1, 1, 0);
+
+      if (animate) {
+        setTimeout(() => {
+          if (!isInteractingRef.current && bubbleRef.current) {
+            bubbleRef.current.style.willChange = 'auto'; // release GPU texture
+          }
+        }, 380);
+      }
+    }
+  }, [applyBubbleTransform]);
+
+  // Synchronize when external activeTab changes
+  useEffect(() => {
+    setInternalTab(activeTab);
+    if (!isInteractingRef.current) {
+      setBubbleToTab(activeTab, true);
+    }
+  }, [activeTab, setBubbleToTab]);
+
+  // Cleanup on unmount to release GPU layers
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current) cancelAnimationFrame(rafIdRef.current);
+      if (bubbleRef.current) bubbleRef.current.style.willChange = 'auto';
+      releaseGpuLayers(bubbleRef.current);
+    };
+  }, []);
+
+  // Pointer Down: Instant liquid hold deformation (100% GPU accelerated)
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
-    
-    updatePressed(true);
-    startXRef.current = e.clientX;
-    lastXRef.current = e.clientX;
+
+    isInteractingRef.current = true;
+    setIsPressed(true);
+    onPressChange?.(true);
+
+    const clientX = e.clientX;
+    startXRef.current = clientX;
+    lastXRef.current = clientX;
     lastTimeRef.current = performance.now();
     velocityRef.current = 0;
+    startProgressRef.current = currentProgressRef.current;
 
-    // Start from the BUBBLE's CURRENT resting position (never jumps backward!)
-    startBubbleProgressRef.current = dragProgress;
-
-    // Trigger subtle liquid shockwave
     setRippleKey(prev => prev + 1);
-
-    // Fluid press stretch: extends outwards symmetrically with viscous volume preservation
-    setStretchScaleX(1.18);
-    setStretchScaleY(1.46);
     triggerHaptic('soft');
 
-    // Deep hold stretch after 100ms if sustained
-    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
-    holdTimerRef.current = setTimeout(() => {
-      setStretchScaleX(1.24);
-      setStretchScaleY(1.58);
-      triggerHaptic('stretch');
-    }, 100);
+    if (bubbleRef.current) {
+      bubbleRef.current.style.transition = 'none';
+      bubbleRef.current.style.willChange = 'transform';
+      // Viscous liquid volume preservation: stretch vertically & slight cushion horizontally
+      applyBubbleTransform(currentProgressRef.current, 1.15, 1.45, 0);
+    }
 
     try {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -143,17 +150,12 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
     }
   };
 
-  // Pointer Move (Relative 1:1 fluid dragging & velocity-based elongation)
+  // Pointer Move: Ultra-smooth 60/120fps direct hardware interpolation
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isPressed) return;
+    if (!isInteractingRef.current || !trackRef.current) return;
 
     const clientX = e.clientX;
-    const distFromStart = Math.abs(clientX - startXRef.current);
     
-    if (distFromStart > 4 && !isDragging) {
-      setIsDragging(true);
-    }
-
     if (rafIdRef.current !== null) {
       cancelAnimationFrame(rafIdRef.current);
     }
@@ -167,22 +169,19 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
       const now = performance.now();
       const dt = Math.max(1, now - lastTimeRef.current);
       const dx = clientX - lastXRef.current;
-      const instantaneousVelocity = dx / dt; // px per ms
+      const instantVelocity = dx / dt;
       lastXRef.current = clientX;
       lastTimeRef.current = now;
 
-      // Filtered velocity for smooth fluid inertia
-      const smoothedVelocity = Math.max(-2.2, Math.min(2.2, velocityRef.current * 0.4 + instantaneousVelocity * 0.6));
+      const smoothedVelocity = Math.max(-2.5, Math.min(2.5, velocityRef.current * 0.35 + instantVelocity * 0.65));
       velocityRef.current = smoothedVelocity;
-      setDragVelocity(smoothedVelocity);
 
-      // DELTA-BASED TRACKING:
       const trackSpan = availableWidth * (2 / 3);
       const deltaX = clientX - startXRef.current;
       const deltaProgress = deltaX / trackSpan;
-      const rawProgress = startBubbleProgressRef.current + deltaProgress;
+      const rawProgress = startProgressRef.current + deltaProgress;
 
-      // Tight rubber-band resistance at track edges
+      // Rubber-band edge elasticity
       let clampedProgress: number;
       if (rawProgress < 0) {
         clampedProgress = rawProgress * 0.16;
@@ -192,70 +191,62 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
         clampedProgress = rawProgress;
       }
 
-      setDragProgress(clampedProgress);
+      currentProgressRef.current = clampedProgress;
 
-      // Fluid Viscous Jelly stretch:
+      // Liquid deformation (Callstack fluid dynamic):
       const absSpeed = Math.abs(smoothedVelocity);
-      const dynamicStretchX = 1.18 + Math.min(0.2, absSpeed * 0.12);
-      const dynamicStretchY = 1.46 + Math.min(0.12, absSpeed * 0.08);
-      const dynamicTilt = Math.max(-6.0, Math.min(6.0, smoothedVelocity * 2.8));
+      const dynamicScaleX = 1.15 + Math.min(0.25, absSpeed * 0.14);
+      // Volume preservation: when stretching X, slight reduction in Y
+      const dynamicScaleY = 1.42 - Math.min(0.12, absSpeed * 0.06);
+      const dynamicTilt = Math.max(-7.0, Math.min(7.0, smoothedVelocity * 2.6));
 
-      setStretchScaleX(dynamicStretchX);
-      setStretchScaleY(dynamicStretchY);
-      setTiltSkew(dynamicTilt);
+      applyBubbleTransform(clampedProgress, dynamicScaleX, dynamicScaleY, dynamicTilt);
 
-      // Haptic tick on milestone
-      const currentIdx = clampedProgress < 0.28 ? 0 : clampedProgress < 0.72 ? 1 : 2;
-      const activeIdx = internalTab === 'home' ? 0 : internalTab === 'owner' ? 1 : 2;
-      if (currentIdx !== activeIdx && Math.abs(clampedProgress - (currentIdx * 0.5)) < 0.05) {
+      // Lightweight milestone haptic tick
+      const approxTab = clampedProgress < 0.28 ? 0 : clampedProgress < 0.72 ? 1 : 2;
+      if (approxTab !== activeTabIdx) {
+        setActiveTabIdx(approxTab);
         triggerHaptic('soft');
       }
     });
   };
 
-  // Pointer Up / Release (Liquid spring snap-back to target tab without backward hitching)
+  // Pointer Up: Fluid snap back to target tab
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+    if (!isInteractingRef.current) return;
     if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current);
 
-    updatePressed(false);
-    setIsDragging(false);
-    setDragVelocity(0);
+    isInteractingRef.current = false;
+    setIsPressed(false);
+    onPressChange?.(false);
 
     const deltaX = e.clientX - startXRef.current;
-    let targetIndex = 0;
+    let targetIndex = activeTabIdx;
 
-    // Quick tap vs drag flick
-    if (Math.abs(deltaX) < 8) {
-      const { index } = calculateTabFromX(e.clientX);
-      targetIndex = index;
+    if (Math.abs(deltaX) < 8 && trackRef.current) {
+      // Direct tap detection
+      const rect = trackRef.current.getBoundingClientRect();
+      const fraction = (e.clientX - rect.left) / rect.width;
+      targetIndex = fraction < 0.333 ? 0 : fraction < 0.666 ? 1 : 2;
     } else {
       const velocity = velocityRef.current;
-      if (velocity > 0.4 && dragProgress < 0.9) {
-        targetIndex = dragProgress < 0.35 ? 1 : 2;
-      } else if (velocity < -0.4 && dragProgress > 0.1) {
-        targetIndex = dragProgress > 0.65 ? 1 : 0;
+      const progress = currentProgressRef.current;
+      if (velocity > 0.4 && progress < 0.85) {
+        targetIndex = progress < 0.35 ? 1 : 2;
+      } else if (velocity < -0.4 && progress > 0.15) {
+        targetIndex = progress > 0.65 ? 1 : 0;
       } else {
-        if (dragProgress < 0.28) targetIndex = 0;
-        else if (dragProgress < 0.72) targetIndex = 1;
+        if (progress < 0.3) targetIndex = 0;
+        else if (progress < 0.7) targetIndex = 1;
         else targetIndex = 2;
       }
     }
 
     const targetTab = TABS[targetIndex];
-    const targetProgress = targetIndex === 0 ? 0 : targetIndex === 1 ? 0.5 : 1;
-
-    setRippleKey(prev => prev + 1);
-
-    // Commit destination tab immediately locally
     setInternalTab(targetTab);
-    setDragProgress(targetProgress);
     setActiveTab(targetTab);
-    
-    // Smooth liquid spring bounce back to resting scale
-    setStretchScaleX(1);
-    setStretchScaleY(1);
-    setTiltSkew(0);
+    setBubbleToTab(targetTab, true);
+    setRippleKey(prev => prev + 1);
     triggerHaptic('medium');
 
     try {
@@ -266,49 +257,23 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
   };
 
   const handlePointerCancel = () => {
-    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+    if (!isInteractingRef.current) return;
     if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current);
-    updatePressed(false);
-    setIsDragging(false);
-    setDragVelocity(0);
-    const targetP = internalTab === 'home' ? 0 : internalTab === 'owner' ? 0.5 : 1;
-    setDragProgress(targetP);
-    setStretchScaleX(1);
-    setStretchScaleY(1);
-    setTiltSkew(0);
+    isInteractingRef.current = false;
+    setIsPressed(false);
+    onPressChange?.(false);
+    setBubbleToTab(internalTab, true);
   };
 
   // Direct Tab Click
-  const handleTabClick = (tab: 'home' | 'owner' | 'profile', index: number) => {
-    if (isDragging) return;
+  const handleTabClick = (tab: 'home' | 'owner' | 'profile') => {
+    if (isInteractingRef.current) return;
     setInternalTab(tab);
-    setDragProgress(index === 0 ? 0 : index === 1 ? 0.5 : 1);
     setActiveTab(tab);
+    setBubbleToTab(tab, true);
     setRippleKey(prev => prev + 1);
-    setStretchScaleX(1.14);
-    setStretchScaleY(1.28);
-    setTimeout(() => {
-      setStretchScaleX(1);
-      setStretchScaleY(1);
-    }, 180);
     triggerHaptic('soft');
   };
-
-  // Bubble position: 0 (tab 0), 100% (tab 1), 200% (tab 2)
-  const translateXPercent = dragProgress * 200;
-
-  // Optical Convex Lens Magnification Factors
-  const prox0 = Math.max(0, 1 - Math.abs(dragProgress - 0) * 2.8);
-  const prox1 = Math.max(0, 1 - Math.abs(dragProgress - 0.5) * 2.8);
-  const prox2 = Math.max(0, 1 - Math.abs(dragProgress - 1.0) * 2.8);
-
-  const lensScale0 = 1 + prox0 * 0.2;
-  const lensScale1 = 1 + prox1 * 0.2;
-  const lensScale2 = 1 + prox2 * 0.2;
-
-  const lensLift0 = -prox0 * 2.0;
-  const lensLift1 = -prox1 * 2.0;
-  const lensLift2 = -prox2 * 2.0;
 
   // Theme-aware liquid glass glow
   const getThemeAccentGlow = () => {
@@ -343,9 +308,9 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
         transition: 'transform 300ms cubic-bezier(0.16, 1, 0.3, 1), opacity 300ms ease',
       }}
     >
-      {/* Bottom Ambient Grounding Shadow (Hardware Accelerated) */}
+      {/* Bottom Ambient Grounding Shadow */}
       <div 
-        className={`absolute inset-x-4 rounded-full pointer-events-none -z-10 liquid-gpu-layer transition-transform duration-200 ${
+        className={`absolute inset-x-4 rounded-full pointer-events-none -z-10 transition-transform duration-200 ${
           isPressed ? '-bottom-4.5 h-10 scale-105 opacity-90' : '-bottom-3 h-8 scale-100 opacity-60'
         } ${
           isFullOfGlass
@@ -358,7 +323,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
       />
 
       {/* Outer Floating Liquid Glass Capsule Shell */}
-      <div className={`relative rounded-full p-[1px] liquid-gpu-layer transition-transform duration-200 ${
+      <div className={`relative rounded-full p-[1px] transition-transform duration-200 ${
         isPressed
           ? 'shadow-[0_24px_50px_rgba(0,0,0,0.65)] -translate-y-0.5'
           : 'shadow-[0_16px_40px_rgba(0,0,0,0.5)] translate-y-0'
@@ -398,7 +363,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
             backdropFilter: glassSettings ? `blur(${Math.max(glassSettings.blur, 4)}px) saturate(180%)` : undefined,
             WebkitBackdropFilter: glassSettings ? `blur(${Math.max(glassSettings.blur, 4)}px) saturate(180%)` : undefined,
           }}
-          className={`relative h-[60px] rounded-full px-1.5 py-1 flex items-center touch-none cursor-grab active:cursor-grabbing backdrop-blur-2xl liquid-glass-dock overflow-visible liquid-gpu-layer ${
+          className={`relative h-[60px] rounded-full px-1.5 py-1 flex items-center touch-none cursor-grab active:cursor-grabbing backdrop-blur-2xl liquid-glass-dock overflow-visible ${
             isFullOfGlass
               ? 'bg-white/[0.08] shadow-[inset_0_2px_4px_rgba(255,255,255,0.55),inset_0_-2px_4px_rgba(255,255,255,0.15)]'
               : isDark
@@ -417,15 +382,12 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
             
             {/* REALISTIC SLIDING & STRETCHING LIQUID GLASS BUBBLE (100% GPU ANIMATED) */}
             <div
-              className="absolute inset-y-0.5 pointer-events-none z-20 liquid-gpu-layer"
+              ref={bubbleRef}
+              className="absolute inset-y-0.5 pointer-events-none z-20"
               style={{
                 width: '33.3333%',
-                transform: `translate3d(${translateXPercent}%, 0px, 0) scale3d(${stretchScaleX}, ${stretchScaleY}, 1) skewX(${tiltSkew}deg)`,
+                transform: `translate3d(${activeTabIdx * 100}%, 0px, 0px) scale3d(1, 1, 1)`,
                 transformOrigin: 'center center',
-                transition: isPressed || isDragging
-                  ? 'none'
-                  : 'transform 420ms cubic-bezier(0.175, 0.885, 0.32, 1.25)',
-                willChange: 'transform',
               }}
             >
               {/* Expanding Liquid Shockwave Ripple Ring */}
@@ -437,6 +399,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
 
               {/* Dedicated Bottom Droplet Shadow */}
               <div
+                ref={shadowRef}
                 className={`absolute -bottom-3 inset-x-2 h-4 rounded-full pointer-events-none transition-opacity duration-150 ${
                   isPressed ? 'opacity-85' : 'opacity-35'
                 } ${
@@ -447,19 +410,18 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
                     : 'bg-indigo-950/35 blur-[5px]'
                 }`}
                 style={{
-                  transform: `translate3d(${-dragVelocity * 5}px, 0, 0)`,
                   display: glassSettings?.lowEndPerformanceMode ? 'none' : 'block',
                 }}
                 aria-hidden="true"
               />
 
-              {/* Droplet Glass Body - Multi-Specular Liquid Refraction */}
+              {/* Droplet Glass Body - Genuine Multi-Specular Liquid Refraction */}
               <div
                 style={{
                   backdropFilter: glassSettings ? `blur(${Math.max(glassSettings.blur, 4)}px) saturate(200%)` : undefined,
                   WebkitBackdropFilter: glassSettings ? `blur(${Math.max(glassSettings.blur, 4)}px) saturate(200%)` : undefined,
                 }}
-                className={`w-full h-full rounded-full relative overflow-visible liquid-refractive-bubble liquid-gpu-layer ${
+                className={`w-full h-full rounded-full relative overflow-visible liquid-refractive-bubble ${
                   isFullOfGlass
                     ? isPressed
                       ? 'bg-gradient-to-b from-white/[0.28] via-white/[0.12] to-white/[0.04] border-[1.5px] border-white/80 shadow-[0_16px_36px_rgba(0,0,0,0.6),inset_0_2px_4px_rgba(255,255,255,0.95),inset_0_-2px_4px_rgba(255,255,255,0.3)]'
@@ -486,9 +448,6 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
                   className={`absolute inset-0 rounded-full bg-gradient-to-tr from-cyan-400/30 via-fuchsia-400/25 to-amber-300/30 pointer-events-none mix-blend-overlay ${
                     isPressed ? 'opacity-90' : isFullOfGlass ? 'opacity-55' : 'opacity-35'
                   }`}
-                  style={{
-                    transform: `translate3d(${dragVelocity * 6}px, 0, 0)`,
-                  }}
                   aria-hidden="true"
                 />
 
@@ -517,9 +476,6 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
                   className={`absolute bottom-[2px] inset-x-3.5 h-[1.5px] rounded-full bg-gradient-to-r from-transparent via-white/90 to-transparent pointer-events-none ${
                     isPressed ? 'opacity-100' : 'opacity-55'
                   }`} 
-                  style={{
-                    transform: `translate3d(${-dragVelocity * 4}px, 0, 0)`,
-                  }}
                   aria-hidden="true" 
                 />
 
@@ -528,9 +484,6 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
                   className={`absolute -bottom-1 inset-x-2 h-4 blur-[5px] rounded-full bg-gradient-to-r pointer-events-none ${
                     isPressed ? 'opacity-90' : 'opacity-40'
                   } ${getThemeAccentGlow()}`}
-                  style={{
-                    transform: `translate3d(${dragVelocity * 3}px, 0, 0)`,
-                  }}
                   aria-hidden="true"
                 />
               </div>
@@ -539,12 +492,8 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
             {/* TAB 1: HOME */}
             <button
               type="button"
-              onClick={() => handleTabClick('home', 0)}
-              className="flex-1 relative z-30 h-full flex flex-col items-center justify-center rounded-full outline-none group origin-center liquid-gpu-layer"
-              style={{
-                transform: `scale(${lensScale0}) translateY(${lensLift0}px)`,
-                transition: isPressed ? 'none' : 'transform 240ms cubic-bezier(0.2, 1, 0.3, 1)',
-              }}
+              onClick={() => handleTabClick('home')}
+              className="flex-1 relative z-30 h-full flex flex-col items-center justify-center rounded-full outline-none group origin-center"
               aria-label="Home Tab"
             >
               <div className="relative flex items-center justify-center">
@@ -584,12 +533,8 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
             {/* TAB 2: OWNER */}
             <button
               type="button"
-              onClick={() => handleTabClick('owner', 1)}
-              className="flex-1 relative z-30 h-full flex flex-col items-center justify-center rounded-full outline-none group origin-center liquid-gpu-layer"
-              style={{
-                transform: `scale(${lensScale1}) translateY(${lensLift1}px)`,
-                transition: isPressed ? 'none' : 'transform 240ms cubic-bezier(0.2, 1, 0.3, 1)',
-              }}
+              onClick={() => handleTabClick('owner')}
+              className="flex-1 relative z-30 h-full flex flex-col items-center justify-center rounded-full outline-none group origin-center"
               aria-label="Owner Tab"
             >
               <div className="relative flex items-center justify-center w-5.5 h-5.5 rounded-full">
@@ -627,12 +572,8 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
             {/* TAB 3: PROFILE */}
             <button
               type="button"
-              onClick={() => handleTabClick('profile', 2)}
-              className="flex-1 relative z-30 h-full flex flex-col items-center justify-center rounded-full outline-none group origin-center liquid-gpu-layer"
-              style={{
-                transform: `scale(${lensScale2}) translateY(${lensLift2}px)`,
-                transition: isPressed ? 'none' : 'transform 240ms cubic-bezier(0.2, 1, 0.3, 1)',
-              }}
+              onClick={() => handleTabClick('profile')}
+              className="flex-1 relative z-30 h-full flex flex-col items-center justify-center rounded-full outline-none group origin-center"
               aria-label="Profile Tab"
             >
               <div className="relative flex items-center justify-center">

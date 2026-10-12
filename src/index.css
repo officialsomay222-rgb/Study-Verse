@@ -290,7 +290,6 @@ body {
   -webkit-backface-visibility: hidden;
   backface-visibility: hidden;
   perspective: 1000px;
-  will-change: transform;
 }
 
 .liquid-specular-rim {

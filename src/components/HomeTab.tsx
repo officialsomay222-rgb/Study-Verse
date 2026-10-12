@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { AppModule, OwnerConfig, ThemeId } from '../types';
 import { ImageWithFallback } from './ImageWithFallback';
+import { useParallaxGpuCleanup } from '../utils/gpuLayerManager';
 
 interface HomeTabProps {
   modules: AppModule[];
@@ -41,6 +42,9 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   themeId,
   onOpenAIChat,
 }) => {
+  // Guaranteed GPU Layer release on unmount to prevent VRAM memory leaks on low-end devices
+  useParallaxGpuCleanup('.parallax-float-hero, .parallax-float-card, .parallax-float-badge');
+
   const isFullOfGlass = themeId === 'full-of-glass';
 
   return (

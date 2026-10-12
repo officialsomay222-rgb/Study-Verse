@@ -2,6 +2,7 @@ import React from 'react';
 import { Crown, MessageSquare, Send } from 'lucide-react';
 import { OwnerConfig, ThemeId } from '../types';
 import { ImageWithFallback } from './ImageWithFallback';
+import { useParallaxGpuCleanup } from '../utils/gpuLayerManager';
 
 interface OwnerTabProps {
   ownerConfig: OwnerConfig;
@@ -10,6 +11,7 @@ interface OwnerTabProps {
 }
 
 export const OwnerTab: React.FC<OwnerTabProps> = ({ ownerConfig, isDark, themeId }) => {
+  useParallaxGpuCleanup('.parallax-float-hero, .parallax-float-badge');
   const isFullOfGlass = themeId === 'full-of-glass';
   return (
     <main className="px-5 mt-4 space-y-6 pb-36 animate-in fade-in zoom-in-95 duration-300 relative z-10">

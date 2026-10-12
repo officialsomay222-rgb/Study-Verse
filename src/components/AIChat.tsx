@@ -30,14 +30,39 @@ const QUICK_SUGGESTIONS = [
 ];
 
 export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAvatar, ownerAvatar, userName }) => {
-  const [messages, setMessages] = useState<Message[]>([
-    {
-      id: '1',
-      role: 'model',
-      text: `Hello ${userName || 'friend'}! I am **Manus AI**, your personal 24/7 AI tutor and research companion.\n\nAsk me anything about your studies, projects, concepts, or code — I am ready to help you excel!`,
-      timestamp: Date.now(),
+  const cacheKey = `manus_chat_history_${module.id}`;
+  const [messages, setMessages] = useState<Message[]>(() => {
+    try {
+      const saved = localStorage.getItem(cacheKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore
     }
-  ]);
+    return [
+      {
+        id: '1',
+        role: 'model',
+        text: `Hello ${userName || 'friend'}! I am **Manus AI**, your personal 24/7 AI tutor and research companion.\n\nAsk me anything about your studies, projects, concepts, or code — I am ready to help you excel!`,
+        timestamp: Date.now(),
+      }
+    ];
+  });
+
+  // Dynamically cache chat messages
+  useEffect(() => {
+    if (messages.length > 0) {
+      try {
+        localStorage.setItem(cacheKey, JSON.stringify(messages));
+      } catch {
+        // ignore
+      }
+    }
+  }, [messages, cacheKey]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);

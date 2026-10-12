@@ -16,6 +16,8 @@ import { GlassSettingsDrawer } from './components/GlassSettingsDrawer';
 import { YouTubeTopBar } from './components/YouTubeTopBar';
 import { AppSkeletonLoader } from './components/AppSkeletonLoader';
 import { subscribeToGlobalConfig, saveGlobalConfigToFirestore } from './firebase';
+import { releaseGpuLayers, activateGpuLayers } from './utils/gpuLayerManager';
+import { hasLanded, markLanded, preloadAndCacheImage } from './utils/dynamicCache';
 
 export default function App() {
   // Theme state
@@ -102,11 +104,12 @@ export default function App() {
 
   // Floating 3D Parallax Controller (Tracks mouse position & device orientation tilt)
   useEffect(() => {
-    // If low-end mode is on, bypass parallax completely for 60fps responsiveness
+    // If low-end mode is on, bypass parallax completely for 60fps responsiveness and clean up GPU layers
     if (glassSettings.lowEndPerformanceMode) {
       const root = document.documentElement;
       root.style.setProperty('--tilt-x', '0');
       root.style.setProperty('--tilt-y', '0');
+      releaseGpuLayers();
       return;
     }
 
@@ -116,6 +119,8 @@ export default function App() {
     let currentY = 0;
     let rafId: number | null = null;
     let isTracking = true;
+    let isMoving = false;
+    let idleTimer: NodeJS.Timeout | null = null;
 
     const root = document.documentElement;
 
@@ -132,12 +137,26 @@ export default function App() {
 
     rafId = requestAnimationFrame(updateParallax);
 
+    // Activates GPU layers on motion, releases when motion settles
+    const triggerMotion = () => {
+      if (!isMoving) {
+        isMoving = true;
+        activateGpuLayers();
+      }
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        isMoving = false;
+        releaseGpuLayers();
+      }, 1200);
+    };
+
     // Mouse Move (Desktop & Laptop pointer)
     const handlePointerMove = (e: MouseEvent | PointerEvent) => {
       const halfWidth = window.innerWidth / 2;
       const halfHeight = window.innerHeight / 2;
       targetX = Math.max(-1, Math.min(1, (e.clientX - halfWidth) / halfWidth));
       targetY = Math.max(-1, Math.min(1, (e.clientY - halfHeight) / halfHeight));
+      triggerMotion();
     };
 
     // Device Orientation Tilt (Mobile Gyroscope)
@@ -145,6 +164,7 @@ export default function App() {
       if (e.gamma !== null && e.beta !== null) {
         targetX = Math.max(-1, Math.min(1, e.gamma / 30));
         targetY = Math.max(-1, Math.min(1, (e.beta - 35) / 30));
+        triggerMotion();
       }
     };
 
@@ -156,6 +176,7 @@ export default function App() {
         const halfHeight = window.innerHeight / 2;
         targetX = Math.max(-1, Math.min(1, (touch.clientX - halfWidth) / halfWidth));
         targetY = Math.max(-1, Math.min(1, (touch.clientY - halfHeight) / halfHeight));
+        triggerMotion();
       }
     };
 
@@ -172,25 +193,44 @@ export default function App() {
       window.addEventListener('deviceorientation', handleDeviceOrientation, { passive: true });
     }
 
+    // Critical: Clean up GPU layers on unmount or mode switch to eliminate memory leaks on budget phones
     return () => {
       isTracking = false;
       if (rafId) cancelAnimationFrame(rafId);
+      if (idleTimer) clearTimeout(idleTimer);
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('touchmove', handleTouchMove);
       window.removeEventListener('mouseleave', handlePointerLeave);
       window.removeEventListener('deviceorientation', handleDeviceOrientation);
+      releaseGpuLayers();
     };
-  }, []);
+  }, [glassSettings.lowEndPerformanceMode]);
+
+  // Dynamic Landed Tabs Cache: once landed, a tab never unmounts or shows skeleton again!
+  const [landedTabs, setLandedTabs] = useState<Set<string>>(() => {
+    const initial = new Set<string>(['home']);
+    if (hasLanded('owner')) initial.add('owner');
+    if (hasLanded('profile')) initial.add('profile');
+    return initial;
+  });
 
   const handleTabChange = (newTab: 'home' | 'owner' | 'profile') => {
     if (newTab === activeTab) return;
     setActiveTab(newTab);
     window.scrollTo({ top: 0, behavior: 'smooth' });
-    setIsPageLoading(true);
-    const timer = setTimeout(() => {
+
+    if (!landedTabs.has(newTab)) {
+      markLanded(newTab);
+      setLandedTabs(prev => new Set(prev).add(newTab));
+      setIsPageLoading(true);
+      const timer = setTimeout(() => {
+        setIsPageLoading(false);
+      }, 140);
+      return () => clearTimeout(timer);
+    } else {
+      // Already landed in dynamic cache: 0ms instant transition, zero reload!
       setIsPageLoading(false);
-    }, 180);
-    return () => clearTimeout(timer);
+    }
   };
 
   useEffect(() => {
@@ -602,37 +642,43 @@ export default function App() {
             isDockPressed ? 'scale-[0.992]' : 'scale-100'
           }`}
         >
-          {isPageLoading ? (
+          {isPageLoading && !landedTabs.has(activeTab) ? (
             <AppSkeletonLoader isDark={isDark} type={activeTab} />
           ) : (
             <>
-              {activeTab === 'home' && (
-                <HomeTab
-                  modules={modules}
-                  ownerConfig={ownerConfig}
-                  isDark={isDark}
-                  themeId={themeId}
-                  onOpenAIChat={(mod) => setActiveAIModule(mod)}
-                />
+              {landedTabs.has('home') && (
+                <div style={{ display: activeTab === 'home' ? 'block' : 'none' }}>
+                  <HomeTab
+                    modules={modules}
+                    ownerConfig={ownerConfig}
+                    isDark={isDark}
+                    themeId={themeId}
+                    onOpenAIChat={(mod) => setActiveAIModule(mod)}
+                  />
+                </div>
               )}
 
-              {activeTab === 'owner' && (
-                <OwnerTab
-                  ownerConfig={ownerConfig}
-                  isDark={isDark}
-                  themeId={themeId}
-                />
+              {landedTabs.has('owner') && (
+                <div style={{ display: activeTab === 'owner' ? 'block' : 'none' }}>
+                  <OwnerTab
+                    ownerConfig={ownerConfig}
+                    isDark={isDark}
+                    themeId={themeId}
+                  />
+                </div>
               )}
 
-              {activeTab === 'profile' && (
-                <ProfileTab
-                  user={user}
-                  isDark={isDark}
-                  themeId={themeId}
-                  onSelectTheme={handleSelectTheme}
-                  onOpenNameModal={() => setIsNameModalOpen(true)}
-                  onOpenGlassSettings={() => setIsGlassDrawerOpen(true)}
-                />
+              {landedTabs.has('profile') && (
+                <div style={{ display: activeTab === 'profile' ? 'block' : 'none' }}>
+                  <ProfileTab
+                    user={user}
+                    isDark={isDark}
+                    themeId={themeId}
+                    onSelectTheme={handleSelectTheme}
+                    onOpenNameModal={() => setIsNameModalOpen(true)}
+                    onOpenGlassSettings={() => setIsGlassDrawerOpen(true)}
+                  />
+                </div>
               )}
             </>
           )}

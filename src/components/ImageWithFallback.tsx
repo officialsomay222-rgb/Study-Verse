@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { User, Image as ImageIcon } from 'lucide-react';
+import { isImageCached, markImageCached } from '../utils/dynamicCache';
 
 interface ImageWithFallbackProps extends React.ImgHTMLAttributes<HTMLImageElement> {
   fallbackText?: string;
@@ -17,6 +18,29 @@ export const ImageWithFallback: React.FC<ImageWithFallbackProps> = ({
   ...props
 }) => {
   const [hasError, setHasError] = useState(!src);
+  const [isLoaded, setIsLoaded] = useState(() => (src ? isImageCached(src) : false));
+
+  useEffect(() => {
+    if (!src) {
+      setHasError(true);
+      return;
+    }
+    setHasError(false);
+    if (isImageCached(src)) {
+      setIsLoaded(true);
+    }
+  }, [src]);
+
+  const handleLoad = () => {
+    if (src) {
+      markImageCached(src);
+    }
+    setIsLoaded(true);
+  };
+
+  const handleError = () => {
+    setHasError(true);
+  };
 
   if (hasError || !src) {
     return (
@@ -36,8 +60,11 @@ export const ImageWithFallback: React.FC<ImageWithFallbackProps> = ({
     <img
       src={src}
       alt={alt || 'Image'}
-      onError={() => setHasError(true)}
-      className={className}
+      loading="lazy"
+      decoding="async"
+      onLoad={handleLoad}
+      onError={handleError}
+      className={`${className} transition-opacity duration-150 ${isLoaded ? 'opacity-100' : 'opacity-90'}`}
       referrerPolicy="no-referrer"
       {...props}
     />
