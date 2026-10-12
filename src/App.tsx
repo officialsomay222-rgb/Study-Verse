@@ -15,6 +15,7 @@ import { LiquidCapsuleNavbar } from './components/LiquidCapsuleNavbar';
 import { GlassSettingsDrawer } from './components/GlassSettingsDrawer';
 import { YouTubeTopBar } from './components/YouTubeTopBar';
 import { AppSkeletonLoader } from './components/AppSkeletonLoader';
+import { subscribeToGlobalConfig, saveGlobalConfigToFirestore } from './firebase';
 
 export default function App() {
   // Theme state
@@ -65,6 +66,18 @@ export default function App() {
         console.error('Error parsing glass settings', e);
       }
     }
+    // Auto-detect budget phones on first launch to ensure instant 60 FPS
+    const isBudgetDevice = typeof navigator !== 'undefined' && (
+      (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4) ||
+      ((navigator as any).deviceMemory && (navigator as any).deviceMemory <= 4)
+    );
+    if (isBudgetDevice) {
+      return {
+        ...DEFAULT_GLASS_SETTINGS,
+        lowEndPerformanceMode: true,
+        blur: 6,
+      };
+    }
     return DEFAULT_GLASS_SETTINGS;
   });
 
@@ -79,10 +92,24 @@ export default function App() {
     root.style.setProperty('--glass-opacity', `${glassSettings.opacity / 100}`);
     root.style.setProperty('--glass-specular', `${glassSettings.specularIntensity / 100}`);
     root.style.setProperty('--glass-glow', `${glassSettings.glowIntensity / 100}`);
+
+    if (glassSettings.lowEndPerformanceMode) {
+      root.setAttribute('data-low-perf', 'true');
+    } else {
+      root.removeAttribute('data-low-perf');
+    }
   }, [glassSettings]);
 
   // Floating 3D Parallax Controller (Tracks mouse position & device orientation tilt)
   useEffect(() => {
+    // If low-end mode is on, bypass parallax completely for 60fps responsiveness
+    if (glassSettings.lowEndPerformanceMode) {
+      const root = document.documentElement;
+      root.style.setProperty('--tilt-x', '0');
+      root.style.setProperty('--tilt-y', '0');
+      return;
+    }
+
     let targetX = 0;
     let targetY = 0;
     let currentX = 0;
@@ -94,7 +121,6 @@ export default function App() {
 
     const updateParallax = () => {
       if (!isTracking) return;
-      // Smooth lerp (0.08 interpolation factor for organic, floating physical inertia)
       currentX += (targetX - currentX) * 0.085;
       currentY += (targetY - currentY) * 0.085;
 
@@ -324,50 +350,34 @@ export default function App() {
 
   // Fetch global config from Firestore on mount for live multi-user sync
   useEffect(() => {
-    let unsubscribe = () => {};
-    import('./firebase').then(({ db }) => {
-      import('firebase/firestore').then(({ doc, onSnapshot, setDoc }) => {
-        const configRef = doc(db, 'config', 'global');
-        unsubscribe = onSnapshot(configRef, (docSnap) => {
-          if (docSnap.exists()) {
-            const data = docSnap.data();
-            const incomingTime = data.updatedAt || 0;
-            if (incomingTime >= lastUpdatedAt || lastUpdatedAt === 0) {
-              if (data.ownerConfig) {
-                setOwnerConfig(data.ownerConfig);
-                localStorage.setItem('app_owner_config', JSON.stringify(data.ownerConfig));
-              }
-              if (data.modules && Array.isArray(data.modules) && data.modules.length > 0) {
-                setModules(data.modules);
-                localStorage.setItem('app_modules', JSON.stringify(data.modules));
-              }
-              if (incomingTime > 0) {
-                setLastUpdatedAt(incomingTime);
-                localStorage.setItem('app_config_timestamp', String(incomingTime));
-              }
-            }
-            setIsConfigLoaded(true);
-          } else {
-            // Seed initial data if it doesn't exist
-            setDoc(configRef, {
-              ownerConfig: DEFAULT_OWNER,
-              modules: INITIAL_MODULES,
-              updatedAt: Date.now()
-            }).then(() => setIsConfigLoaded(true))
-              .catch(err => {
-                console.error("Failed to seed config", err);
-                setIsConfigLoaded(true);
-              });
+    const unsubscribe = subscribeToGlobalConfig(
+      (data) => {
+        if (!data) return;
+        const incomingTime = data.updatedAt || 0;
+        if (incomingTime >= lastUpdatedAt || lastUpdatedAt === 0) {
+          if (data.ownerConfig) {
+            setOwnerConfig(data.ownerConfig);
+            localStorage.setItem('app_owner_config', JSON.stringify(data.ownerConfig));
           }
-        }, (err) => {
-          console.warn('Could not listen to remote global config:', err);
-          setIsConfigLoaded(true);
-        });
-      });
-    });
+          if (data.modules && Array.isArray(data.modules) && data.modules.length > 0) {
+            setModules(data.modules);
+            localStorage.setItem('app_modules', JSON.stringify(data.modules));
+          }
+          if (incomingTime > 0) {
+            setLastUpdatedAt(incomingTime);
+            localStorage.setItem('app_config_timestamp', String(incomingTime));
+          }
+        }
+        setIsConfigLoaded(true);
+      },
+      (err) => {
+        console.warn('Could not listen to remote global config:', err);
+        setIsConfigLoaded(true);
+      }
+    );
 
     return () => unsubscribe();
-  }, []);
+  }, [lastUpdatedAt]);
 
   const handleSaveOwnerConfig = async (newConfig: OwnerConfig) => {
     const timestamp = Date.now();
@@ -390,13 +400,8 @@ export default function App() {
       console.error('Failed to sync owner config to server:', err);
     }
 
-    import('./firebase').then(({ db }) => {
-      import('firebase/firestore').then(({ doc, setDoc }) => {
-        const configRef = doc(db, 'config', 'global');
-        setDoc(configRef, { ownerConfig: newConfig, updatedAt: timestamp }, { merge: true }).catch(err => {
-          console.error('Failed to sync owner config to Firestore:', err);
-        });
-      });
+    saveGlobalConfigToFirestore(newConfig, modules, timestamp).catch(err => {
+      console.error('Failed to sync owner config to Firestore:', err);
     });
   };
 
@@ -421,13 +426,8 @@ export default function App() {
       console.error('Failed to sync modules to server:', err);
     }
 
-    import('./firebase').then(({ db }) => {
-      import('firebase/firestore').then(({ doc, setDoc }) => {
-        const configRef = doc(db, 'config', 'global');
-        setDoc(configRef, { modules: newModules, updatedAt: timestamp }, { merge: true }).catch(err => {
-          console.error('Failed to sync modules to Firestore:', err);
-        });
-      });
+    saveGlobalConfigToFirestore(ownerConfig, newModules, timestamp).catch(err => {
+      console.error('Failed to sync modules to Firestore:', err);
     });
   };
 
@@ -452,18 +452,13 @@ export default function App() {
           setModules(INITIAL_MODULES);
           setOwnerConfig(DEFAULT_OWNER);
         }
-      } catch (err) {
+      } catch {
         setModules(INITIAL_MODULES);
         setOwnerConfig(DEFAULT_OWNER);
       }
 
-      import('./firebase').then(({ db }) => {
-        import('firebase/firestore').then(({ doc, setDoc }) => {
-          const configRef = doc(db, 'config', 'global');
-          setDoc(configRef, { modules: INITIAL_MODULES, ownerConfig: DEFAULT_OWNER, updatedAt: timestamp }).catch(err => {
-            console.error('Failed to reset config in Firestore:', err);
-          });
-        });
+      saveGlobalConfigToFirestore(DEFAULT_OWNER, INITIAL_MODULES, timestamp).catch(err => {
+        console.error('Failed to reset config in Firestore:', err);
       });
     }
   };
@@ -601,10 +596,10 @@ export default function App() {
           onOpenNameModal={() => setIsNameModalOpen(true)}
         />
 
-        {/* Main Tab Views with Cohesive Whole Part Skeleton Loading, 3D Parallax & Depth Unzoom on Dock Press */}
+        {/* Main Tab Views with Cohesive Whole Part Skeleton Loading & 3D Parallax */}
         <div
-          className={`parallax-stage transition-all duration-300 ease-out origin-center ${
-            isDockPressed ? 'scale-[0.988] filter blur-[0.4px] brightness-[0.98]' : 'scale-100 filter blur-0 brightness-100'
+          className={`parallax-stage transition-transform duration-300 ease-out origin-center transform-gpu ${
+            isDockPressed ? 'scale-[0.992]' : 'scale-100'
           }`}
         >
           {isPageLoading ? (

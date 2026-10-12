@@ -3,10 +3,12 @@ import {
   AppModule, OwnerConfig
 } from '../types';
 import {
-  Plus, Trash2, Edit2, Check, ArrowLeft, Image as ImageIcon,
-  Link as LinkIcon, RefreshCw, Layout, Crown, Sparkles, Shield, Lock, Unlock, Upload, Key, Eye, EyeOff, AlertCircle, Copy
+  Plus, Trash2, Edit2, Check, ArrowLeft,
+  Link as LinkIcon, RefreshCw, Layout, Crown, Sparkles, Shield, Lock, Unlock, Upload, Key, Eye, EyeOff, AlertCircle, Copy,
+  ArrowUp, ArrowDown, Download, FileUp, Globe, Database
 } from 'lucide-react';
 import { ImageWithFallback } from './ImageWithFallback';
+import { saveGlobalConfigToFirestore, FIRESTORE_DATABASE_ID } from '../firebase';
 
 interface AdminPanelProps {
   modules: AppModule[];
@@ -17,6 +19,49 @@ interface AdminPanelProps {
   onClose: () => void;
   isDark: boolean;
 }
+
+const MODULE_PRESETS = [
+  {
+    name: 'Manus AI',
+    desc: 'Your 24/7 AI Tutor & Study Companion',
+    tag: 'AI TUTOR',
+    tagBg: 'bg-[#5B63E6]',
+    url: '',
+    imageUrl: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=400&auto=format&fit=crop&q=80',
+  },
+  {
+    name: 'Physics Wallah',
+    desc: 'Access PW Premium Lectures & Batches',
+    tag: 'PW STUDY',
+    tagBg: 'bg-[#3156E3]',
+    url: 'https://pwthor.live/study/batches',
+    imageUrl: '',
+  },
+  {
+    name: 'Telegram Community',
+    desc: 'Join our official discussion & updates hub',
+    tag: 'COMMUNITY',
+    tagBg: 'bg-[#0EA5E9]',
+    url: 'https://t.me/',
+    imageUrl: '',
+  },
+  {
+    name: 'YouTube Lectures',
+    desc: 'Watch high-yield video courses & revision',
+    tag: 'VIDEO',
+    tagBg: 'bg-[#EF4444]',
+    url: 'https://youtube.com',
+    imageUrl: '',
+  },
+  {
+    name: 'Study Materials Drive',
+    desc: 'Download notes, formulas & question banks',
+    tag: 'NOTES',
+    tagBg: 'bg-[#10B981]',
+    url: 'https://drive.google.com',
+    imageUrl: '',
+  },
+];
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
   modules,
@@ -36,7 +81,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [showPin, setShowPin] = useState(false);
 
   // Tabs State
-  const [activeSubTab, setActiveSubTab] = useState<'modules' | 'owner' | 'security'>('modules');
+  const [activeSubTab, setActiveSubTab] = useState<'modules' | 'owner' | 'backup' | 'security'>('modules');
   
   // Owner Edit State
   const [ownerName, setOwnerName] = useState(ownerConfig.name);
@@ -71,10 +116,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [copySuccess, setCopySuccess] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
   const [publishSuccess, setPublishSuccess] = useState(false);
+  const [firestoreStatus, setFirestoreStatus] = useState<string | null>(null);
 
   // File Input Refs
   const ownerAvatarFileRef = useRef<HTMLInputElement>(null);
   const moduleImageFileRef = useRef<HTMLInputElement>(null);
+  const importFileRef = useRef<HTMLInputElement>(null);
 
   const handlePublishToPublic = async () => {
     setIsPublishing(true);
@@ -92,9 +139,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         alert(`Failed to publish: ${errorData.error || 'Unknown error'}`);
       }
     } catch (err: any) {
-      // If the fetch fails with a network error, it's highly likely because Vite 
-      // detected the file change in src/data.ts and forced a browser reload, 
-      // which aborts the fetch request. So we treat it as a success!
       if (err.name === 'TypeError' || err.message === 'Failed to fetch') {
         setPublishSuccess(true);
         setTimeout(() => setPublishSuccess(false), 3000);
@@ -122,13 +166,79 @@ export const DEFAULT_USER: UserConfig = {
     navigator.clipboard.writeText(dataTsContent).then(() => {
       setCopySuccess(true);
       setTimeout(() => setCopySuccess(false), 3000);
-    }).catch(err => {
+    }).catch(() => {
       alert("Failed to copy. Please check your browser permissions.");
     });
   };
 
+  // Export full JSON Backup
+  const handleExportBackup = () => {
+    const backupData = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      ownerConfig,
+      modules,
+    };
+    const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Portal_Backup_${Date.now()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  // Import full JSON Backup
+  const handleImportBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = async (event) => {
+      try {
+        const parsed = JSON.parse(event.target?.result as string);
+        if (parsed.ownerConfig && Array.isArray(parsed.modules)) {
+          onSaveOwnerConfig(parsed.ownerConfig);
+          onSaveModules(parsed.modules);
+          setOwnerName(parsed.ownerConfig.name);
+          setOwnerAvatarUrl(parsed.ownerConfig.avatarUrl);
+          setOwnerTitle(parsed.ownerConfig.title);
+          setOwnerBio(parsed.ownerConfig.bio);
+          setQuote(parsed.ownerConfig.quote);
+          setQuoteAuthor(parsed.ownerConfig.quoteAuthor);
+          setNewAdminPin(parsed.ownerConfig.adminPin || '7777');
+          
+          await saveGlobalConfigToFirestore(parsed.ownerConfig, parsed.modules);
+          alert('Backup restored and synchronized successfully!');
+        } else {
+          alert('Invalid backup file format.');
+        }
+      } catch (err) {
+        console.error(err);
+        alert('Failed to parse backup JSON.');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  // Direct Firestore Sync Trigger
+  const handleManualFirestoreSync = async () => {
+    setFirestoreStatus('Syncing with Cloud Firestore...');
+    const ok = await saveGlobalConfigToFirestore(ownerConfig, modules);
+    if (ok) {
+      setFirestoreStatus('Successfully synced with Cloud Firestore!');
+      setTimeout(() => setFirestoreStatus(null), 3000);
+    } else {
+      setFirestoreStatus('Warning: Cloud Firestore sync had an issue. Saved locally.');
+      setTimeout(() => setFirestoreStatus(null), 4000);
+    }
+  };
+
   // Handle PIN Unlock
-  const handlePinSubmit = async (e: React.FormEvent) => {
+  const handlePinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const currentPin = ownerConfig.adminPin || '7777';
     if (enteredPin.trim() === currentPin) {
@@ -141,7 +251,7 @@ export const DEFAULT_USER: UserConfig = {
     }
   };
 
-  // Handle Owner Avatar File Upload from Gallery
+  // High performance Canvas Compression (< 400px JPEG) to prevent Firestore 1MB limits
   const compressImage = (file: File): Promise<string> => {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -156,7 +266,7 @@ export const DEFAULT_USER: UserConfig = {
           
           let width = img.width;
           let height = img.height;
-          const maxDim = 400;
+          const maxDim = 380;
 
           if (width > height) {
             if (width > maxDim) {
@@ -170,10 +280,10 @@ export const DEFAULT_USER: UserConfig = {
             }
           }
 
-          canvas.width = width;
-          canvas.height = height;
-          ctx.drawImage(img, 0, 0, width, height);
-          resolve(canvas.toDataURL('image/jpeg', 0.5));
+          canvas.width = Math.round(width);
+          canvas.height = Math.round(height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL('image/jpeg', 0.55));
         };
         img.onerror = (err) => reject(err);
       };
@@ -185,8 +295,8 @@ export const DEFAULT_USER: UserConfig = {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 5 * 1024 * 1024) {
-      alert('Selected photo is too large (max 5MB).');
+    if (file.size > 8 * 1024 * 1024) {
+      alert('Selected photo is too large (max 8MB).');
       return;
     }
 
@@ -199,13 +309,12 @@ export const DEFAULT_USER: UserConfig = {
     }
   };
 
-  // Handle Module Custom Image Upload from Gallery
   const handleModuleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 5 * 1024 * 1024) {
-      alert('Selected image is too large (max 5MB).');
+    if (file.size > 8 * 1024 * 1024) {
+      alert('Selected image is too large (max 8MB).');
       return;
     }
 
@@ -220,7 +329,7 @@ export const DEFAULT_USER: UserConfig = {
 
   const handleSaveOwner = (e: React.FormEvent) => {
     e.preventDefault();
-    onSaveOwnerConfig({
+    const updated = {
       name: ownerName,
       avatarUrl: ownerAvatarUrl,
       title: ownerTitle,
@@ -228,7 +337,9 @@ export const DEFAULT_USER: UserConfig = {
       quote: quote,
       quoteAuthor: quoteAuthor,
       adminPin: newAdminPin || ownerConfig.adminPin || '7777',
-    });
+    };
+    onSaveOwnerConfig(updated);
+    saveGlobalConfigToFirestore(updated, modules);
     setSavedSuccess(true);
     setTimeout(() => setSavedSuccess(false), 2500);
   };
@@ -237,9 +348,9 @@ export const DEFAULT_USER: UserConfig = {
     e.preventDefault();
     if (!moduleForm.name.trim()) return;
 
+    let updatedModules: AppModule[];
     if (editingModuleId !== null) {
-      // Update
-      const updated = modules.map(m => {
+      updatedModules = modules.map(m => {
         if (m.id === editingModuleId) {
           return {
             ...m,
@@ -253,31 +364,47 @@ export const DEFAULT_USER: UserConfig = {
         }
         return m;
       });
-      onSaveModules(updated);
-      setEditingModuleId(null);
     } else {
-      // Add
       const newModule: AppModule = {
         id: Date.now(),
         name: moduleForm.name,
-        desc: moduleForm.desc || 'New Module Description',
+        desc: moduleForm.desc || 'New Study Module',
         tag: moduleForm.tag || 'NEW',
         tagBg: moduleForm.tagBg || 'bg-[#5B63E6]',
         url: moduleForm.url,
         imageUrl: moduleForm.imageUrl,
         iconBg: 'bg-[#1A1D27] text-white',
       };
-      onSaveModules([...modules, newModule]);
+      updatedModules = [...modules, newModule];
     }
 
+    onSaveModules(updatedModules);
+    saveGlobalConfigToFirestore(ownerConfig, updatedModules);
     setModuleForm({ name: '', desc: '', tag: 'NEW', tagBg: 'bg-[#5B63E6]', url: '', imageUrl: '' });
     setIsAddingModule(false);
+    setEditingModuleId(null);
   };
 
   const handleDeleteModule = (id: number) => {
     if (confirm('Are you sure you want to delete this module?')) {
-      onSaveModules(modules.filter(m => m.id !== id));
+      const filtered = modules.filter(m => m.id !== id);
+      onSaveModules(filtered);
+      saveGlobalConfigToFirestore(ownerConfig, filtered);
     }
+  };
+
+  // Reordering helpers
+  const handleMoveModule = (index: number, direction: 'up' | 'down') => {
+    const targetIndex = direction === 'up' ? index - 1 : index + 1;
+    if (targetIndex < 0 || targetIndex >= modules.length) return;
+
+    const copy = [...modules];
+    const temp = copy[index];
+    copy[index] = copy[targetIndex];
+    copy[targetIndex] = temp;
+
+    onSaveModules(copy);
+    saveGlobalConfigToFirestore(ownerConfig, copy);
   };
 
   const startEditModule = (mod: AppModule) => {
@@ -293,36 +420,44 @@ export const DEFAULT_USER: UserConfig = {
     setIsAddingModule(true);
   };
 
-  // IF NOT AUTHENTICATED -> SHOW ADMIN LOCK SCREEN
+  const handleApplyPreset = (preset: typeof MODULE_PRESETS[0]) => {
+    setModuleForm({
+      name: preset.name,
+      desc: preset.desc,
+      tag: preset.tag,
+      tagBg: preset.tagBg,
+      url: preset.url,
+      imageUrl: preset.imageUrl,
+    });
+  };
+
+  // Lock Screen
   if (!isAuthenticated) {
     return (
-      <div className={`min-h-screen flex items-center justify-center p-4 font-sans ${isDark ? 'bg-[#090C15] text-white' : 'bg-[#F8FAFC] text-slate-900'}`}>
-        <div className={`w-full max-w-md border rounded-[2.2rem] p-8 shadow-2xl relative overflow-hidden space-y-8 animate-in zoom-in-95 duration-300 ${
-          isDark ? 'bg-[#111623] border-white/5' : 'bg-white border-slate-200'
+      <div className={`min-h-screen flex items-center justify-center p-4 font-sans ${isDark ? 'bg-[#080B14] text-white' : 'bg-[#F4F6FC] text-slate-900'}`}>
+        <div className={`w-full max-w-md border rounded-[2.2rem] p-8 shadow-2xl relative overflow-hidden space-y-7 animate-in zoom-in-95 duration-300 liquid-glass-surface ${
+          isDark ? 'bg-[#10172B]/90 border-white/15' : 'bg-white/95 border-slate-200'
         }`}>
-          {/* Glowing Ambient Background */}
-          <div className="absolute top-[-20%] right-[-10%] w-48 h-48 bg-indigo-500/20 rounded-full blur-[60px] pointer-events-none"></div>
-
-          <div className="text-center space-y-4">
-            <div className={`inline-flex items-center justify-center w-20 h-20 rounded-[2rem] mb-2 shadow-inner ${
-              isDark ? 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/20' : 'bg-indigo-50 text-indigo-600 border border-indigo-100'
+          <div className="text-center space-y-3">
+            <div className={`inline-flex items-center justify-center w-18 h-18 rounded-3xl mb-1 shadow-inner ${
+              isDark ? 'bg-indigo-500/15 text-indigo-400 border border-indigo-500/30' : 'bg-indigo-50 text-indigo-600 border border-indigo-100'
             }`}>
-              <Lock size={36} strokeWidth={2} />
+              <Lock size={32} strokeWidth={2.2} />
             </div>
-            <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight">Admin Protected</h1>
-            <p className={`text-sm leading-relaxed ${isDark ? 'text-white/50' : 'text-slate-500'}`}>
-              This area is restricted to the platform owner. Please enter your Admin PIN code to proceed.
+            <h1 className="text-2xl font-black tracking-tight">Admin Console</h1>
+            <p className={`text-xs leading-relaxed ${isDark ? 'text-white/50' : 'text-slate-500'}`}>
+              Restricted to portal owner. Enter your PIN to manage modules, Firestore database, and AI tutor.
             </p>
           </div>
 
-          <form onSubmit={handlePinSubmit} className="space-y-6">
-            <div className="space-y-2">
-              <label className={`text-xs font-bold uppercase tracking-wider block ${isDark ? 'text-white/40' : 'text-slate-400'}`}>
-                Admin Secret PIN
+          <form onSubmit={handlePinSubmit} className="space-y-5">
+            <div className="space-y-1.5">
+              <label className={`text-xs font-bold uppercase tracking-wider block ${isDark ? 'text-white/50' : 'text-slate-500'}`}>
+                Owner PIN Code
               </label>
               <div className="relative group">
-                <div className={`absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none transition-colors ${
-                  isDark ? 'text-white/30 group-focus-within:text-indigo-400' : 'text-slate-400 group-focus-within:text-indigo-600'
+                <div className={`absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none ${
+                  isDark ? 'text-white/40' : 'text-slate-400'
                 }`}>
                   <Key size={18} />
                 </div>
@@ -332,17 +467,17 @@ export const DEFAULT_USER: UserConfig = {
                   placeholder="Enter PIN (Default: 7777)"
                   value={enteredPin}
                   onChange={(e) => setEnteredPin(e.target.value)}
-                  className={`w-full border rounded-2xl pl-11 pr-11 py-4 text-sm font-mono tracking-[0.2em] font-semibold transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
+                  className={`w-full border rounded-2xl pl-10 pr-10 py-3.5 text-sm font-mono tracking-[0.2em] font-semibold transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
                     isDark 
-                      ? 'bg-black/20 border-white/10 text-white placeholder:text-white/20 focus:border-indigo-500' 
-                      : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-indigo-500'
+                      ? 'bg-black/30 border-white/15 text-white placeholder:text-white/25 focus:border-indigo-400' 
+                      : 'bg-slate-50 border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-indigo-500'
                   }`}
                 />
                 <button
                   type="button"
                   onClick={() => setShowPin(!showPin)}
-                  className={`absolute inset-y-0 right-0 pr-4 flex items-center transition-colors ${
-                    isDark ? 'text-white/30 hover:text-white' : 'text-slate-400 hover:text-slate-900'
+                  className={`absolute inset-y-0 right-0 pr-3.5 flex items-center ${
+                    isDark ? 'text-white/40 hover:text-white' : 'text-slate-400 hover:text-slate-900'
                   }`}
                 >
                   {showPin ? <EyeOff size={18} /> : <Eye size={18} />}
@@ -351,28 +486,28 @@ export const DEFAULT_USER: UserConfig = {
             </div>
 
             {pinError && (
-              <div className="flex items-center gap-2 p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-500 text-sm font-semibold animate-shake">
-                <AlertCircle size={18} /> {pinError}
+              <div className="flex items-center gap-2 p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs font-semibold">
+                <AlertCircle size={16} /> {pinError}
               </div>
             )}
 
             <button
               type="submit"
-              className="w-full py-4 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm shadow-xl shadow-indigo-500/20 transition-all transform active:scale-95 flex items-center justify-center gap-2"
+              className="w-full py-3.5 rounded-2xl bg-gradient-to-tr from-indigo-600 to-indigo-500 hover:from-indigo-500 hover:to-indigo-400 text-white font-bold text-sm shadow-xl shadow-indigo-500/30 transition-all active:scale-95 flex items-center justify-center gap-2"
             >
-              <Unlock size={18} /> Unlock Admin Panel
+              <Unlock size={18} /> Unlock Workspace
             </button>
           </form>
 
-          <div className="pt-4 text-center border-t border-dashed border-white/10">
+          <div className="pt-2 text-center border-t border-dashed border-white/10">
             <button
               type="button"
               onClick={onClose}
-              className={`text-sm font-medium transition-colors inline-flex items-center gap-2 ${
-                isDark ? 'text-white/40 hover:text-white' : 'text-slate-400 hover:text-slate-900'
+              className={`text-xs font-semibold inline-flex items-center gap-1.5 ${
+                isDark ? 'text-white/40 hover:text-white' : 'text-slate-500 hover:text-slate-900'
               }`}
             >
-              <ArrowLeft size={16} /> Back to Main App
+              <ArrowLeft size={14} /> Back to Portal
             </button>
           </div>
         </div>
@@ -380,52 +515,63 @@ export const DEFAULT_USER: UserConfig = {
     );
   }
 
-  // AUTHENTICATED ADMIN PANEL VIEW
   return (
-    <div className={`min-h-screen ${isDark ? 'bg-[#090C15] text-white' : 'bg-[#F8FAFC] text-slate-900'} p-4 md:p-8 animate-in fade-in duration-300 pb-24 font-sans`}>
-      <div className="max-w-5xl mx-auto space-y-8">
+    <div className={`min-h-screen ${isDark ? 'bg-[#080B14] text-white' : 'bg-[#F6F8FD] text-slate-900'} p-4 md:p-8 pb-28 font-sans`}>
+      <div className="max-w-5xl mx-auto space-y-6">
         {/* Top Header Bar */}
-        <div className={`flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
-          <div className="flex items-center gap-4">
+        <div className={`flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 border-b ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
+          <div className="flex items-center gap-3.5">
             <button
               onClick={onClose}
-              className={`p-3 rounded-2xl border transition-all hover:scale-105 active:scale-95 shadow-sm ${
-                isDark ? 'bg-white/5 border-white/10 hover:bg-white/10' : 'bg-white border-slate-200 hover:bg-slate-50'
+              className={`p-2.5 rounded-2xl border transition-all active:scale-95 ${
+                isDark ? 'bg-[#10172B] border-white/15 text-white' : 'bg-white border-slate-200 text-slate-700 shadow-sm'
               }`}
             >
-              <ArrowLeft size={20} />
+              <ArrowLeft size={19} />
             </button>
             <div>
-              <h1 className="text-2xl md:text-3xl font-extrabold flex items-center gap-3 tracking-tight">
-                <div className="p-2 rounded-xl bg-indigo-500/10 text-indigo-500">
-                  <Shield size={24} />
-                </div>
-                Admin Workspace
-              </h1>
-              <p className={`text-sm mt-1 font-medium ${isDark ? 'text-white/50' : 'text-slate-500'}`}>Manage modules, profile & security</p>
+              <div className="flex items-center gap-2">
+                <h1 className="text-xl md:text-2xl font-black tracking-tight">Admin Console</h1>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                  LIVE CLOUD
+                </span>
+              </div>
+              <p className={`text-xs font-medium ${isDark ? 'text-white/50' : 'text-slate-500'}`}>
+                Database ID: <code className="font-mono text-indigo-400">{FIRESTORE_DATABASE_ID}</code>
+              </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={handleManualFirestoreSync}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-[#10172B] border border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/10 transition-all active:scale-95"
+              title="Force sync to Cloud Firestore"
+            >
+              <Database size={14} />
+              Sync Firestore
+            </button>
+
             <button
               onClick={handleCopyConfig}
               className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shadow-md active:scale-95 ${
                 copySuccess
                   ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                  : 'bg-[#111623] border border-indigo-500/30 text-indigo-400 hover:bg-indigo-500/10'
+                  : 'bg-[#10172B] border border-indigo-500/30 text-indigo-300 hover:bg-indigo-500/10'
               }`}
-              title="Copy configuration code for Vercel deployment"
             >
               {copySuccess ? <Check size={14} /> : <Copy size={14} />}
-              {copySuccess ? 'Copied!' : 'Copy Config for Vercel'}
+              {copySuccess ? 'Copied!' : 'Copy Config'}
             </button>
+
             <button
               onClick={handlePublishToPublic}
               disabled={isPublishing}
-              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all shadow-md active:scale-95 ${
+              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all active:scale-95 ${
                 publishSuccess
-                  ? 'bg-green-500/20 text-green-400 border border-green-500/30 shadow-none'
-                  : 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-500/20'
+                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                  : 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-500/20'
               }`}
             >
               {isPublishing ? (
@@ -435,206 +581,225 @@ export const DEFAULT_USER: UserConfig = {
               ) : (
                 <Upload size={14} />
               )}
-              {isPublishing ? 'Publishing...' : publishSuccess ? 'Published!' : 'Publish to Public'}
+              {isPublishing ? 'Publishing...' : publishSuccess ? 'Published!' : 'Publish Live'}
             </button>
+
             <button
               onClick={() => {
                 sessionStorage.removeItem('admin_authenticated');
                 setIsAuthenticated(false);
               }}
-              className="p-2.5 rounded-xl border border-gray-800 bg-[#111623] text-gray-400 hover:text-white hover:bg-gray-800 text-xs font-bold transition-colors"
-              title="Lock Admin Session"
+              className="p-2 rounded-xl border border-white/10 bg-[#10172B] text-gray-400 hover:text-white text-xs font-bold"
+              title="Lock Session"
             >
-              <Lock size={16} />
-            </button>
-            <button
-              onClick={onResetDefaults}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-red-400 bg-red-500/10 hover:bg-red-500/20 transition-colors"
-            >
-              <RefreshCw size={14} /> Reset Defaults
+              <Lock size={15} />
             </button>
           </div>
         </div>
 
-        {/* Navigation Tabs */}
-        <div className={`flex gap-3 overflow-x-auto pb-4 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
+        {/* Status notification banner if active */}
+        {firestoreStatus && (
+          <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-xs font-semibold flex items-center gap-2 animate-in fade-in">
+            <Database size={15} /> {firestoreStatus}
+          </div>
+        )}
+
+        {/* Sub Tabs Bar */}
+        <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-1">
           <button
             onClick={() => setActiveSubTab('modules')}
-            className={`flex items-center gap-2 px-5 py-3 rounded-2xl font-bold text-sm transition-all shrink-0 border ${
+            className={`flex items-center gap-2 px-4.5 py-2.5 rounded-2xl font-bold text-xs transition-all shrink-0 border ${
               activeSubTab === 'modules'
-                ? 'bg-indigo-600 text-white border-indigo-500 shadow-xl shadow-indigo-500/20'
-                : isDark ? 'bg-[#111623] text-white/60 border-white/5 hover:text-white hover:bg-white/5' : 'bg-white text-slate-600 border-slate-200 hover:text-slate-900 hover:bg-slate-50'
+                ? 'bg-indigo-600 text-white border-indigo-500 shadow-md'
+                : isDark ? 'bg-[#10172B] text-white/60 border-white/10 hover:text-white' : 'bg-white text-slate-600 border-slate-200'
             }`}
           >
-            <Layout size={18} /> Manage Modules ({modules.length})
+            <Layout size={16} /> Modules ({modules.length})
           </button>
 
           <button
             onClick={() => setActiveSubTab('owner')}
-            className={`flex items-center gap-2 px-5 py-3 rounded-2xl font-bold text-sm transition-all shrink-0 border ${
+            className={`flex items-center gap-2 px-4.5 py-2.5 rounded-2xl font-bold text-xs transition-all shrink-0 border ${
               activeSubTab === 'owner'
-                ? 'bg-indigo-600 text-white border-indigo-500 shadow-xl shadow-indigo-500/20'
-                : isDark ? 'bg-[#111623] text-white/60 border-white/5 hover:text-white hover:bg-white/5' : 'bg-white text-slate-600 border-slate-200 hover:text-slate-900 hover:bg-slate-50'
+                ? 'bg-indigo-600 text-white border-indigo-500 shadow-md'
+                : isDark ? 'bg-[#10172B] text-white/60 border-white/10 hover:text-white' : 'bg-white text-slate-600 border-slate-200'
             }`}
           >
-            <Crown size={18} /> Profile & Details
+            <Crown size={16} /> Owner Profile
+          </button>
+
+          <button
+            onClick={() => setActiveSubTab('backup')}
+            className={`flex items-center gap-2 px-4.5 py-2.5 rounded-2xl font-bold text-xs transition-all shrink-0 border ${
+              activeSubTab === 'backup'
+                ? 'bg-indigo-600 text-white border-indigo-500 shadow-md'
+                : isDark ? 'bg-[#10172B] text-white/60 border-white/10 hover:text-white' : 'bg-white text-slate-600 border-slate-200'
+            }`}
+          >
+            <Download size={16} /> Backup & Restore
           </button>
 
           <button
             onClick={() => setActiveSubTab('security')}
-            className={`flex items-center gap-2 px-5 py-3 rounded-2xl font-bold text-sm transition-all shrink-0 border ${
+            className={`flex items-center gap-2 px-4.5 py-2.5 rounded-2xl font-bold text-xs transition-all shrink-0 border ${
               activeSubTab === 'security'
-                ? 'bg-indigo-600 text-white border-indigo-500 shadow-xl shadow-indigo-500/20'
-                : isDark ? 'bg-[#111623] text-white/60 border-white/5 hover:text-white hover:bg-white/5' : 'bg-white text-slate-600 border-slate-200 hover:text-slate-900 hover:bg-slate-50'
+                ? 'bg-indigo-600 text-white border-indigo-500 shadow-md'
+                : isDark ? 'bg-[#10172B] text-white/60 border-white/10 hover:text-white' : 'bg-white text-slate-600 border-slate-200'
             }`}
           >
-            <Key size={18} /> Security
+            <Key size={16} /> Security PIN
           </button>
         </div>
 
-        {/* SUB TAB 1: MODULES */}
+        {/* TAB 1: MODULES MANAGEMENT */}
         {activeSubTab === 'modules' && (
-          <div className="space-y-6">
+          <div className="space-y-5">
             <div className="flex items-center justify-between">
-              <h2 className="text-xs font-extrabold text-gray-400 uppercase tracking-wider">
-                App Modules List
-              </h2>
+              <div>
+                <h2 className="text-xs font-black text-gray-400 uppercase tracking-wider">
+                  App Modules ({modules.length})
+                </h2>
+                <p className="text-[11px] text-gray-500">Reorder with arrows, edit, or create new tiles.</p>
+              </div>
+
               <button
                 onClick={() => {
                   setEditingModuleId(null);
                   setModuleForm({ name: '', desc: '', tag: 'NEW', tagBg: 'bg-[#5B63E6]', url: '', imageUrl: '' });
                   setIsAddingModule(true);
                 }}
-                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white font-bold text-xs shadow-md transition-all active:scale-95"
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-500 text-white font-bold text-xs shadow-md transition-all active:scale-95"
               >
-                <Plus size={16} /> Add New Module
+                <Plus size={15} /> Add Module
               </button>
             </div>
 
-            {/* Add / Edit Module Form Card */}
+            {/* Add / Edit Form Card */}
             {isAddingModule && (
-              <form onSubmit={handleAddOrUpdateModule} className={`p-6 rounded-[2rem] liquid-glass-surface liquid-specular-rim border ${isDark ? 'bg-[#0D1324]/80 border-white/10' : 'bg-white/85 border-white/80'} space-y-4 shadow-xl`}>
-                <h3 className="text-base font-bold flex items-center gap-2">
-                  <Sparkles size={18} className="text-indigo-400" />
-                  {editingModuleId !== null ? 'Edit Module' : 'Add New Module'}
-                </h3>
-                
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <form onSubmit={handleAddOrUpdateModule} className={`p-5 rounded-[2rem] border ${
+                isDark ? 'bg-[#0E1528] border-white/15' : 'bg-white border-slate-200'
+              } space-y-4 shadow-xl animate-in fade-in`}>
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold flex items-center gap-2">
+                    <Sparkles size={16} className="text-indigo-400" />
+                    {editingModuleId !== null ? 'Edit Module' : 'Create New Module'}
+                  </h3>
+
+                  {/* Preset quick fill options */}
+                  <div className="hidden sm:flex items-center gap-1 text-[11px]">
+                    <span className="text-gray-400">Presets:</span>
+                    {MODULE_PRESETS.map((p, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        onClick={() => handleApplyPreset(p)}
+                        className="px-2 py-0.5 rounded bg-white/5 hover:bg-indigo-500/20 text-indigo-300 font-medium"
+                      >
+                        {p.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                   <div>
-                    <label className="text-xs font-bold text-gray-400 uppercase block mb-1">Module Name</label>
+                    <label className="text-[11px] font-bold text-gray-400 uppercase block mb-1">Module Title</label>
                     <input
                       type="text"
                       required
-                      placeholder="e.g. Physics Wallah"
+                      placeholder="e.g. Manus AI"
                       value={moduleForm.name}
                       onChange={(e) => setModuleForm({ ...moduleForm, name: e.target.value })}
-                      className={`w-full border rounded-xl px-4 py-3 text-sm transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
-                        isDark 
-                          ? 'bg-black/20 border-white/10 text-white placeholder:text-white/20' 
-                          : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
-                      }`}
+                      className="w-full bg-black/20 border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-indigo-400"
                     />
                   </div>
 
                   <div>
-                    <label className="text-xs font-bold text-gray-400 uppercase block mb-1">Badge Tag</label>
+                    <label className="text-[11px] font-bold text-gray-400 uppercase block mb-1">Badge Tag</label>
                     <input
                       type="text"
-                      placeholder="e.g. POPULAR, PW, NEW"
+                      placeholder="e.g. POPULAR, AI, NEW"
                       value={moduleForm.tag}
                       onChange={(e) => setModuleForm({ ...moduleForm, tag: e.target.value })}
-                      className={`w-full border rounded-xl px-4 py-3 text-sm transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
-                        isDark 
-                          ? 'bg-black/20 border-white/10 text-white placeholder:text-white/20' 
-                          : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
-                      }`}
+                      className="w-full bg-black/20 border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-indigo-400"
                     />
                   </div>
 
                   <div className="md:col-span-2">
-                    <label className="text-xs font-bold text-gray-400 uppercase block mb-1">Description</label>
+                    <label className="text-[11px] font-bold text-gray-400 uppercase block mb-1">Description</label>
                     <input
                       type="text"
-                      placeholder="e.g. Access PW Premium Lectures"
+                      placeholder="Brief overview of this module"
                       value={moduleForm.desc}
                       onChange={(e) => setModuleForm({ ...moduleForm, desc: e.target.value })}
-                      className={`w-full border rounded-xl px-4 py-3 text-sm transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
-                        isDark 
-                          ? 'bg-black/20 border-white/10 text-white placeholder:text-white/20' 
-                          : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
-                      }`}
+                      className="w-full bg-black/20 border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-indigo-400"
                     />
                   </div>
 
                   <div className="md:col-span-2">
-                    <label className="text-xs font-bold text-gray-400 uppercase block mb-1">Destination Link (URL)</label>
+                    <label className="text-[11px] font-bold text-gray-400 uppercase block mb-1">Target Link URL (leave empty for internal AI chat)</label>
                     <div className="relative">
-                      <LinkIcon size={16} className="absolute left-3.5 top-3 text-gray-500" />
+                      <LinkIcon size={14} className="absolute left-3 top-2.5 text-gray-400" />
                       <input
                         type="url"
                         placeholder="https://..."
                         value={moduleForm.url}
                         onChange={(e) => setModuleForm({ ...moduleForm, url: e.target.value })}
-                        className={`w-full border rounded-xl pl-11 pr-4 py-3 text-sm transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
-                          isDark 
-                            ? 'bg-black/20 border-white/10 text-white placeholder:text-white/20' 
-                            : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
-                        }`}
+                        className="w-full bg-black/20 border border-white/15 rounded-xl pl-9 pr-3 py-2.5 text-xs text-white focus:outline-none focus:border-indigo-400"
                       />
                     </div>
                   </div>
 
-                  {/* Module Image Upload & Custom URL */}
+                  {/* Image Upload */}
                   <div className="md:col-span-2 space-y-2">
-                    <label className="text-xs font-bold text-gray-400 uppercase block">Module Image</label>
-                    
+                    <label className="text-[11px] font-bold text-gray-400 uppercase block">Module Photo</label>
                     <div className="flex items-center gap-3">
                       {moduleForm.imageUrl && (
-                        <div className="w-14 h-14 rounded-xl overflow-hidden border border-gray-700 shrink-0">
+                        <div className="w-12 h-12 rounded-xl overflow-hidden border border-white/20 shrink-0">
                           <ImageWithFallback src={moduleForm.imageUrl} className="w-full h-full object-cover" />
                         </div>
                       )}
-
-                      <div className="flex-1 space-y-2">
+                      <div className="flex-1 space-y-1.5">
                         <button
                           type="button"
                           onClick={() => moduleImageFileRef.current?.click()}
-                          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#1C2235] hover:bg-[#252D45] text-xs font-bold text-indigo-300 border border-indigo-500/30 transition-all active:scale-95 shadow-md"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1C243A] hover:bg-[#252E4B] text-xs font-bold text-indigo-300 border border-indigo-500/30"
                         >
-                          <Upload size={14} /> Choose Module Image from Gallery
+                          <Upload size={13} /> Select Image from Gallery
                         </button>
-
                         <input
                           ref={moduleImageFileRef}
                           type="file"
                           accept="image/*"
                           onChange={handleModuleImageUpload}
-                          className="absolute w-0 h-0 opacity-0 pointer-events-none" tabIndex={-1}
+                          className="hidden"
                         />
-
                         <input
                           type="url"
-                          placeholder="Or enter Image Web URL (https://...)"
+                          placeholder="Or paste web image URL (https://...)"
                           value={moduleForm.imageUrl}
                           onChange={(e) => setModuleForm({ ...moduleForm, imageUrl: e.target.value })}
-                          className="w-full bg-[#1C2235] border border-gray-700 rounded-xl px-3.5 py-2 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-indigo-500"
+                          className="w-full bg-black/20 border border-white/15 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-400"
                         />
                       </div>
                     </div>
                   </div>
                 </div>
 
-                <div className="flex gap-3 pt-2">
+                <div className="flex gap-2.5 pt-2">
                   <button
                     type="button"
-                    onClick={() => setIsAddingModule(false)}
-                    className="px-4 py-2.5 rounded-xl bg-gray-700 text-white font-bold text-xs hover:bg-gray-600 transition-colors"
+                    onClick={() => {
+                      setIsAddingModule(false);
+                      setEditingModuleId(null);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-gray-800 text-white font-bold text-xs hover:bg-gray-700"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="px-6 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white font-bold text-xs shadow-md transition-all active:scale-95"
+                    className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-md"
                   >
                     {editingModuleId !== null ? 'Save Changes' : 'Create Module'}
                   </button>
@@ -642,50 +807,78 @@ export const DEFAULT_USER: UserConfig = {
               </form>
             )}
 
-            {/* Modules Grid List */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Modules Grid with Reorder Buttons */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               {modules.map((mod, index) => (
                 <div
                   key={mod.id}
-                  className={`p-4.5 rounded-[1.8rem] liquid-glass-surface liquid-specular-rim border ${
-                    isDark ? 'bg-[#0D1324]/70 border-white/10' : 'bg-white/80 border-white/80'
-                  } flex items-center justify-between gap-3 shadow-md hover:shadow-lg transition-all animate-in fade-in slide-in-from-bottom-4 duration-500`}
-                  style={{ animationDelay: `${index * 50}ms`, animationFillMode: 'both' }}
+                  className={`p-4 rounded-2xl border ${
+                    isDark ? 'bg-[#0E1528]/85 border-white/10' : 'bg-white border-slate-200'
+                  } flex items-center justify-between gap-3 shadow-sm hover:border-indigo-500/40 transition-all`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-12 h-12 rounded-xl bg-indigo-500/10 flex items-center justify-center shrink-0 overflow-hidden">
+                    {/* Reorder Arrows */}
+                    <div className="flex flex-col gap-1 shrink-0">
+                      <button
+                        onClick={() => handleMoveModule(index, 'up')}
+                        disabled={index === 0}
+                        title="Move Up"
+                        className="p-1 rounded bg-white/5 hover:bg-indigo-500/20 disabled:opacity-20 text-gray-300"
+                      >
+                        <ArrowUp size={12} />
+                      </button>
+                      <button
+                        onClick={() => handleMoveModule(index, 'down')}
+                        disabled={index === modules.length - 1}
+                        title="Move Down"
+                        className="p-1 rounded bg-white/5 hover:bg-indigo-500/20 disabled:opacity-20 text-gray-300"
+                      >
+                        <ArrowDown size={12} />
+                      </button>
+                    </div>
+
+                    <div className="w-11 h-11 rounded-xl bg-indigo-500/10 flex items-center justify-center shrink-0 overflow-hidden border border-white/10">
                       {mod.imageUrl ? (
-                        <ImageWithFallback src={mod.imageUrl} className="w-12 h-12 rounded-xl object-cover" />
+                        <ImageWithFallback src={mod.imageUrl} className="w-11 h-11 rounded-xl object-cover" />
                       ) : (
-                        <Sparkles size={20} className="text-indigo-400" />
+                        <Sparkles size={18} className="text-indigo-400" />
                       )}
                     </div>
+
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <h4 className="font-bold text-sm truncate">{mod.name.replace('\n', ' ')}</h4>
-                        <span className="text-[10px] px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 font-bold">
+                        <h4 className="font-bold text-xs truncate text-white">{mod.name}</h4>
+                        <span className="text-[9px] px-1.5 py-0.2 rounded font-black bg-indigo-500/20 text-indigo-300">
                           {mod.tag}
                         </span>
                       </div>
-                      <p className="text-xs text-gray-400 truncate">{mod.desc.replace('\n', ' ')}</p>
-                      {mod.url && <p className="text-[10px] text-indigo-400 truncate mt-0.5">{mod.url}</p>}
+                      <p className="text-[11px] text-gray-400 truncate">{mod.desc}</p>
+                      {mod.url ? (
+                        <p className="text-[9.5px] text-indigo-400 truncate flex items-center gap-1">
+                          <Globe size={10} /> {mod.url}
+                        </p>
+                      ) : (
+                        <p className="text-[9.5px] text-emerald-400 truncate flex items-center gap-1">
+                          ⚡ Internal Manus AI Chat
+                        </p>
+                      )}
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       onClick={() => startEditModule(mod)}
-                      className="p-2 rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-300 transition-colors"
-                      title="Edit Module"
+                      className="p-2 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-200"
+                      title="Edit"
                     >
-                      <Edit2 size={16} />
+                      <Edit2 size={14} />
                     </button>
                     <button
                       onClick={() => handleDeleteModule(mod.id)}
-                      className="p-2 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-400 transition-colors"
-                      title="Delete Module"
+                      className="p-2 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-400"
+                      title="Delete"
                     >
-                      <Trash2 size={16} />
+                      <Trash2 size={14} />
                     </button>
                   </div>
                 </div>
@@ -694,192 +887,222 @@ export const DEFAULT_USER: UserConfig = {
           </div>
         )}
 
-        {/* SUB TAB 2: OWNER PROFILE & PHOTOS */}
+        {/* TAB 2: OWNER PROFILE */}
         {activeSubTab === 'owner' && (
-          <form onSubmit={handleSaveOwner} className={`p-6 rounded-[1.8rem] border ${isDark ? 'bg-[#111623] border-[#1C2235]' : 'bg-white border-gray-200'} space-y-6 shadow-xl`}>
+          <form onSubmit={handleSaveOwner} className={`p-6 rounded-[2rem] border ${
+            isDark ? 'bg-[#0E1528] border-white/15' : 'bg-white border-slate-200'
+          } space-y-5 shadow-xl`}>
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold flex items-center gap-2">
-                <Crown size={20} className="text-yellow-400" /> Owner Main Image & Details
+              <h2 className="text-sm font-bold flex items-center gap-2">
+                <Crown size={18} className="text-yellow-400" />
+                Owner Profile & Welcome Message
               </h2>
               {savedSuccess && (
-                <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-full border border-emerald-500/20">
-                  <Check size={14} /> Saved Successfully
+                <span className="text-xs font-bold text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-full border border-emerald-500/30 flex items-center gap-1">
+                  <Check size={13} /> Saved to Cloud
                 </span>
               )}
             </div>
 
-            {/* Live Owner Photo Preview + Gallery Selection */}
-            <div className="flex flex-col md:flex-row items-center gap-6 p-5 rounded-2xl bg-black/20 border border-gray-800">
-              <div className="relative group shrink-0">
-                <div className="w-24 h-24 rounded-full overflow-hidden border-4 border-indigo-500/50 p-1 bg-[#1C2235] shadow-xl">
-                  <ImageWithFallback
-                    src={ownerAvatarUrl}
-                    alt="Owner Preview"
-                    fallbackText={ownerName}
-                    className="w-full h-full rounded-full object-cover"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-3 text-center md:text-left flex-1">
-                <div>
-                  <h3 className="font-bold text-lg text-white">{ownerName}</h3>
-                  <p className="text-xs text-gray-400">{ownerTitle}</p>
-                </div>
-
-                <div className="flex flex-wrap gap-2 justify-center md:justify-start">
-                  <button
-                    type="button"
-                    onClick={() => ownerAvatarFileRef.current?.click()}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white font-bold text-xs shadow-md transition-all active:scale-95"
-                  >
-                    <Upload size={14} /> Choose Main Photo from Gallery
-                  </button>
-
-                  <input
-                    ref={ownerAvatarFileRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={handleOwnerAvatarUpload}
-                    className="absolute w-0 h-0 opacity-0 pointer-events-none" tabIndex={-1}
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="space-y-4">
-              <div>
-                <label className="text-xs font-bold text-gray-400 uppercase block mb-1">
-                  Main Owner Avatar Photo URL
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={ownerAvatarUrl}
-                  onChange={(e) => setOwnerAvatarUrl(e.target.value)}
-                  className="w-full bg-[#1C2235] border border-gray-700 rounded-xl px-3.5 py-2.5 text-xs font-mono text-white focus:outline-none focus:border-indigo-500"
+            <div className="flex flex-col sm:flex-row items-center gap-5 p-4 rounded-2xl bg-black/20 border border-white/10">
+              <div className="w-20 h-20 rounded-full overflow-hidden border-2 border-indigo-400 shrink-0">
+                <ImageWithFallback
+                  src={ownerAvatarUrl}
+                  alt="Owner"
+                  fallbackText={ownerName}
+                  className="w-full h-full object-cover"
                 />
               </div>
 
+              <div className="space-y-2 text-center sm:text-left flex-1">
+                <div>
+                  <h3 className="font-bold text-sm text-white">{ownerName}</h3>
+                  <p className="text-xs text-gray-400">{ownerTitle}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => ownerAvatarFileRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 text-white font-bold text-xs"
+                >
+                  <Upload size={13} /> Upload Avatar Photo
+                </button>
+                <input
+                  ref={ownerAvatarFileRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleOwnerAvatarUpload}
+                  className="hidden"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-3.5">
               <div>
-                <label className="text-xs font-bold text-gray-400 uppercase block mb-1">
-                  Owner Display Name
-                </label>
+                <label className="text-[11px] font-bold text-gray-400 uppercase block mb-1">Owner Name</label>
                 <input
                   type="text"
                   required
                   value={ownerName}
                   onChange={(e) => setOwnerName(e.target.value)}
-                  className={`w-full border rounded-xl px-4 py-3 text-sm transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
-                    isDark 
-                      ? 'bg-black/20 border-white/10 text-white placeholder:text-white/20' 
-                      : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
-                  }`}
+                  className="w-full bg-black/20 border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-indigo-400"
                 />
               </div>
 
               <div>
-                <label className="text-xs font-bold text-gray-400 uppercase block mb-1">
-                  Owner Title
-                </label>
+                <label className="text-[11px] font-bold text-gray-400 uppercase block mb-1">Title & Role</label>
                 <input
                   type="text"
                   value={ownerTitle}
                   onChange={(e) => setOwnerTitle(e.target.value)}
-                  className={`w-full border rounded-xl px-4 py-3 text-sm transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
-                    isDark 
-                      ? 'bg-black/20 border-white/10 text-white placeholder:text-white/20' 
-                      : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
-                  }`}
+                  className="w-full bg-black/20 border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-indigo-400"
                 />
               </div>
 
               <div>
-                <label className="text-xs font-bold text-gray-400 uppercase block mb-1">
-                  Welcome Card Quote
-                </label>
+                <label className="text-[11px] font-bold text-gray-400 uppercase block mb-1">Bio / About</label>
+                <textarea
+                  rows={2}
+                  value={ownerBio}
+                  onChange={(e) => setOwnerBio(e.target.value)}
+                  className="w-full bg-black/20 border border-white/15 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-indigo-400"
+                />
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold text-gray-400 uppercase block mb-1">Welcome Card Motivational Quote</label>
                 <textarea
                   rows={2}
                   value={quote}
                   onChange={(e) => setQuote(e.target.value)}
-                  className={`w-full border rounded-xl px-4 py-3 text-sm transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
-                    isDark 
-                      ? 'bg-black/20 border-white/10 text-white placeholder:text-white/20' 
-                      : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
-                  }`}
+                  className="w-full bg-black/20 border border-white/15 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-indigo-400"
                 />
               </div>
 
               <div>
-                <label className="text-xs font-bold text-gray-400 uppercase block mb-1">
-                  Quote Author
-                </label>
+                <label className="text-[11px] font-bold text-gray-400 uppercase block mb-1">Quote Author</label>
                 <input
                   type="text"
                   value={quoteAuthor}
                   onChange={(e) => setQuoteAuthor(e.target.value)}
-                  className={`w-full border rounded-xl px-4 py-3 text-sm transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
-                    isDark 
-                      ? 'bg-black/20 border-white/10 text-white placeholder:text-white/20' 
-                      : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
-                  }`}
+                  className="w-full bg-black/20 border border-white/15 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-indigo-400"
                 />
               </div>
             </div>
 
             <button
               type="submit"
-              className="w-full py-3.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white font-bold text-sm shadow-lg shadow-indigo-500/25 transition-all active:scale-[0.98]"
+              className="w-full py-3 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-500 text-white font-bold text-xs shadow-md active:scale-[0.99]"
             >
-              Update Owner Profile & Images
+              Save Profile Changes
             </button>
           </form>
         )}
 
-        {/* SUB TAB 3: ADMIN SECURITY & PIN */}
-        {activeSubTab === 'security' && (
-          <form onSubmit={handleSaveOwner} className={`p-6 rounded-[1.8rem] border ${isDark ? 'bg-[#111623] border-[#1C2235]' : 'bg-white border-gray-200'} space-y-6 shadow-xl`}>
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold flex items-center gap-2">
-                <Shield size={20} className="text-indigo-400" /> Admin Access PIN Code
+        {/* TAB 3: BACKUP & RESTORE */}
+        {activeSubTab === 'backup' && (
+          <div className={`p-6 rounded-[2rem] border ${
+            isDark ? 'bg-[#0E1528] border-white/15' : 'bg-white border-slate-200'
+          } space-y-6 shadow-xl`}>
+            <div>
+              <h2 className="text-sm font-bold flex items-center gap-2">
+                <Database size={18} className="text-cyan-400" />
+                Cloud Backup & Portal Migration
               </h2>
-              {savedSuccess && (
-                <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-full border border-emerald-500/20">
-                  <Check size={14} /> Saved
-                </span>
-              )}
+              <p className="text-xs text-gray-400 mt-1">
+                Export and restore the complete snapshot of modules, owner settings, and theme configurations.
+              </p>
             </div>
 
-            <div className="p-4 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-300 text-xs leading-relaxed space-y-1">
-              <p className="font-bold">🔒 Protected Route Protection</p>
-              <p>When visitors type <strong>/admin</strong> or <strong>#admin</strong>, they will be required to enter this PIN to unlock the admin dashboard.</p>
-            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="p-4 rounded-2xl bg-black/25 border border-white/10 space-y-3">
+                <h3 className="font-bold text-xs text-white flex items-center gap-1.5">
+                  <Download size={15} className="text-indigo-400" /> Export JSON Backup
+                </h3>
+                <p className="text-[11px] text-gray-400">
+                  Save all current modules and profile details into a local backup file on your device.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleExportBackup}
+                  className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs"
+                >
+                  Download Backup File (.json)
+                </button>
+              </div>
 
-            <div className="space-y-4">
-              <div>
-                <label className="text-xs font-bold text-gray-400 uppercase block mb-1">
-                  New Admin Secret PIN Code
-                </label>
+              <div className="p-4 rounded-2xl bg-black/25 border border-white/10 space-y-3">
+                <h3 className="font-bold text-xs text-white flex items-center gap-1.5">
+                  <FileUp size={15} className="text-emerald-400" /> Restore JSON Backup
+                </h3>
+                <p className="text-[11px] text-gray-400">
+                  Upload a previously saved `.json` file to restore all modules and settings instantly.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => importFileRef.current?.click()}
+                  className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs"
+                >
+                  Select Backup File (.json)
+                </button>
                 <input
-                  type="text"
-                  required
-                  value={newAdminPin}
-                  onChange={(e) => setNewAdminPin(e.target.value)}
-                  placeholder="e.g. 7777 or 1234"
-                  className={`w-full border rounded-xl px-4 py-3 text-sm font-mono tracking-wider font-semibold transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
-                    isDark 
-                      ? 'bg-black/20 border-white/10 text-white placeholder:text-white/20' 
-                      : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
-                  }`}
+                  ref={importFileRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleImportBackup}
+                  className="hidden"
                 />
               </div>
             </div>
 
+            {/* Reset to defaults warning box */}
+            <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/20 space-y-2">
+              <h4 className="font-bold text-xs text-rose-400">Factory Reset</h4>
+              <p className="text-[11px] text-rose-300">
+                Reset all custom modules and profile configurations back to the initial defaults.
+              </p>
+              <button
+                type="button"
+                onClick={onResetDefaults}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs"
+              >
+                Reset to Factory Defaults
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: SECURITY & PIN */}
+        {activeSubTab === 'security' && (
+          <form onSubmit={handleSaveOwner} className={`p-6 rounded-[2rem] border ${
+            isDark ? 'bg-[#0E1528] border-white/15' : 'bg-white border-slate-200'
+          } space-y-5 shadow-xl`}>
+            <div>
+              <h2 className="text-sm font-bold flex items-center gap-2">
+                <Shield size={18} className="text-indigo-400" />
+                Change Admin Access PIN
+              </h2>
+              <p className="text-xs text-gray-400 mt-1">
+                This PIN protects the /admin route on all devices. Default is <code>7777</code>.
+              </p>
+            </div>
+
+            <div className="space-y-3">
+              <label className="text-[11px] font-bold text-gray-400 uppercase block">New Secret PIN</label>
+              <input
+                type="text"
+                required
+                value={newAdminPin}
+                onChange={(e) => setNewAdminPin(e.target.value)}
+                placeholder="e.g. 7777"
+                className="w-full bg-black/20 border border-white/15 rounded-xl px-4 py-3 text-sm font-mono tracking-widest text-white focus:outline-none focus:border-indigo-400"
+              />
+            </div>
+
             <button
               type="submit"
-              className="w-full py-3.5 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white font-bold text-sm shadow-lg shadow-indigo-500/25 transition-all active:scale-[0.98]"
+              className="w-full py-3 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 text-white font-bold text-xs shadow-md active:scale-[0.99]"
             >
-              Save New Admin PIN Code
+              Update Admin PIN
             </button>
           </form>
         )}

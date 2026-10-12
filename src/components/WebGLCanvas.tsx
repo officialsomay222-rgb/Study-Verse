@@ -7,26 +7,15 @@ const vertexShaderSource = `
   }
 `;
 
-// Standard WebGL fragment shader for the shockwave effect
+// Optimized WebGL fragment shader for the shockwave effect
 const fragmentShaderSource = `
-  precision highp float;
+  precision mediump float;
   uniform vec2 u_resolution;
   uniform float u_time;
-  uniform vec3 u_shockwaves[10]; // x, y, startTime
+  uniform vec3 u_shockwaves[5]; // x, y, startTime (reduced from 10 to 5 for high mobile FPS)
   uniform float u_waveSpeed;
   uniform float u_waveThickness;
   uniform float u_waveGlow;
-  uniform float u_particleSpeed;
-
-  float sdInfinity(vec2 p, float a) {
-    float x2 = p.x * p.x;
-    float y2 = p.y * p.y;
-    float r2 = x2 + y2;
-    float f = r2 * r2 - a * a * (x2 - y2);
-    vec2 grad = vec2(4.0 * p.x * r2 - 2.0 * a * a * p.x, 
-                     4.0 * p.y * r2 + 2.0 * a * a * p.y);
-    return abs(f) / (length(grad) + 0.0001);
-  }
 
   void main() {
     vec2 uv = gl_FragCoord.xy / u_resolution.xy;
@@ -34,31 +23,30 @@ const fragmentShaderSource = `
     float aspect = u_resolution.x / u_resolution.y;
     pos.x *= aspect;
     
-    vec3 color = vec3(0.0); // Transparent background
+    vec3 color = vec3(0.0);
     float alpha = 0.0;
     
-    // Google official brand colors
-    vec3 cBlue = vec3(0.259, 0.522, 0.957);
-    vec3 cRed = vec3(0.918, 0.263, 0.208);
-    vec3 cYellow = vec3(0.984, 0.737, 0.020);
-    vec3 cGreen = vec3(0.204, 0.659, 0.325);
+    // Vibrant refractive colors inspired by liquid glass
+    vec3 cBlue = vec3(0.24, 0.52, 0.98);
+    vec3 cCyan = vec3(0.06, 0.82, 0.92);
+    vec3 cPurple = vec3(0.65, 0.28, 0.98);
+    vec3 cPink = vec3(0.95, 0.32, 0.65);
 
-    for (int i = 0; i < 10; i++) { // Max 10 simultaneous shockwaves
+    for (int i = 0; i < 5; i++) {
       float startTime = u_shockwaves[i].z;
       if (startTime <= 0.0) continue;
 
       float age = u_time - startTime;
-      if (age > 0.0 && age < 4.0) {
+      if (age > 0.0 && age < 3.2) {
         vec2 center = u_shockwaves[i].xy;
-        center.x *= aspect; // apply aspect ratio to center
+        center.x *= aspect;
         
         float dist = distance(pos, center);
-        float currentRadius = age * 0.7 * u_waveSpeed; // Speed of expansion
-        float thickness = (0.02 + (age * 0.025)) * u_waveThickness; // Gets thicker as it expands
+        float currentRadius = age * 0.75 * u_waveSpeed;
+        float thickness = (0.02 + (age * 0.02)) * u_waveThickness;
         
-        // Loop over the 4 Google colors to make a rainbow wave
         for(int j = 0; j < 4; j++) {
-          float offset = float(j) * (0.06 + age * 0.015);
+          float offset = float(j) * (0.045 + age * 0.012);
           float r = currentRadius - offset;
           
           if (r > 0.0) {
@@ -66,15 +54,12 @@ const fragmentShaderSource = `
             
             vec3 ringColor;
             if (j == 0) ringColor = cBlue;
-            else if (j == 1) ringColor = cRed;
-            else if (j == 2) ringColor = cYellow;
-            else ringColor = cGreen;
+            else if (j == 1) ringColor = cCyan;
+            else if (j == 2) ringColor = cPurple;
+            else ringColor = cPink;
             
-            // Fade out smoothly at end of life and fade in quickly at start
-            float fade = smoothstep(4.0, 0.0, age) * smoothstep(0.0, 0.1, age);
-            
-            // Add a soft glow effect alongside the hard ring
-            float glow = exp(-abs(dist - r) * 8.0) * 0.8 * u_waveGlow;
+            float fade = smoothstep(3.2, 0.0, age) * smoothstep(0.0, 0.1, age);
+            float glow = exp(-abs(dist - r) * 7.0) * 0.7 * u_waveGlow;
             
             color += ringColor * (ring + glow) * fade;
             alpha += (ring + glow) * fade;
@@ -83,7 +68,7 @@ const fragmentShaderSource = `
       }
     }
     
-    gl_FragColor = vec4(clamp(color, 0.0, 1.0), clamp(alpha, 0.0, 1.0));
+    gl_FragColor = vec4(clamp(color, 0.0, 1.0), clamp(alpha, 0.0, 0.85));
   }
 `;
 
@@ -93,7 +78,6 @@ function createShader(gl: WebGLRenderingContext, type: number, source: string) {
   gl.shaderSource(shader, source);
   gl.compileShader(shader);
   if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    console.error('Shader compilation error:', gl.getShaderInfoLog(shader));
     gl.deleteShader(shader);
     return null;
   }
@@ -107,7 +91,6 @@ function createProgram(gl: WebGLRenderingContext, vertexShader: WebGLShader, fra
   gl.attachShader(program, fragmentShader);
   gl.linkProgram(program);
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    console.error('Program linking error:', gl.getProgramInfoLog(program));
     gl.deleteProgram(program);
     return null;
   }
@@ -127,6 +110,7 @@ export interface ShockwaveConfig {
 
 export const WebGLCanvas = forwardRef<WebGLCanvasRef, { config?: ShockwaveConfig }>(({ config }, ref) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const startLoopRef = useRef<() => void>(() => {});
   
   const configRef = useRef(config || {
     waveSpeed: 1.0,
@@ -141,26 +125,39 @@ export const WebGLCanvas = forwardRef<WebGLCanvasRef, { config?: ShockwaveConfig
     }
   }, [config]);
   
-  // Store up to 10 shockwaves: x, y, startTime
-  const shockwavesRef = useRef<Float32Array>(new Float32Array(30));
+  // Store up to 5 shockwaves (x, y, startTime)
+  const shockwavesRef = useRef<Float32Array>(new Float32Array(15));
   const currentIdxRef = useRef(0);
   
   useImperativeHandle(ref, () => ({
     triggerShockwave: (normalizedX: number, normalizedY: number) => {
-      const idx = (currentIdxRef.current % 10) * 3;
+      const idx = (currentIdxRef.current % 5) * 3;
       shockwavesRef.current[idx] = normalizedX;
       shockwavesRef.current[idx + 1] = normalizedY;
       shockwavesRef.current[idx + 2] = performance.now() / 1000.0;
       currentIdxRef.current += 1;
+      
+      // Wake up render loop on demand
+      startLoopRef.current();
     }
   }));
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const gl = canvas.getContext('webgl');
+    
+    // Performance context configuration
+    const gl = canvas.getContext('webgl', { 
+      alpha: true, 
+      antialias: false,
+      depth: false, 
+      stencil: false,
+      powerPreference: 'low-power',
+      preserveDrawingBuffer: false,
+    });
+    
     if (!gl) {
-      console.error('WebGL not supported');
+      console.warn('WebGL not supported or disabled on device');
       return;
     }
 
@@ -178,7 +175,6 @@ export const WebGLCanvas = forwardRef<WebGLCanvasRef, { config?: ShockwaveConfig
     const waveSpeedLocation = gl.getUniformLocation(program, 'u_waveSpeed');
     const waveThicknessLocation = gl.getUniformLocation(program, 'u_waveThickness');
     const waveGlowLocation = gl.getUniformLocation(program, 'u_waveGlow');
-    const particleSpeedLocation = gl.getUniformLocation(program, 'u_particleSpeed');
 
     const positionBuffer = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
@@ -192,10 +188,11 @@ export const WebGLCanvas = forwardRef<WebGLCanvasRef, { config?: ShockwaveConfig
     ];
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(positions), gl.STATIC_DRAW);
 
-    // Initial resize
+    // Dynamic resolution scaler capped at 1.25x for mobile GPU efficiency
     const resizeCanvas = () => {
-      const displayWidth = window.innerWidth;
-      const displayHeight = window.innerHeight;
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.25);
+      const displayWidth = Math.round(window.innerWidth * dpr);
+      const displayHeight = Math.round(window.innerHeight * dpr);
 
       if (canvas.width !== displayWidth || canvas.height !== displayHeight) {
         canvas.width = displayWidth;
@@ -203,50 +200,69 @@ export const WebGLCanvas = forwardRef<WebGLCanvasRef, { config?: ShockwaveConfig
         gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
       }
     };
-    window.addEventListener('resize', resizeCanvas);
+    
+    window.addEventListener('resize', resizeCanvas, { passive: true });
     resizeCanvas();
     
     gl.clearColor(0.0, 0.0, 0.0, 0.0);
 
-    let animationFrameId: number;
+    let animationFrameId: number | null = null;
+    let isRunning = false;
 
     const render = (time: number) => {
-      // time is in ms, convert to seconds
       const timeSecs = time * 0.001;
 
-      gl.clear(gl.COLOR_BUFFER_BIT);
+      // Check if any shockwaves are currently active (< 3.2s old)
+      let anyActive = false;
+      for (let i = 0; i < 5; i++) {
+        const start = shockwavesRef.current[i * 3 + 2];
+        if (start > 0 && timeSecs - start < 3.2) {
+          anyActive = true;
+          break;
+        }
+      }
 
+      if (!anyActive) {
+        // Clear once and pause the loop to preserve 100% GPU / battery on low-end phones
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        isRunning = false;
+        animationFrameId = null;
+        return;
+      }
+
+      gl.clear(gl.COLOR_BUFFER_BIT);
       gl.useProgram(program);
       gl.enableVertexAttribArray(positionAttributeLocation);
       gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
       
-      // Tell the attribute how to get data out of positionBuffer (ARRAY_BUFFER)
-      const size = 2;          // 2 components per iteration
-      const type = gl.FLOAT;   // the data is 32bit floats
-      const normalize = false; // don't normalize the data
-      const stride = 0;        // 0 = move forward size * sizeof(type) each iteration to get the next position
-      const offset = 0;        // start at the beginning of the buffer
-      gl.vertexAttribPointer(positionAttributeLocation, size, type, normalize, stride, offset);
+      gl.vertexAttribPointer(positionAttributeLocation, 2, gl.FLOAT, false, 0, 0);
 
-      // Set uniforms
       gl.uniform2f(resolutionUniformLocation, gl.canvas.width, gl.canvas.height);
       gl.uniform1f(timeUniformLocation, timeSecs);
       gl.uniform3fv(shockwavesUniformLocation, shockwavesRef.current);
       gl.uniform1f(waveSpeedLocation, configRef.current.waveSpeed);
       gl.uniform1f(waveThicknessLocation, configRef.current.waveThickness);
       gl.uniform1f(waveGlowLocation, configRef.current.waveGlow);
-      gl.uniform1f(particleSpeedLocation, configRef.current.particleSpeed);
 
       gl.drawArrays(gl.TRIANGLES, 0, 6);
 
       animationFrameId = requestAnimationFrame(render);
     };
 
-    animationFrameId = requestAnimationFrame(render);
+    const startLoop = () => {
+      if (!isRunning) {
+        isRunning = true;
+        animationFrameId = requestAnimationFrame(render);
+      }
+    };
+
+    startLoopRef.current = startLoop;
 
     return () => {
       window.removeEventListener('resize', resizeCanvas);
-      cancelAnimationFrame(animationFrameId);
+      if (animationFrameId !== null) {
+        cancelAnimationFrame(animationFrameId);
+      }
       gl.deleteProgram(program);
       gl.deleteShader(vertexShader);
       gl.deleteShader(fragmentShader);
@@ -257,6 +273,7 @@ export const WebGLCanvas = forwardRef<WebGLCanvasRef, { config?: ShockwaveConfig
     <canvas
       ref={canvasRef}
       className="fixed inset-0 w-full h-full z-[1] pointer-events-none"
+      style={{ willChange: 'auto' }}
     />
   );
 });

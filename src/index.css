@@ -258,30 +258,88 @@ body {
   will-change: transform;
 }
 
-/* Liquid Glass Theme Surfaces - GPU Hardware Accelerated & Dynamic Customizable */
+/* Callstack Liquid Glass Architecture - Genuine Refraction & Specular Highlights */
 .liquid-glass-surface {
   backdrop-filter: blur(var(--glass-blur, 16px)) saturate(160%);
   -webkit-backdrop-filter: blur(var(--glass-blur, 16px)) saturate(160%);
   transform: translateZ(0);
+  contain: layout style paint;
 }
 
 .liquid-glass-dock {
-  backdrop-filter: blur(var(--glass-dock-blur, 18px)) saturate(170%);
-  -webkit-backdrop-filter: blur(var(--glass-dock-blur, 18px)) saturate(170%);
+  backdrop-filter: blur(var(--glass-dock-blur, 18px)) saturate(175%);
+  -webkit-backdrop-filter: blur(var(--glass-dock-blur, 18px)) saturate(175%);
   transform: translateZ(0);
+  contain: layout style;
+}
+
+/* Callstack-style Refractive Liquid Bubble Surface - GPU Accelerated */
+.liquid-refractive-bubble {
+  position: relative;
+  overflow: visible;
+  backdrop-filter: blur(var(--glass-blur, 16px)) saturate(200%);
+  -webkit-backdrop-filter: blur(var(--glass-blur, 16px)) saturate(200%);
+  transform: translate3d(0, 0, 0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+
+/* Hardware Accelerated GPU Layer */
+.liquid-gpu-layer {
+  transform: translate3d(0, 0, 0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+  perspective: 1000px;
+  will-change: transform;
 }
 
 .liquid-specular-rim {
   position: relative;
 }
-/* Replaced harsh line with subtle diffused radial specular highlight with dynamic intensity */
+
+/* Diffused radial specular highlight with dynamic intensity */
 .liquid-specular-rim::before {
   content: '';
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: radial-gradient(ellipse at 50% 0%, rgba(255, 255, 255, calc(var(--glass-specular, 0.8) * 0.32)) 0%, transparent 70%);
+  background: radial-gradient(ellipse at 50% 0%, rgba(255, 255, 255, calc(var(--glass-specular, 0.8) * 0.38)) 0%, transparent 68%);
   pointer-events: none;
+}
+
+/* Viscous Liquid Spring Oscillation Curve */
+.liquid-spring-easing {
+  transition-timing-function: cubic-bezier(0.175, 0.885, 0.32, 1.25);
+}
+
+/* LOW-END PHONE PERFORMANCE MODE: 60 FPS LAG-FREE ENGINE */
+/* When low-end mode is activated or detected on budget phones:
+   - Constrains blur passes to lightweight 6px-8px
+   - Eliminates nested shadow calculations
+   - Eliminates 3D parallax computation jitter
+   - Ensures silky smooth 60fps scrolling and drag */
+[data-low-perf="true"] .liquid-glass-surface,
+[data-low-perf="true"] .liquid-glass-dock,
+[data-low-perf="true"] .liquid-refractive-bubble {
+  backdrop-filter: blur(6px) !important;
+  -webkit-backdrop-filter: blur(6px) !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35) !important;
+}
+
+[data-low-perf="true"] .parallax-float-hero,
+[data-low-perf="true"] .parallax-float-card,
+[data-low-perf="true"] .parallax-float-card-alt,
+[data-low-perf="true"] .parallax-float-orbs,
+[data-low-perf="true"] .parallax-float-orbs-alt {
+  transform: none !important;
+  perspective: none !important;
+  will-change: auto !important;
+}
+
+[data-low-perf="true"] .animate-liquid-1,
+[data-low-perf="true"] .animate-liquid-2,
+[data-low-perf="true"] .animate-liquid-3 {
+  animation: none !important;
 }
 
 /* Markdown Styles for AI Chat */

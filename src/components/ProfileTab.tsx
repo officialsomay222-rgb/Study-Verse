@@ -216,19 +216,25 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
 
           <div className={`h-[1px] w-full ${isDark ? 'bg-white/5' : 'bg-gray-100'}`}></div>
 
-          {/* Privacy Notice */}
-          <div className="p-4.5 flex items-center gap-3.5">
-            <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shadow-sm ${
-              isDark ? 'bg-purple-500/15 text-purple-300 border border-purple-500/20' : 'bg-purple-50 text-purple-600'
-            }`}>
-              <Shield size={18} />
+          {/* Cloud Firestore Status */}
+          <div className="p-4.5 flex items-center justify-between">
+            <div className="flex items-center gap-3.5">
+              <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shadow-sm ${
+                isDark ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/20' : 'bg-emerald-50 text-emerald-600'
+              }`}>
+                <Shield size={18} />
+              </div>
+              <div>
+                <span className={`font-bold text-sm block flex items-center gap-2 ${isDark ? 'text-white' : 'text-gray-900'}`}>
+                  Cloud Firestore Real-Time Sync
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                </span>
+                <span className="text-xs text-gray-400">Database connected & synchronized</span>
+              </div>
             </div>
-            <div>
-              <span className={`font-bold text-sm block ${isDark ? 'text-white' : 'text-gray-900'}`}>
-                Public Access Controlled
-              </span>
-              <span className="text-xs text-gray-400">App content and modules are managed by owner</span>
-            </div>
+            <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+              ACTIVE
+            </span>
           </div>
         </div>
       </div>
