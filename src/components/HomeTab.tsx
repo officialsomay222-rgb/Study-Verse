@@ -13,6 +13,7 @@ interface HomeTabProps {
   ownerConfig: OwnerConfig;
   isDark: boolean;
   themeId?: ThemeId;
+  isUltraLite?: boolean;
   onOpenAIChat?: (module: AppModule) => void;
 }
 
@@ -40,16 +41,17 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   ownerConfig,
   isDark,
   themeId,
+  isUltraLite = false,
   onOpenAIChat,
 }) => {
   // Guaranteed GPU Layer release on unmount to prevent VRAM memory leaks on low-end devices
-  useParallaxGpuCleanup('.parallax-float-hero, .parallax-float-card, .parallax-float-badge');
+  useParallaxGpuCleanup('.parallax-float-hero, .parallax-float-card, .parallax-float-badge', !isUltraLite);
 
   const isFullOfGlass = themeId === 'full-of-glass';
 
   return (
     <main className="px-5 mt-3 space-y-7 pb-36 animate-in fade-in zoom-in-95 duration-300 relative z-10">
-      {/* Liquid Glass Welcome Card with 3D Floating Parallax */}
+      {/* Welcome Card - Clean & Refined */}
       <div className={`relative overflow-hidden rounded-[2rem] p-6 liquid-glass-surface liquid-specular-rim parallax-float-hero transition-all duration-300 ${
         isFullOfGlass
           ? 'bg-white/[0.09] border border-white/35 shadow-[0_20px_50px_rgba(6,182,212,0.18),inset_0_1.5px_2px_rgba(255,255,255,0.45)]'
@@ -57,7 +59,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
           ? 'bg-[#0D1324]/70 border border-white/10 shadow-[0_16px_40px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.18)]' 
           : 'bg-white/75 border border-white/80 shadow-[0_16px_36px_rgba(99,102,241,0.08),inset_0_1px_2px_rgba(255,255,255,0.95)]'
       }`}>
-        {/* Internal refractive liquid flare */}
+        {/* Subtle ambient accent glows */}
         <div className="absolute -top-12 -right-12 w-44 h-44 rounded-full blur-[40px] pointer-events-none bg-gradient-to-br from-indigo-500/20 via-purple-500/20 to-transparent"></div>
         <div className="absolute -bottom-12 -left-12 w-44 h-44 rounded-full blur-[40px] pointer-events-none bg-gradient-to-tr from-cyan-500/15 via-indigo-500/10 to-transparent"></div>
 
@@ -149,7 +151,9 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                   ))}
                 </h3>
                 
-                <p className="text-[11.5px] text-gray-400 font-medium leading-relaxed line-clamp-2 relative z-10">
+                <p className={`text-[11.5px] font-medium leading-relaxed line-clamp-2 relative z-10 ${
+                  isDark ? 'text-gray-400' : 'text-gray-600'
+                }`}>
                   {mod.desc.split('\n').map((line, i) => (
                     <React.Fragment key={i}>
                       {line}

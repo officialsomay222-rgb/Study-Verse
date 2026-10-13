@@ -331,14 +331,16 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
         isFullOfGlass ? 'shadow-[0_18px_45px_rgba(6,182,212,0.22),0_8px_20px_rgba(0,0,0,0.4)]' : ''
       }`}>
         
-        {/* Prismatic Rainbow Refraction Rim */}
-        <div
-          className={`absolute -inset-[1px] rounded-full bg-gradient-to-r from-cyan-400/40 via-indigo-400/20 via-pink-400/35 via-amber-300/30 to-cyan-400/40 pointer-events-none transition-opacity duration-200 ${
-            isPressed ? 'opacity-90' : isFullOfGlass ? 'opacity-65' : 'opacity-35'
-          }`}
-          style={{ filter: 'blur(1px)' }}
-          aria-hidden="true"
-        />
+        {/* Prismatic Rainbow Refraction Rim - Omitted in low-end phone mode for 0% blur strain */}
+        {!glassSettings?.lowEndPerformanceMode && (
+          <div
+            className={`absolute -inset-[1px] rounded-full bg-gradient-to-r from-cyan-400/40 via-indigo-400/20 via-pink-400/35 via-amber-300/30 to-cyan-400/40 pointer-events-none transition-opacity duration-200 ${
+              isPressed ? 'opacity-90' : isFullOfGlass ? 'opacity-65' : 'opacity-35'
+            }`}
+            style={{ filter: 'blur(1px)' }}
+            aria-hidden="true"
+          />
+        )}
 
         {/* Crystalline Glass Perimeter Border */}
         <div
@@ -347,7 +349,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
               ? 'border border-white/55'
               : isDark
               ? 'border border-white/[0.22]'
-              : 'border border-white/85'
+              : 'border border-black/10 dark:border-white/85'
           }`}
           aria-hidden="true"
         />
@@ -438,18 +440,20 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
                 {/* Meniscus Refraction Ring */}
                 <div 
                   className={`absolute inset-[1px] rounded-full border pointer-events-none ${
-                    isFullOfGlass ? 'border-white/40' : isDark ? 'border-white/30' : 'border-white/50'
+                    isFullOfGlass ? 'border-white/40' : isDark ? 'border-white/30' : 'border-indigo-400/40 dark:border-white/50'
                   } ${isPressed ? 'opacity-95' : 'opacity-40'}`} 
                   aria-hidden="true" 
                 />
 
-                {/* Iridescent Refraction Prism Sheen */}
-                <div
-                  className={`absolute inset-0 rounded-full bg-gradient-to-tr from-cyan-400/30 via-fuchsia-400/25 to-amber-300/30 pointer-events-none mix-blend-overlay ${
-                    isPressed ? 'opacity-90' : isFullOfGlass ? 'opacity-55' : 'opacity-35'
-                  }`}
-                  aria-hidden="true"
-                />
+                {/* Iridescent Refraction Prism Sheen - Omitted in low-end mode */}
+                {!glassSettings?.lowEndPerformanceMode && (
+                  <div
+                    className={`absolute inset-0 rounded-full bg-gradient-to-tr from-cyan-400/30 via-fuchsia-400/25 to-amber-300/30 pointer-events-none mix-blend-overlay ${
+                      isPressed ? 'opacity-90' : isFullOfGlass ? 'opacity-55' : 'opacity-35'
+                    }`}
+                    aria-hidden="true"
+                  />
+                )}
 
                 {/* Brilliant Meniscus Crescent Highlight (Top Curve) */}
                 <div 
@@ -479,13 +483,15 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
                   aria-hidden="true" 
                 />
 
-                {/* Theme-colored Caustic Liquid Glow Core */}
-                <div
-                  className={`absolute -bottom-1 inset-x-2 h-4 blur-[5px] rounded-full bg-gradient-to-r pointer-events-none ${
-                    isPressed ? 'opacity-90' : 'opacity-40'
-                  } ${getThemeAccentGlow()}`}
-                  aria-hidden="true"
-                />
+                {/* Theme-colored Caustic Liquid Glow Core - Omitted in low-end mode */}
+                {!glassSettings?.lowEndPerformanceMode && (
+                  <div
+                    className={`absolute -bottom-1 inset-x-2 h-4 blur-[5px] rounded-full bg-gradient-to-r pointer-events-none ${
+                      isPressed ? 'opacity-90' : 'opacity-40'
+                    } ${getThemeAccentGlow()}`}
+                    aria-hidden="true"
+                  />
+                )}
               </div>
             </div>
 

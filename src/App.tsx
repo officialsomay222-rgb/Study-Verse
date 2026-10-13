@@ -17,7 +17,7 @@ import { YouTubeTopBar } from './components/YouTubeTopBar';
 import { AppSkeletonLoader } from './components/AppSkeletonLoader';
 import { subscribeToGlobalConfig, saveGlobalConfigToFirestore } from './firebase';
 import { releaseGpuLayers, activateGpuLayers } from './utils/gpuLayerManager';
-import { hasLanded, markLanded, preloadAndCacheImage } from './utils/dynamicCache';
+import { hasLanded, markLanded, preloadAndCacheImage, setDoomLoadingActive, purgeHeavyCache } from './utils/dynamicCache';
 
 export default function App() {
   // Theme state
@@ -58,27 +58,15 @@ export default function App() {
   const [isPageLoading, setIsPageLoading] = useState<boolean>(false);
   const [isDockPressed, setIsDockPressed] = useState<boolean>(false);
 
-  // Glass & Blur customization state
+  // Glass & Blur customization state (Ultra-Lite Low-End Mode is DEFAULT for maximum speed)
   const [glassSettings, setGlassSettings] = useState<GlassSettings>(() => {
-    const saved = localStorage.getItem('app_glass_settings');
+    const saved = localStorage.getItem('app_glass_settings_v2');
     if (saved) {
       try {
         return { ...DEFAULT_GLASS_SETTINGS, ...JSON.parse(saved) };
       } catch (e) {
         console.error('Error parsing glass settings', e);
       }
-    }
-    // Auto-detect budget phones on first launch to ensure instant 60 FPS
-    const isBudgetDevice = typeof navigator !== 'undefined' && (
-      (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4) ||
-      ((navigator as any).deviceMemory && (navigator as any).deviceMemory <= 4)
-    );
-    if (isBudgetDevice) {
-      return {
-        ...DEFAULT_GLASS_SETTINGS,
-        lowEndPerformanceMode: true,
-        blur: 6,
-      };
     }
     return DEFAULT_GLASS_SETTINGS;
   });
@@ -87,7 +75,7 @@ export default function App() {
 
   // Apply glass settings to root CSS variables for dynamic live rendering across all components
   useEffect(() => {
-    localStorage.setItem('app_glass_settings', JSON.stringify(glassSettings));
+    localStorage.setItem('app_glass_settings_v2', JSON.stringify(glassSettings));
     const root = document.documentElement;
     root.style.setProperty('--glass-blur', `${glassSettings.blur}px`);
     root.style.setProperty('--glass-dock-blur', `${Math.max(glassSettings.blur, 4)}px`);
@@ -97,10 +85,30 @@ export default function App() {
 
     if (glassSettings.lowEndPerformanceMode) {
       root.setAttribute('data-low-perf', 'true');
+      setDoomLoadingActive(true);
     } else {
       root.removeAttribute('data-low-perf');
+      setDoomLoadingActive(false);
     }
   }, [glassSettings]);
+
+  // One-tap quick toggle between Liquid Glass and Ultra-Lite Phone Mode
+  const handleToggleUltraLite = () => {
+    const next = !glassSettings.lowEndPerformanceMode;
+    setDoomLoadingActive(next);
+    if (next) {
+      purgeHeavyCache();
+    }
+    setGlassSettings(prev => ({
+      ...prev,
+      lowEndPerformanceMode: next,
+      doomLoadingEnabled: next,
+      blur: next ? 0 : Math.max(prev.blur, 16),
+    }));
+    if (typeof window !== 'undefined' && 'navigator' in window && navigator.vibrate) {
+      navigator.vibrate(next ? [12, 20] : 10);
+    }
+  };
 
   // Floating 3D Parallax Controller (Tracks mouse position & device orientation tilt)
   useEffect(() => {
@@ -597,43 +605,48 @@ export default function App() {
 
   return (
     <div className={`min-h-screen font-sans pb-32 relative overflow-x-hidden transition-colors duration-500 selection:bg-indigo-500/30 ${getThemeBgClass()}`}>
-      {/* Ambient Liquid Glass Floating Fluid Orbs - Hardware Accelerated GPU Layers */}
-      <div className="fixed inset-0 overflow-hidden pointer-events-none z-0 transform-gpu" aria-hidden="true">
-        {/* Liquid Orb 1 */}
-        <div 
-          className={`absolute -top-32 -left-28 w-[24rem] h-[24rem] sm:w-[28rem] sm:h-[28rem] rounded-full blur-[60px] sm:blur-[80px] animate-liquid-1 parallax-float-orbs transition-all duration-1000 ${
-            currentTheme.ambientColors.orb1
-          } ${isDark ? 'opacity-70' : 'opacity-60'}`}
-          style={{ willChange: 'transform', transform: 'translateZ(0)' }}
-        />
-        {/* Liquid Orb 2 */}
-        <div 
-          className={`absolute top-1/3 -right-24 w-[24rem] h-[24rem] sm:w-[30rem] sm:h-[30rem] rounded-full blur-[60px] sm:blur-[85px] animate-liquid-2 parallax-float-orbs-alt transition-all duration-1000 ${
-            currentTheme.ambientColors.orb2
-          } ${isDark ? 'opacity-65' : 'opacity-55'}`}
-          style={{ willChange: 'transform', transform: 'translateZ(0)' }}
-        />
-        {/* Liquid Orb 3 */}
-        <div 
-          className={`absolute -bottom-24 left-1/4 w-[22rem] h-[22rem] sm:w-[26rem] sm:h-[26rem] rounded-full blur-[55px] sm:blur-[75px] animate-liquid-3 parallax-float-orbs transition-all duration-1000 ${
-            currentTheme.ambientColors.orb3
-          } ${isDark ? 'opacity-60' : 'opacity-50'}`}
-          style={{ willChange: 'transform', transform: 'translateZ(0)' }}
-        />
-      </div>
+      {/* Ambient Liquid Glass Floating Fluid Orbs - Stripped from DOM under Low-End Phone Mode (Doomloading) */}
+      {!glassSettings.lowEndPerformanceMode && (
+        <div className="fixed inset-0 overflow-hidden pointer-events-none z-0 transform-gpu" aria-hidden="true">
+          {/* Liquid Orb 1 */}
+          <div 
+            className={`absolute -top-32 -left-28 w-[24rem] h-[24rem] sm:w-[28rem] sm:h-[28rem] rounded-full blur-[60px] sm:blur-[80px] animate-liquid-1 parallax-float-orbs transition-all duration-1000 ${
+              currentTheme.ambientColors.orb1
+            } ${isDark ? 'opacity-70' : 'opacity-60'}`}
+            style={{ willChange: 'transform', transform: 'translateZ(0)' }}
+          />
+          {/* Liquid Orb 2 */}
+          <div 
+            className={`absolute top-1/3 -right-24 w-[24rem] h-[24rem] sm:w-[30rem] sm:h-[30rem] rounded-full blur-[60px] sm:blur-[85px] animate-liquid-2 parallax-float-orbs-alt transition-all duration-1000 ${
+              currentTheme.ambientColors.orb2
+            } ${isDark ? 'opacity-65' : 'opacity-55'}`}
+            style={{ willChange: 'transform', transform: 'translateZ(0)' }}
+          />
+          {/* Liquid Orb 3 */}
+          <div 
+            className={`absolute -bottom-24 left-1/4 w-[22rem] h-[22rem] sm:w-[26rem] sm:h-[26rem] rounded-full blur-[55px] sm:blur-[75px] animate-liquid-3 parallax-float-orbs transition-all duration-1000 ${
+              currentTheme.ambientColors.orb3
+            } ${isDark ? 'opacity-60' : 'opacity-50'}`}
+            style={{ willChange: 'transform', transform: 'translateZ(0)' }}
+          />
+        </div>
+      )}
 
       {/* Top Loading Indicator Bar */}
       <YouTubeTopBar isLoading={isPageLoading} />
 
-      <div className="relative z-10">
-        {/* Header (3 pristine quick buttons: Theme switch, Dark/Light, Notifications) */}
+      <div className="relative z-10 max-w-xl mx-auto w-full">
+        {/* Header */}
         <Header
           user={user}
           isDark={isDark}
           themeId={themeId}
+          isUltraLite={Boolean(glassSettings.lowEndPerformanceMode)}
           onCycleTheme={handleCycleTheme}
           onToggleTheme={toggleTheme}
           onOpenNameModal={() => setIsNameModalOpen(true)}
+          onToggleUltraLite={handleToggleUltraLite}
+          onOpenGlassSettings={() => setIsGlassDrawerOpen(true)}
         />
 
         {/* Main Tab Views with Cohesive Whole Part Skeleton Loading & 3D Parallax */}
@@ -653,6 +666,7 @@ export default function App() {
                     ownerConfig={ownerConfig}
                     isDark={isDark}
                     themeId={themeId}
+                    isUltraLite={Boolean(glassSettings.lowEndPerformanceMode)}
                     onOpenAIChat={(mod) => setActiveAIModule(mod)}
                   />
                 </div>
@@ -674,9 +688,11 @@ export default function App() {
                     user={user}
                     isDark={isDark}
                     themeId={themeId}
+                    isUltraLite={Boolean(glassSettings.lowEndPerformanceMode)}
                     onSelectTheme={handleSelectTheme}
                     onOpenNameModal={() => setIsNameModalOpen(true)}
                     onOpenGlassSettings={() => setIsGlassDrawerOpen(true)}
+                    onToggleUltraLite={handleToggleUltraLite}
                   />
                 </div>
               )}

@@ -1,6 +1,5 @@
-import React from 'react';
 import {
-  User as UserIcon, Shield, LogOut, ChevronRight, Edit3, Sparkles, Palette, Check, Sliders
+  User as UserIcon, Shield, LogOut, ChevronRight, Edit3, Sparkles, Palette, Check, Sliders, Zap
 } from 'lucide-react';
 import { UserConfig, ThemeId } from '../types';
 import { THEME_OPTIONS } from '../themes';
@@ -10,18 +9,22 @@ interface ProfileTabProps {
   user: UserConfig;
   isDark: boolean;
   themeId: ThemeId;
+  isUltraLite?: boolean;
   onSelectTheme: (id: ThemeId) => void;
   onOpenNameModal: () => void;
   onOpenGlassSettings: () => void;
+  onToggleUltraLite?: () => void;
 }
 
 export const ProfileTab: React.FC<ProfileTabProps> = ({
   user,
   isDark,
   themeId,
+  isUltraLite = false,
   onSelectTheme,
   onOpenNameModal,
   onOpenGlassSettings,
+  onToggleUltraLite,
 }) => {
   const displayName = user.name.trim() || 'Student User';
   const isFullOfGlass = themeId === 'full-of-glass';
@@ -170,6 +173,61 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
             ? 'bg-[#0D1324]/70 border border-white/10 shadow-[0_16px_40px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.18)]' 
             : 'bg-white/75 border border-white/80 shadow-[0_16px_36px_rgba(99,102,241,0.08),inset_0_1px_2px_rgba(255,255,255,0.95)]'
         }`}>
+          {/* Ultra-Lite Phone Mode & Doomloading Toggle */}
+          {onToggleUltraLite && (
+            <>
+              <div
+                onClick={onToggleUltraLite}
+                className={`w-full flex items-center justify-between p-4.5 cursor-pointer transition-colors ${
+                  isUltraLite
+                    ? 'bg-emerald-500/10 hover:bg-emerald-500/15'
+                    : 'hover:bg-black/5 dark:hover:bg-white/5'
+                }`}
+              >
+                <div className="flex items-center gap-3.5">
+                  <div className={`w-10 h-10 rounded-2xl flex items-center justify-center transition-transform shadow-sm ${
+                    isUltraLite
+                      ? 'bg-emerald-500 text-black font-black'
+                      : isDark
+                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/20'
+                      : 'bg-emerald-50 text-emerald-600'
+                  }`}>
+                    <Zap size={18} />
+                  </div>
+                  <div>
+                    <span className={`font-bold text-sm block flex items-center gap-2 ${isDark ? 'text-white' : 'text-gray-900'}`}>
+                      {isUltraLite ? 'Ultra-Lite Phone Mode' : 'Flagship Liquid Glass Mode'}
+                      <span className={`text-[9px] px-2 py-0.5 rounded-full font-black ${
+                        isUltraLite 
+                          ? 'bg-emerald-500/25 text-emerald-400 border border-emerald-500/30' 
+                          : 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/30'
+                      }`}>
+                        {isUltraLite ? 'LITE (120 FPS)' : 'FLAGSHIP PRO'}
+                      </span>
+                    </span>
+                    <span className={`text-xs ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
+                      {isUltraLite
+                        ? '0% GPU blur load • High-contrast matte surfaces • Zero lag'
+                        : 'Full refractive liquid glass • Caustic optics • 3D ambient orbs'}
+                    </span>
+                  </div>
+                </div>
+                <div
+                  className={`w-11 h-6 rounded-full transition-colors relative flex items-center p-0.5 ${
+                    isUltraLite ? 'bg-emerald-500' : 'bg-gray-600'
+                  }`}
+                >
+                  <div
+                    className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                      isUltraLite ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </div>
+              </div>
+              <div className={`h-[1px] w-full ${isDark ? 'bg-white/5' : 'bg-gray-100'}`}></div>
+            </>
+          )}
+
           {/* Glass & Blur Customizer */}
           <button
             onClick={onOpenGlassSettings}
@@ -185,7 +243,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                 <span className={`font-bold text-sm block ${isDark ? 'text-white' : 'text-gray-900'}`}>
                   Glass & Blur Optics Studio
                 </span>
-                <span className="text-xs text-gray-400">Customize blur, opacity & 60FPS mobile boost</span>
+                <span className="text-xs text-gray-400">Fine-tune optical blur, opacity & specular rim</span>
               </div>
             </div>
             <ChevronRight size={18} className="text-gray-500 group-hover:text-cyan-400 transition-colors" />

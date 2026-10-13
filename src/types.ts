@@ -55,13 +55,15 @@ export interface GlassSettings {
   opacity: number; // in %: 10 to 95
   specularIntensity: number; // in %: 0 to 100
   glowIntensity: number; // in %: 0 to 100
-  lowEndPerformanceMode: boolean; // lowers blur & shadow passes for smooth 60fps
+  lowEndPerformanceMode: boolean; // Ultra-Lite mode for low-end phones
+  doomLoadingEnabled?: boolean; // Doomloading: cuts heavy DOM elements & blocks heavy memory cache
 }
 
 export const DEFAULT_GLASS_SETTINGS: GlassSettings = {
-  blur: 16,
-  opacity: 65,
-  specularIntensity: 80,
-  glowIntensity: 70,
-  lowEndPerformanceMode: false,
+  blur: 0,
+  opacity: 90,
+  specularIntensity: 75,
+  glowIntensity: 50,
+  lowEndPerformanceMode: true,
+  doomLoadingEnabled: true,
 };

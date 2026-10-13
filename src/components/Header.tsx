@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bell, Sun, Moon, Palette } from 'lucide-react';
+import { Bell, Sun, Moon, Palette, Zap, Droplets, Sliders } from 'lucide-react';
 import { UserConfig, ThemeId } from '../types';
 import { THEME_OPTIONS } from '../themes';
 import { ImageWithFallback } from './ImageWithFallback';
@@ -8,18 +8,24 @@ interface HeaderProps {
   user: UserConfig;
   isDark: boolean;
   themeId: ThemeId;
+  isUltraLite?: boolean;
   onCycleTheme: () => void;
   onToggleTheme: (e: React.MouseEvent<HTMLButtonElement>) => void;
   onOpenNameModal: () => void;
+  onToggleUltraLite?: () => void;
+  onOpenGlassSettings?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
   user,
   isDark,
   themeId,
+  isUltraLite = false,
   onCycleTheme,
   onToggleTheme,
   onOpenNameModal,
+  onToggleUltraLite,
+  onOpenGlassSettings,
 }) => {
   const displayName = user.name.trim() || 'Student';
   const currentTheme = THEME_OPTIONS.find(t => t.id === themeId) || THEME_OPTIONS[0];
@@ -45,62 +51,76 @@ export const Header: React.FC<HeaderProps> = ({
           <h1 className="text-lg font-bold flex items-center gap-1.5 tracking-tight group-hover:text-indigo-400 transition-colors">
             Hello, {displayName} 🐉!
           </h1>
-          <div className="flex items-center gap-1.5 text-[10px] font-extrabold tracking-wider mt-0.5">
-            <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full liquid-glass-surface ${
+          <div className="flex items-center gap-2 text-[10px] font-extrabold tracking-wider mt-0.5">
+            <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full ${
               isDark 
-                ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shadow-[0_0_10px_rgba(16,185,129,0.15)]' 
+                ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' 
                 : 'bg-emerald-50 text-emerald-600 border border-emerald-200/60'
             }`}>
               <span className="w-1.5 h-1.5 rounded-full bg-[#00E676] animate-pulse"></span>
-              ACTIVE NOW
+              ONLINE
             </span>
           </div>
         </div>
       </div>
 
       <div className="flex items-center gap-2">
+        {/* Quick Optical Settings Drawer Button */}
+        {onOpenGlassSettings && (
+          <button
+            onClick={onOpenGlassSettings}
+            title="Open Optics & Engine Settings"
+            aria-label="Open Optics Settings"
+            className={`w-10 h-10 rounded-full flex items-center justify-center transition-all duration-300 hover:scale-105 active:scale-90 ${
+              isDark
+                ? 'bg-white/[0.07] text-cyan-300 border border-white/[0.12] hover:bg-white/[0.12] hover:border-cyan-400/40'
+                : 'bg-white/80 text-cyan-600 border border-black/[0.06] hover:bg-white hover:border-cyan-200'
+            }`}
+          >
+            <Sliders size={18} />
+          </button>
+        )}
+
         {/* Quick Theme Switcher Button */}
         <button
           onClick={onCycleTheme}
           title={`Theme: ${currentTheme.name} (Click to switch)`}
-          aria-label="Cycle liquid glass theme"
-          className={`w-10 h-10 rounded-full flex items-center justify-center transition-all duration-300 hover:scale-105 active:scale-90 backdrop-blur-xl ${
+          aria-label="Cycle theme"
+          className={`w-10 h-10 rounded-full flex items-center justify-center transition-all duration-300 hover:scale-105 active:scale-90 ${
             isDark
-              ? 'bg-white/[0.07] text-indigo-300 border border-white/[0.12] hover:bg-white/[0.12] hover:border-indigo-400/40 shadow-[0_4px_20px_rgba(0,0,0,0.35)]'
-              : 'bg-white/80 text-indigo-600 border border-black/[0.06] hover:bg-white hover:border-indigo-300/60 shadow-[0_4px_16px_rgba(99,102,241,0.12)]'
+              ? 'bg-white/[0.07] text-indigo-300 border border-white/[0.12] hover:bg-white/[0.12] hover:border-indigo-400/40'
+              : 'bg-white/80 text-indigo-600 border border-black/[0.06] hover:bg-white hover:border-indigo-300/60'
           }`}
         >
-          <Palette size={18} className="drop-shadow-[0_0_8px_rgba(99,102,241,0.4)]" />
+          <Palette size={18} />
         </button>
 
         {/* Light/Dark Toggle */}
         <button
           onClick={onToggleTheme}
           aria-label="Toggle dark/light mode"
-          className={`w-10 h-10 rounded-full flex items-center justify-center transition-all duration-300 hover:scale-105 active:scale-90 backdrop-blur-xl ${
+          className={`w-10 h-10 rounded-full flex items-center justify-center transition-all duration-300 hover:scale-105 active:scale-90 ${
             isDark
-              ? 'bg-white/[0.07] text-amber-400 border border-white/[0.12] hover:bg-white/[0.12] hover:border-amber-400/40 shadow-[0_4px_20px_rgba(0,0,0,0.35)]'
-              : 'bg-white/80 text-amber-600 border border-black/[0.06] hover:bg-white hover:border-amber-300/60 shadow-[0_4px_16px_rgba(245,158,11,0.12)]'
+              ? 'bg-white/[0.07] text-amber-400 border border-white/[0.12] hover:bg-white/[0.12] hover:border-amber-400/40'
+              : 'bg-white/80 text-amber-600 border border-black/[0.06] hover:bg-white hover:border-amber-300/60'
           }`}
         >
-          {isDark ? <Sun size={19} className="drop-shadow-[0_0_8px_rgba(251,191,36,0.6)]" /> : <Moon size={19} />}
+          {isDark ? <Sun size={19} /> : <Moon size={19} />}
         </button>
 
         {/* Notifications */}
         <button
           aria-label="Notifications"
-          className={`w-10 h-10 rounded-full flex items-center justify-center relative transition-all duration-300 hover:scale-105 active:scale-90 backdrop-blur-xl ${
+          className={`w-10 h-10 rounded-full flex items-center justify-center relative transition-all duration-300 hover:scale-105 active:scale-90 ${
             isDark
-              ? 'bg-white/[0.07] text-gray-200 border border-white/[0.12] hover:bg-white/[0.12] hover:border-white/25 shadow-[0_4px_20px_rgba(0,0,0,0.35)]'
-              : 'bg-white/80 text-gray-700 border border-black/[0.06] hover:bg-white hover:border-gray-300 shadow-[0_4px_16px_rgba(0,0,0,0.08)]'
+              ? 'bg-white/[0.07] text-gray-200 border border-white/[0.12] hover:bg-white/[0.12]'
+              : 'bg-white/80 text-gray-700 border border-black/[0.06] hover:bg-white'
           }`}
         >
           <Bell size={19} />
-          {/* Subtle notification indicator dot */}
-          <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-indigo-500 shadow-[0_0_6px_rgba(99,102,241,0.8)] animate-pulse" />
+          <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-indigo-500 animate-pulse" />
         </button>
       </div>
     </header>
   );
 };
-

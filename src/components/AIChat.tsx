@@ -5,6 +5,7 @@ import { ArrowUp, Bot, ArrowLeft, MoreVertical, Copy, Check, Download, Mic, MicO
 import { WebGLCanvas, WebGLCanvasRef } from './WebGLCanvas';
 import { ImageWithFallback } from './ImageWithFallback';
 import { AppModule } from '../types';
+import { isDoomLoadingActive } from '../utils/dynamicCache';
 
 interface Message {
   id: string;
@@ -287,10 +288,12 @@ export const AIChat: React.FC<AIChatProps> = ({ module, isDark, onClose, userAva
       {/* Background layer */}
       <div className={`absolute inset-0 transition-all duration-300 ${isDark ? "bg-[#080B14]" : "bg-[#F7F9FD]"}`} />
       
-      {/* WebGL Ambient Canvas */}
-      <div className="absolute inset-0 w-full h-full z-0 pointer-events-none opacity-60">
-        <WebGLCanvas ref={webGLRef} config={{ waveSpeed: 0.8, waveThickness: 1, waveGlow: 1, particleSpeed: 1 }} />
-      </div>
+      {/* WebGL Ambient Canvas - Stripped under Doomloading to save GPU memory on low-end phones */}
+      {!isDoomLoadingActive() && (
+        <div className="absolute inset-0 w-full h-full z-0 pointer-events-none opacity-60">
+          <WebGLCanvas ref={webGLRef} config={{ waveSpeed: 0.8, waveThickness: 1, waveGlow: 1, particleSpeed: 1 }} />
+        </div>
+      )}
 
       {/* Top Floating Liquid Glass Header */}
       <header
