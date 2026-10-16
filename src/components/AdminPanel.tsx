@@ -227,7 +227,7 @@ export const DEFAULT_USER: UserConfig = {
   // Direct Firestore Sync Trigger
   const handleManualFirestoreSync = async () => {
     setFirestoreStatus('Syncing with Cloud Firestore...');
-    const ok = await saveGlobalConfigToFirestore(ownerConfig, modules);
+    const ok = await saveGlobalConfigToFirestore(ownerConfig, modules, Date.now());
     if (ok) {
       setFirestoreStatus('Successfully synced with Cloud Firestore!');
       setTimeout(() => setFirestoreStatus(null), 3000);
@@ -339,7 +339,6 @@ export const DEFAULT_USER: UserConfig = {
       adminPin: newAdminPin || ownerConfig.adminPin || '7777',
     };
     onSaveOwnerConfig(updated);
-    saveGlobalConfigToFirestore(updated, modules);
     setSavedSuccess(true);
     setTimeout(() => setSavedSuccess(false), 2500);
   };
@@ -379,7 +378,6 @@ export const DEFAULT_USER: UserConfig = {
     }
 
     onSaveModules(updatedModules);
-    saveGlobalConfigToFirestore(ownerConfig, updatedModules);
     setModuleForm({ name: '', desc: '', tag: 'NEW', tagBg: 'bg-[#5B63E6]', url: '', imageUrl: '' });
     setIsAddingModule(false);
     setEditingModuleId(null);
@@ -389,7 +387,6 @@ export const DEFAULT_USER: UserConfig = {
     if (confirm('Are you sure you want to delete this module?')) {
       const filtered = modules.filter(m => m.id !== id);
       onSaveModules(filtered);
-      saveGlobalConfigToFirestore(ownerConfig, filtered);
     }
   };
 
@@ -404,7 +401,6 @@ export const DEFAULT_USER: UserConfig = {
     copy[targetIndex] = temp;
 
     onSaveModules(copy);
-    saveGlobalConfigToFirestore(ownerConfig, copy);
   };
 
   const startEditModule = (mod: AppModule) => {

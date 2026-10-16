@@ -1,4 +1,4 @@
-import React, { useState, useEffect, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import { Home, User as UserIcon, X, ExternalLink, RefreshCw } from 'lucide-react';
 import { AppModule, OwnerConfig, UserConfig, ThemeId, GlassSettings, DEFAULT_GLASS_SETTINGS } from './types';
 import { INITIAL_MODULES, DEFAULT_OWNER, DEFAULT_USER } from './data';
@@ -284,6 +284,13 @@ export default function App() {
     const saved = localStorage.getItem('app_config_timestamp');
     return saved ? parseInt(saved, 10) : 0;
   });
+  const lastUpdatedAtRef = useRef<number>(lastUpdatedAt);
+  const hasFirestoreSyncedRef = useRef<boolean>(false);
+
+  // Sync ref with state
+  useEffect(() => {
+    lastUpdatedAtRef.current = lastUpdatedAt;
+  }, [lastUpdatedAt]);
 
   // Modules state
   const [modules, setModules] = useState<AppModule[]>(() => {
@@ -301,26 +308,77 @@ export default function App() {
     return INITIAL_MODULES;
   });
 
-  // Sync with Backend API to get live configuration on mount
+  // Fetch global config from Firestore on mount for live multi-user sync (Primary source of truth)
+  useEffect(() => {
+    const unsubscribe = subscribeToGlobalConfig(
+      (data) => {
+        if (!data) return;
+        const incomingTime = data.updatedAt || 0;
+        // Accept incoming Firestore data if newer or if this is our initial Firestore hydration
+        if (!hasFirestoreSyncedRef.current || incomingTime >= lastUpdatedAtRef.current || lastUpdatedAtRef.current === 0) {
+          hasFirestoreSyncedRef.current = true;
+          if (data.ownerConfig) {
+            setOwnerConfig(data.ownerConfig);
+            try {
+              localStorage.setItem('app_owner_config', JSON.stringify(data.ownerConfig));
+            } catch (e) {
+              console.warn('localStorage error', e);
+            }
+          }
+          if (data.modules && Array.isArray(data.modules) && data.modules.length > 0) {
+            setModules(data.modules);
+            try {
+              localStorage.setItem('app_modules', JSON.stringify(data.modules));
+            } catch (e) {
+              console.warn('localStorage error', e);
+            }
+          }
+          if (incomingTime > 0) {
+            lastUpdatedAtRef.current = incomingTime;
+            setLastUpdatedAt(incomingTime);
+            try {
+              localStorage.setItem('app_config_timestamp', String(incomingTime));
+            } catch (e) {
+              console.warn('localStorage error', e);
+            }
+          }
+        }
+        setIsConfigLoaded(true);
+      },
+      (err) => {
+        console.warn('Could not listen to remote global config:', err);
+        setIsConfigLoaded(true);
+      }
+    );
+
+    return () => unsubscribe();
+  }, []);
+
+  // Sync with Backend API to get live configuration on mount (Secondary fallback)
   useEffect(() => {
     fetch('/api/config')
       .then(res => res.json())
       .then(data => {
         const incomingTime = data.updatedAt || 0;
-        // Timestamp arbitration: only apply if incoming is newer or equal
-        if (incomingTime >= lastUpdatedAt || lastUpdatedAt === 0) {
+        // Only accept if Firestore hasn't synced yet AND incomingTime is actually newer
+        if (!hasFirestoreSyncedRef.current && incomingTime > 0 && incomingTime > lastUpdatedAtRef.current) {
           if (data.ownerConfig) {
             setOwnerConfig(data.ownerConfig);
-            localStorage.setItem('app_owner_config', JSON.stringify(data.ownerConfig));
+            try {
+              localStorage.setItem('app_owner_config', JSON.stringify(data.ownerConfig));
+            } catch {}
           }
           if (data.modules && Array.isArray(data.modules) && data.modules.length > 0) {
             setModules(data.modules);
-            localStorage.setItem('app_modules', JSON.stringify(data.modules));
+            try {
+              localStorage.setItem('app_modules', JSON.stringify(data.modules));
+            } catch {}
           }
-          if (incomingTime > 0) {
-            setLastUpdatedAt(incomingTime);
+          lastUpdatedAtRef.current = incomingTime;
+          setLastUpdatedAt(incomingTime);
+          try {
             localStorage.setItem('app_config_timestamp', String(incomingTime));
-          }
+          } catch {}
         }
         setIsConfigLoaded(true);
       })
@@ -335,8 +393,10 @@ export default function App() {
 
   // Save changes to localStorage
   useEffect(() => {
-    localStorage.setItem('app_theme', JSON.stringify(isDark));
-    localStorage.setItem('app_theme_id', themeId);
+    try {
+      localStorage.setItem('app_theme', JSON.stringify(isDark));
+      localStorage.setItem('app_theme_id', themeId);
+    } catch {}
     document.documentElement.setAttribute('data-theme', themeId);
     if (isDark) {
       document.documentElement.classList.add('dark');
@@ -346,15 +406,21 @@ export default function App() {
   }, [isDark, themeId]);
 
   useEffect(() => {
-    localStorage.setItem('app_user_config', JSON.stringify(user));
+    try {
+      localStorage.setItem('app_user_config', JSON.stringify(user));
+    } catch {}
   }, [user]);
 
   useEffect(() => {
-    localStorage.setItem('app_owner_config', JSON.stringify(ownerConfig));
+    try {
+      localStorage.setItem('app_owner_config', JSON.stringify(ownerConfig));
+    } catch {}
   }, [ownerConfig]);
 
   useEffect(() => {
-    localStorage.setItem('app_modules', JSON.stringify(modules));
+    try {
+      localStorage.setItem('app_modules', JSON.stringify(modules));
+    } catch {}
   }, [modules]);
 
   // Route URL listener for /admin or #admin
@@ -396,44 +462,25 @@ export default function App() {
     setIsNameModalOpen(false);
   };
 
-  // Fetch global config from Firestore on mount for live multi-user sync
-  useEffect(() => {
-    const unsubscribe = subscribeToGlobalConfig(
-      (data) => {
-        if (!data) return;
-        const incomingTime = data.updatedAt || 0;
-        if (incomingTime >= lastUpdatedAt || lastUpdatedAt === 0) {
-          if (data.ownerConfig) {
-            setOwnerConfig(data.ownerConfig);
-            localStorage.setItem('app_owner_config', JSON.stringify(data.ownerConfig));
-          }
-          if (data.modules && Array.isArray(data.modules) && data.modules.length > 0) {
-            setModules(data.modules);
-            localStorage.setItem('app_modules', JSON.stringify(data.modules));
-          }
-          if (incomingTime > 0) {
-            setLastUpdatedAt(incomingTime);
-            localStorage.setItem('app_config_timestamp', String(incomingTime));
-          }
-        }
-        setIsConfigLoaded(true);
-      },
-      (err) => {
-        console.warn('Could not listen to remote global config:', err);
-        setIsConfigLoaded(true);
-      }
-    );
-
-    return () => unsubscribe();
-  }, [lastUpdatedAt]);
-
   const handleSaveOwnerConfig = async (newConfig: OwnerConfig) => {
     const timestamp = Date.now();
     setOwnerConfig(newConfig);
+    lastUpdatedAtRef.current = timestamp;
     setLastUpdatedAt(timestamp);
-    localStorage.setItem('app_owner_config', JSON.stringify(newConfig));
-    localStorage.setItem('app_config_timestamp', String(timestamp));
 
+    try {
+      localStorage.setItem('app_owner_config', JSON.stringify(newConfig));
+      localStorage.setItem('app_config_timestamp', String(timestamp));
+    } catch (e) {
+      console.warn('localStorage error', e);
+    }
+
+    // 1. Sync to Cloud Firestore
+    saveGlobalConfigToFirestore(newConfig, modules, timestamp).catch(err => {
+      console.error('Failed to sync owner config to Firestore:', err);
+    });
+
+    // 2. Sync to Server backend
     try {
       await fetch('/api/admin/owner', {
         method: 'POST',
@@ -447,19 +494,27 @@ export default function App() {
     } catch (err) {
       console.error('Failed to sync owner config to server:', err);
     }
-
-    saveGlobalConfigToFirestore(newConfig, modules, timestamp).catch(err => {
-      console.error('Failed to sync owner config to Firestore:', err);
-    });
   };
 
   const handleSaveModules = async (newModules: AppModule[]) => {
     const timestamp = Date.now();
     setModules(newModules);
+    lastUpdatedAtRef.current = timestamp;
     setLastUpdatedAt(timestamp);
-    localStorage.setItem('app_modules', JSON.stringify(newModules));
-    localStorage.setItem('app_config_timestamp', String(timestamp));
 
+    try {
+      localStorage.setItem('app_modules', JSON.stringify(newModules));
+      localStorage.setItem('app_config_timestamp', String(timestamp));
+    } catch (e) {
+      console.warn('localStorage error', e);
+    }
+
+    // 1. Sync to Cloud Firestore (authoritative)
+    saveGlobalConfigToFirestore(ownerConfig, newModules, timestamp).catch(err => {
+      console.error('Failed to sync modules to Firestore:', err);
+    });
+
+    // 2. Sync to Server backend store.json
     try {
       await fetch('/api/admin/modules', {
         method: 'POST',
@@ -473,10 +528,6 @@ export default function App() {
     } catch (err) {
       console.error('Failed to sync modules to server:', err);
     }
-
-    saveGlobalConfigToFirestore(ownerConfig, newModules, timestamp).catch(err => {
-      console.error('Failed to sync modules to Firestore:', err);
-    });
   };
 
   const handleResetDefaults = async () => {
