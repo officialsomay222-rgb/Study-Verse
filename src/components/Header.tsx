@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bell, Sun, Moon, Palette, Zap, Droplets, Sliders } from 'lucide-react';
+import { Bell, Sun, Moon, Palette, Zap, Droplets } from 'lucide-react';
 import { UserConfig, ThemeId } from '../types';
 import { THEME_OPTIONS } from '../themes';
 import { ImageWithFallback } from './ImageWithFallback';
@@ -65,22 +65,6 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       <div className="flex items-center gap-2">
-        {/* Quick Optical Settings Drawer Button */}
-        {onOpenGlassSettings && (
-          <button
-            onClick={onOpenGlassSettings}
-            title="Open Optics & Engine Settings"
-            aria-label="Open Optics Settings"
-            className={`w-10 h-10 rounded-full flex items-center justify-center transition-all duration-300 hover:scale-105 active:scale-90 ${
-              isDark
-                ? 'bg-white/[0.07] text-cyan-300 border border-white/[0.12] hover:bg-white/[0.12] hover:border-cyan-400/40'
-                : 'bg-white/80 text-cyan-600 border border-black/[0.06] hover:bg-white hover:border-cyan-200'
-            }`}
-          >
-            <Sliders size={18} />
-          </button>
-        )}
-
         {/* Quick Theme Switcher Button */}
         <button
           onClick={onCycleTheme}

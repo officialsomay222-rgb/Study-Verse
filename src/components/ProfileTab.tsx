@@ -1,5 +1,5 @@
 import {
-  User as UserIcon, Shield, LogOut, ChevronRight, Edit3, Sparkles, Palette, Check, Sliders, Zap
+  User as UserIcon, Shield, LogOut, ChevronRight, Edit3, Sparkles, Palette, Check, Sliders, Zap, RotateCw
 } from 'lucide-react';
 import { UserConfig, ThemeId } from '../types';
 import { THEME_OPTIONS } from '../themes';
@@ -270,6 +270,43 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
               </div>
             </div>
             <ChevronRight size={18} className="text-gray-500 group-hover:text-indigo-400 transition-colors" />
+          </button>
+
+          <div className={`h-[1px] w-full ${isDark ? 'bg-white/5' : 'bg-gray-100'}`}></div>
+
+          {/* Refresh Site (Reload and sync fresh state) */}
+          <button
+            type="button"
+            onClick={() => {
+              if (typeof window !== 'undefined') {
+                if ('navigator' in window && navigator.vibrate) {
+                  navigator.vibrate(25);
+                }
+                window.location.reload();
+              }
+            }}
+            className="w-full flex items-center justify-between p-4.5 hover:bg-black/5 dark:hover:bg-white/5 transition-colors group text-left cursor-pointer"
+          >
+            <div className="flex items-center gap-3.5">
+              <div className={`w-10 h-10 rounded-2xl flex items-center justify-center transition-transform group-hover:scale-110 shadow-sm ${
+                isDark ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/20' : 'bg-indigo-50 text-indigo-600'
+              }`}>
+                <RotateCw size={18} className="group-hover:rotate-180 transition-transform duration-500" />
+              </div>
+              <div>
+                <span className={`font-bold text-sm block ${isDark ? 'text-white' : 'text-gray-900'}`}>
+                  Refresh Site
+                </span>
+                <span className="text-xs text-gray-400">Reload application & sync fresh data</span>
+              </div>
+            </div>
+            <span className={`text-[11px] font-bold px-3 py-1 rounded-full ${
+              isDark 
+                ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-400/25 group-hover:bg-indigo-500/25' 
+                : 'bg-indigo-50 text-indigo-600 border border-indigo-100 group-hover:bg-indigo-100'
+            } transition-colors flex items-center gap-1`}>
+              <RotateCw size={12} className="group-hover:rotate-180 transition-transform duration-500" /> Reload
+            </span>
           </button>
 
           <div className={`h-[1px] w-full ${isDark ? 'bg-white/5' : 'bg-gray-100'}`}></div>

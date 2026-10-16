@@ -5,6 +5,7 @@ import {
   Sparkles,
   Zap,
   RotateCcw,
+  RotateCw,
   Layers,
   Droplets,
   Check,
@@ -508,18 +509,32 @@ export const GlassSettingsDrawer: React.FC<GlassSettingsDrawerProps> = ({
         </div>
 
         {/* Drawer Footer Actions */}
-        <div className="p-4 border-t border-white/10 dark:border-white/10 shrink-0 flex items-center gap-2.5 bg-black/20">
+        <div className="p-4 border-t border-white/10 dark:border-white/10 shrink-0 flex items-center gap-2 bg-black/20">
           <button
             type="button"
             onClick={handleReset}
-            className="flex-1 py-2.5 px-3 rounded-xl border border-white/15 hover:border-white/30 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors active:scale-95"
+            className="flex-1 py-2.5 px-2 rounded-xl border border-white/15 hover:border-white/30 text-xs font-bold flex items-center justify-center gap-1 transition-colors active:scale-95"
           >
-            <RotateCcw size={13} /> Reset Default
+            <RotateCcw size={13} /> Reset
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (typeof window !== 'undefined') {
+                if ('navigator' in window && navigator.vibrate) {
+                  navigator.vibrate(25);
+                }
+                window.location.reload();
+              }
+            }}
+            className="flex-1 py-2.5 px-2 rounded-xl border border-indigo-400/30 hover:border-indigo-400 text-indigo-300 bg-indigo-500/10 hover:bg-indigo-500/20 text-xs font-bold flex items-center justify-center gap-1 transition-colors active:scale-95"
+          >
+            <RotateCw size={13} /> Refresh Site
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 py-2.5 px-3 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-md shadow-indigo-500/25 active:scale-95 transition-all"
+            className="flex-1 py-2.5 px-2 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white text-xs font-extrabold flex items-center justify-center gap-1 shadow-md shadow-indigo-500/25 active:scale-95 transition-all"
           >
             <Check size={14} /> Done
           </button>
