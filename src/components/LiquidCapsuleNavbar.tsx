@@ -39,24 +39,41 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
   // Optical magnification state per tab (lightweight)
   const [activeTabIdx, setActiveTabIdx] = useState<number>(() => (activeTab === 'home' ? 0 : activeTab === 'owner' ? 1 : 2));
 
-  // Determine if running on Android phone/app vs Web
-  const [isAndroid, setIsAndroid] = useState<boolean>(() => {
+  // Determine if running inside the Android App (full screen) vs regular Web browser
+  const [isAndroidApp, setIsAndroidApp] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
-      const isAndroidApp = Boolean((window as any).AndroidApp);
-      const isAndroidUa = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
-      const hasAndroidClass = typeof document !== 'undefined' && document.documentElement.classList.contains('android-device');
-      return isAndroidApp || isAndroidUa || hasAndroidClass;
+      const hasBridge = Boolean((window as any).AndroidApp);
+      const isWv = typeof navigator !== 'undefined' && /;\s*wv\b/i.test(navigator.userAgent);
+      const isStandalone = typeof window.matchMedia === 'function' && (
+        window.matchMedia('(display-mode: standalone)').matches ||
+        window.matchMedia('(display-mode: fullscreen)').matches
+      );
+      const hasClass = typeof document !== 'undefined' && document.documentElement.classList.contains('android-app');
+      return hasBridge || isWv || isStandalone || hasClass;
     }
     return false;
   });
 
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const isAndroidApp = Boolean((window as any).AndroidApp);
-      const isAndroidUa = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
-      const hasAndroidClass = document.documentElement.classList.contains('android-device');
-      setIsAndroid(isAndroidApp || isAndroidUa || hasAndroidClass);
-    }
+    const detectApp = () => {
+      if (typeof window === 'undefined') return;
+      const hasBridge = Boolean((window as any).AndroidApp);
+      const isWv = typeof navigator !== 'undefined' && /;\s*wv\b/i.test(navigator.userAgent);
+      const isStandalone = typeof window.matchMedia === 'function' && (
+        window.matchMedia('(display-mode: standalone)').matches ||
+        window.matchMedia('(display-mode: fullscreen)').matches
+      );
+      const hasClass = document.documentElement.classList.contains('android-app');
+      const isApp = hasBridge || isWv || isStandalone || hasClass;
+      setIsAndroidApp(isApp);
+      if (isApp) {
+        document.documentElement.classList.add('android-app');
+      }
+    };
+
+    detectApp();
+    const timer = setTimeout(detectApp, 150);
+    return () => clearTimeout(timer);
   }, []);
 
   // Direct GPU motion tracking refs (completely bypass React re-render thrashing on drag)
@@ -324,7 +341,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
         isHidden ? 'translate-y-32 opacity-0 pointer-events-none' : 'translate-y-0 opacity-100'
       }`}
       style={{
-        bottom: isAndroid
+        bottom: isAndroidApp
           ? 'calc(max(env(safe-area-inset-bottom, 0px), 48px) + 8px)'
           : 'calc(env(safe-area-inset-bottom, 0px) + 10px)',
         transition: 'transform 300ms cubic-bezier(0.16, 1, 0.3, 1), opacity 300ms ease',

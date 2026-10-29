@@ -11,7 +11,7 @@
   --nav-bottom: calc(env(safe-area-inset-bottom, 0px) + 10px);
 }
 
-.android-device {
+html.android-app {
   --nav-bottom: calc(max(env(safe-area-inset-bottom, 0px), 48px) + 8px);
 }
 

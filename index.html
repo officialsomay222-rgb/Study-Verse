@@ -39,8 +39,16 @@
             console.log("Android WebView settings updated successfully.");
           }
 
-          if (typeof navigator !== 'undefined' && (/Android/i.test(navigator.userAgent) || window.AndroidApp)) {
-            document.documentElement.classList.add('android-device');
+          const isAndroidApp = Boolean(
+            window.AndroidApp ||
+            (typeof navigator !== 'undefined' && /;\s*wv\b/i.test(navigator.userAgent)) ||
+            (window.matchMedia && (window.matchMedia('(display-mode: standalone)').matches || window.matchMedia('(display-mode: fullscreen)').matches))
+          );
+
+          if (isAndroidApp) {
+            document.documentElement.classList.add('android-app');
+          } else {
+            document.documentElement.classList.remove('android-app', 'android-device');
           }
         } catch (e) {
           console.error("Error communicating with AndroidApp:", e);
