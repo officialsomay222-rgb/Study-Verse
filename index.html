@@ -38,6 +38,10 @@
             window.AndroidApp.updateSettings(JSON.stringify(androidRules));
             console.log("Android WebView settings updated successfully.");
           }
+
+          if (typeof navigator !== 'undefined' && (/Android/i.test(navigator.userAgent) || window.AndroidApp)) {
+            document.documentElement.classList.add('android-device');
+          }
         } catch (e) {
           console.error("Error communicating with AndroidApp:", e);
         }

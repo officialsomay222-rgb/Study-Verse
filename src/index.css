@@ -8,6 +8,11 @@
   --glass-opacity: 0.65;
   --glass-specular: 0.8;
   --glass-glow: 0.7;
+  --nav-bottom: calc(env(safe-area-inset-bottom, 0px) + 10px);
+}
+
+.android-device {
+  --nav-bottom: calc(max(env(safe-area-inset-bottom, 0px), 48px) + 8px);
 }
 
 /* Silky Smooth Scrolling across all mobile & desktop browsers */

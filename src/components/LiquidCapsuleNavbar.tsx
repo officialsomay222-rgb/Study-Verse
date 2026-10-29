@@ -39,6 +39,26 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
   // Optical magnification state per tab (lightweight)
   const [activeTabIdx, setActiveTabIdx] = useState<number>(() => (activeTab === 'home' ? 0 : activeTab === 'owner' ? 1 : 2));
 
+  // Determine if running on Android phone/app vs Web
+  const [isAndroid, setIsAndroid] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      const isAndroidApp = Boolean((window as any).AndroidApp);
+      const isAndroidUa = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+      const hasAndroidClass = typeof document !== 'undefined' && document.documentElement.classList.contains('android-device');
+      return isAndroidApp || isAndroidUa || hasAndroidClass;
+    }
+    return false;
+  });
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const isAndroidApp = Boolean((window as any).AndroidApp);
+      const isAndroidUa = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+      const hasAndroidClass = document.documentElement.classList.contains('android-device');
+      setIsAndroid(isAndroidApp || isAndroidUa || hasAndroidClass);
+    }
+  }, []);
+
   // Direct GPU motion tracking refs (completely bypass React re-render thrashing on drag)
   const isInteractingRef = useRef(false);
   const startXRef = useRef<number>(0);
@@ -304,7 +324,9 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
         isHidden ? 'translate-y-32 opacity-0 pointer-events-none' : 'translate-y-0 opacity-100'
       }`}
       style={{
-        bottom: 'calc(max(env(safe-area-inset-bottom, 0px), 28px) + 24px)',
+        bottom: isAndroid
+          ? 'calc(max(env(safe-area-inset-bottom, 0px), 48px) + 8px)'
+          : 'calc(env(safe-area-inset-bottom, 0px) + 10px)',
         transition: 'transform 300ms cubic-bezier(0.16, 1, 0.3, 1), opacity 300ms ease',
       }}
     >
