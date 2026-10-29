@@ -10,7 +10,7 @@ export const AppSkeletonLoader: React.FC<SkeletonLoaderProps> = ({
   type = 'home',
 }) => {
   return (
-    <div className="px-5 mt-3 space-y-6 pb-36 animate-in fade-in duration-200 relative z-10 select-none">
+    <div className="px-5 mt-3 space-y-6 pb-48 animate-in fade-in duration-200 relative z-10 select-none">
       {/* HOME TAB SKELETON */}
       {type === 'home' && (
         <>

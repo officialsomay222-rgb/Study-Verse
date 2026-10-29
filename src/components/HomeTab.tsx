@@ -50,7 +50,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   const isFullOfGlass = themeId === 'full-of-glass';
 
   return (
-    <main className="px-5 mt-3 space-y-7 pb-36 animate-in fade-in zoom-in-95 duration-300 relative z-10">
+    <main className="px-5 mt-3 space-y-7 pb-48 animate-in fade-in zoom-in-95 duration-300 relative z-10">
       {/* Welcome Card - Clean & Refined */}
       <div className={`relative overflow-hidden rounded-[2rem] p-6 liquid-glass-surface liquid-specular-rim parallax-float-hero transition-all duration-300 ${
         isFullOfGlass

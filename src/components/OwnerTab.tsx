@@ -14,7 +14,7 @@ export const OwnerTab: React.FC<OwnerTabProps> = ({ ownerConfig, isDark, themeId
   useParallaxGpuCleanup('.parallax-float-hero, .parallax-float-badge');
   const isFullOfGlass = themeId === 'full-of-glass';
   return (
-    <main className="px-5 mt-4 space-y-6 pb-36 animate-in fade-in zoom-in-95 duration-300 relative z-10">
+    <main className="px-5 mt-4 space-y-6 pb-48 animate-in fade-in zoom-in-95 duration-300 relative z-10">
       <style>{`
         @keyframes float {
           0%, 100% { transform: translateY(0px); }

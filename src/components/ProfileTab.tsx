@@ -30,7 +30,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   const isFullOfGlass = themeId === 'full-of-glass';
 
   return (
-    <main className="px-5 mt-4 space-y-7 pb-36 animate-in fade-in zoom-in-95 duration-300 relative z-10">
+    <main className="px-5 mt-4 space-y-7 pb-48 animate-in fade-in zoom-in-95 duration-300 relative z-10">
       {/* Liquid Glass Profile Header with 3D Parallax */}
       <div className={`p-6 rounded-[2rem] text-center relative overflow-hidden transition-all duration-300 liquid-glass-surface liquid-specular-rim parallax-float-hero ${
         isFullOfGlass

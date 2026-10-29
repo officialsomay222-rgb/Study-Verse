@@ -509,7 +509,7 @@ export const GlassSettingsDrawer: React.FC<GlassSettingsDrawerProps> = ({
         </div>
 
         {/* Drawer Footer Actions */}
-        <div className="p-4 border-t border-white/10 dark:border-white/10 shrink-0 flex items-center gap-2 bg-black/20">
+        <div className="p-4 pb-[calc(1rem+env(safe-area-inset-bottom,16px))] border-t border-white/10 dark:border-white/10 shrink-0 flex items-center gap-2 bg-black/20">
           <button
             type="button"
             onClick={handleReset}

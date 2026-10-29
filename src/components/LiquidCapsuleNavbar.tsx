@@ -304,7 +304,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
         isHidden ? 'translate-y-32 opacity-0 pointer-events-none' : 'translate-y-0 opacity-100'
       }`}
       style={{
-        bottom: 'calc(env(safe-area-inset-bottom, 12px) + 12px)',
+        bottom: 'calc(max(env(safe-area-inset-bottom, 0px), 28px) + 24px)',
         transition: 'transform 300ms cubic-bezier(0.16, 1, 0.3, 1), opacity 300ms ease',
       }}
     >
