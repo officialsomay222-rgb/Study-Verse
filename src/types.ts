@@ -50,6 +50,8 @@ export interface OwnerConfig {
   adminPin?: string;
 }
 
+export type NavBarMode = 'auto' | 'island-swipe' | 'three-button';
+
 export interface GlassSettings {
   blur: number; // in px: 0 to 40
   opacity: number; // in %: 10 to 95
@@ -57,6 +59,7 @@ export interface GlassSettings {
   glowIntensity: number; // in %: 0 to 100
   lowEndPerformanceMode: boolean; // Ultra-Lite mode for low-end phones
   doomLoadingEnabled?: boolean; // Doomloading: cuts heavy DOM elements & blocks heavy memory cache
+  navBarMode?: NavBarMode; // Phone navigation mode: 'auto' | 'island-swipe' | 'three-button'
 }
 
 export const DEFAULT_GLASS_SETTINGS: GlassSettings = {
@@ -66,4 +69,5 @@ export const DEFAULT_GLASS_SETTINGS: GlassSettings = {
   glowIntensity: 50,
   lowEndPerformanceMode: true,
   doomLoadingEnabled: true,
+  navBarMode: 'auto',
 };

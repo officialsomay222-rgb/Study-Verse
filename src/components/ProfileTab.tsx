@@ -1,7 +1,7 @@
 import {
-  User as UserIcon, Shield, LogOut, ChevronRight, Edit3, Sparkles, Palette, Check, Sliders, Zap, RotateCw
+  User as UserIcon, Shield, LogOut, ChevronRight, Edit3, Sparkles, Palette, Check, Sliders, Zap, RotateCw, Smartphone
 } from 'lucide-react';
-import { UserConfig, ThemeId } from '../types';
+import { UserConfig, ThemeId, GlassSettings, NavBarMode } from '../types';
 import { THEME_OPTIONS } from '../themes';
 import { ImageWithFallback } from './ImageWithFallback';
 
@@ -10,6 +10,8 @@ interface ProfileTabProps {
   isDark: boolean;
   themeId: ThemeId;
   isUltraLite?: boolean;
+  glassSettings?: GlassSettings;
+  onUpdateGlassSettings?: (settings: GlassSettings) => void;
   onSelectTheme: (id: ThemeId) => void;
   onOpenNameModal: () => void;
   onOpenGlassSettings: () => void;
@@ -21,6 +23,8 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   isDark,
   themeId,
   isUltraLite = false,
+  glassSettings,
+  onUpdateGlassSettings,
   onSelectTheme,
   onOpenNameModal,
   onOpenGlassSettings,
@@ -247,6 +251,67 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
               </div>
             </div>
             <ChevronRight size={18} className="text-gray-500 group-hover:text-cyan-400 transition-colors" />
+          </button>
+
+          <div className={`h-[1px] w-full ${isDark ? 'bg-white/5' : 'bg-gray-100'}`}></div>
+
+          {/* Phone Navigation Clearance (Island Swipe vs 3-Button Nav) */}
+          <button
+            type="button"
+            onClick={() => {
+              if (!glassSettings || !onUpdateGlassSettings) {
+                onOpenGlassSettings();
+                return;
+              }
+              const currentMode = glassSettings.navBarMode || 'auto';
+              const nextMode: NavBarMode =
+                currentMode === 'auto' ? 'island-swipe' : currentMode === 'island-swipe' ? 'three-button' : 'auto';
+              onUpdateGlassSettings({ ...glassSettings, navBarMode: nextMode });
+              if (typeof window !== 'undefined' && 'navigator' in window && navigator.vibrate) {
+                navigator.vibrate(nextMode === 'island-swipe' ? 10 : [6, 12]);
+              }
+            }}
+            className="w-full flex items-center justify-between p-4.5 hover:bg-black/5 dark:hover:bg-white/5 transition-colors group text-left cursor-pointer"
+          >
+            <div className="flex items-center gap-3.5">
+              <div className={`w-10 h-10 rounded-2xl flex items-center justify-center transition-transform group-hover:scale-110 shadow-sm ${
+                (glassSettings?.navBarMode || 'auto') === 'island-swipe'
+                  ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/25'
+                  : (glassSettings?.navBarMode || 'auto') === 'three-button'
+                  ? 'bg-purple-500/15 text-purple-300 border border-purple-500/25'
+                  : isDark
+                  ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/20'
+                  : 'bg-cyan-50 text-cyan-600'
+              }`}>
+                <Smartphone size={18} />
+              </div>
+              <div>
+                <span className={`font-bold text-sm block flex items-center gap-2 ${isDark ? 'text-white' : 'text-gray-900'}`}>
+                  Phone Navigation Clearance
+                  <span className={`text-[9px] font-black px-2 py-0.5 rounded-full ${
+                    (glassSettings?.navBarMode || 'auto') === 'island-swipe'
+                      ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-400/30'
+                      : (glassSettings?.navBarMode || 'auto') === 'three-button'
+                      ? 'bg-purple-500/20 text-purple-300 border border-purple-400/30'
+                      : 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/30'
+                  }`}>
+                    {(glassSettings?.navBarMode || 'auto') === 'island-swipe'
+                      ? 'ISLAND SWIPE (20px)'
+                      : (glassSettings?.navBarMode || 'auto') === 'three-button'
+                      ? '3-BUTTON (56px)'
+                      : 'AUTO'}
+                  </span>
+                </span>
+                <span className="text-xs text-gray-400">
+                  {(glassSettings?.navBarMode || 'auto') === 'island-swipe'
+                    ? 'Decreased 20px gap above swipe pill • Tap to cycle'
+                    : (glassSettings?.navBarMode || 'auto') === 'three-button'
+                    ? '56px clearance: never overlays buttons • Tap to cycle'
+                    : 'Smart dynamic safe-area inset • Tap to cycle'}
+                </span>
+              </div>
+            </div>
+            <ChevronRight size={18} className="text-gray-500 group-hover:text-indigo-400 transition-colors" />
           </button>
 
           <div className={`h-[1px] w-full ${isDark ? 'bg-white/5' : 'bg-gray-100'}`}></div>

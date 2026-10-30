@@ -740,6 +740,8 @@ export default function App() {
                     isDark={isDark}
                     themeId={themeId}
                     isUltraLite={Boolean(glassSettings.lowEndPerformanceMode)}
+                    glassSettings={glassSettings}
+                    onUpdateGlassSettings={setGlassSettings}
                     onSelectTheme={handleSelectTheme}
                     onOpenNameModal={() => setIsNameModalOpen(true)}
                     onOpenGlassSettings={() => setIsGlassDrawerOpen(true)}

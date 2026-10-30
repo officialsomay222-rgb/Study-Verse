@@ -54,27 +54,68 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
     return false;
   });
 
+  // Dynamic measurement of system safe-area-inset-bottom
+  const [safeAreaBottom, setSafeAreaBottom] = useState<number>(0);
+
   useEffect(() => {
-    const detectApp = () => {
-      if (typeof window === 'undefined') return;
-      const hasBridge = Boolean((window as any).AndroidApp);
-      const isWv = typeof navigator !== 'undefined' && /;\s*wv\b/i.test(navigator.userAgent);
-      const isStandalone = typeof window.matchMedia === 'function' && (
-        window.matchMedia('(display-mode: standalone)').matches ||
-        window.matchMedia('(display-mode: fullscreen)').matches
-      );
-      const hasClass = document.documentElement.classList.contains('android-app');
-      const isApp = hasBridge || isWv || isStandalone || hasClass;
-      setIsAndroidApp(isApp);
-      if (isApp) {
-        document.documentElement.classList.add('android-app');
-      }
+    const measureInset = () => {
+      if (typeof window === 'undefined' || typeof document === 'undefined') return;
+      const testEl = document.createElement('div');
+      testEl.style.cssText =
+        'position:fixed;bottom:0;left:0;height:env(safe-area-inset-bottom, 0px);visibility:hidden;pointer-events:none;z-index:-999;';
+      document.documentElement.appendChild(testEl);
+      const measured = testEl.offsetHeight || parseFloat(window.getComputedStyle(testEl).height) || 0;
+      document.documentElement.removeChild(testEl);
+      setSafeAreaBottom(measured);
     };
 
-    detectApp();
-    const timer = setTimeout(detectApp, 150);
-    return () => clearTimeout(timer);
+    measureInset();
+    window.addEventListener('resize', measureInset);
+    window.addEventListener('orientationchange', measureInset);
+    return () => {
+      window.removeEventListener('resize', measureInset);
+      window.removeEventListener('orientationchange', measureInset);
+    };
   }, []);
+
+  // Compute exact bottom positioning based on Web vs Android Island Swipe vs 3-Button Nav
+  const getBottomOffset = useCallback(() => {
+    // 1. Regular desktop/tablet/mobile Web browser -> 10px from bottom edge
+    if (!isAndroidApp) {
+      return 'calc(env(safe-area-inset-bottom, 0px) + 10px)';
+    }
+
+    // 2. Android App (Full Screen)
+    const mode = glassSettings?.navBarMode || 'auto';
+
+    // Explicit Island Swipe / Gesture Navigation -> decreased gap (~20px total)
+    if (mode === 'island-swipe') {
+      return 'calc(max(env(safe-area-inset-bottom, 0px), 14px) + 6px)';
+    }
+
+    // Explicit 3-Button Navigation -> safe clearance above 48px buttons (~56px total)
+    if (mode === 'three-button') {
+      return 'calc(max(env(safe-area-inset-bottom, 0px), 48px) + 8px)';
+    }
+
+    // Auto-detect mode:
+    // If device reports a tall inset (>= 36px), 3-button navigation is active
+    if (safeAreaBottom >= 36) {
+      return 'calc(env(safe-area-inset-bottom, 48px) + 8px)';
+    }
+
+    // If screen height diff indicates 48px system navigation bar:
+    if (typeof window !== 'undefined') {
+      const availDiff = window.screen.height - window.screen.availHeight;
+      if (availDiff >= 40 && availDiff <= 72) {
+        return 'calc(max(env(safe-area-inset-bottom, 0px), 48px) + 8px)';
+      }
+    }
+
+    // Default for modern Android is Island Swipe (gesture navigation bar)
+    // Decreased gap: sits cleanly 6-8px directly above the island swipe indicator
+    return 'calc(max(env(safe-area-inset-bottom, 0px), 14px) + 6px)';
+  }, [isAndroidApp, glassSettings?.navBarMode, safeAreaBottom]);
 
   // Direct GPU motion tracking refs (completely bypass React re-render thrashing on drag)
   const isInteractingRef = useRef(false);
@@ -341,9 +382,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
         isHidden ? 'translate-y-32 opacity-0 pointer-events-none' : 'translate-y-0 opacity-100'
       }`}
       style={{
-        bottom: isAndroidApp
-          ? 'calc(max(env(safe-area-inset-bottom, 0px), 48px) + 8px)'
-          : 'calc(env(safe-area-inset-bottom, 0px) + 10px)',
+        bottom: getBottomOffset(),
         transition: 'transform 300ms cubic-bezier(0.16, 1, 0.3, 1), opacity 300ms ease',
       }}
     >

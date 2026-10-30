@@ -11,10 +11,6 @@
   --nav-bottom: calc(env(safe-area-inset-bottom, 0px) + 10px);
 }
 
-html.android-app {
-  --nav-bottom: calc(max(env(safe-area-inset-bottom, 0px), 48px) + 8px);
-}
-
 /* Silky Smooth Scrolling across all mobile & desktop browsers */
 html {
   scroll-behavior: smooth;

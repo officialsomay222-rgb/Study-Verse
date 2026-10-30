@@ -12,9 +12,10 @@ import {
   Eye,
   Trash2,
   Shield,
-  Activity
+  Activity,
+  Smartphone
 } from 'lucide-react';
-import { GlassSettings, DEFAULT_GLASS_SETTINGS } from '../types';
+import { GlassSettings, DEFAULT_GLASS_SETTINGS, NavBarMode } from '../types';
 import { setDoomLoadingActive, purgeHeavyCache } from '../utils/dynamicCache';
 
 interface GlassSettingsDrawerProps {
@@ -108,6 +109,13 @@ export const GlassSettingsDrawer: React.FC<GlassSettingsDrawerProps> = ({
     onUpdateSettings({ ...DEFAULT_GLASS_SETTINGS });
     if (typeof window !== 'undefined' && 'navigator' in window && navigator.vibrate) {
       navigator.vibrate([10, 20, 10]);
+    }
+  };
+
+  const handleNavBarModeChange = (mode: NavBarMode) => {
+    onUpdateSettings({ ...settings, navBarMode: mode });
+    if (typeof window !== 'undefined' && 'navigator' in window && navigator.vibrate) {
+      navigator.vibrate(mode === 'island-swipe' ? 8 : [6, 12]);
     }
   };
 
@@ -422,6 +430,84 @@ export const GlassSettingsDrawer: React.FC<GlassSettingsDrawerProps> = ({
               </div>
             </>
           )}
+
+          {/* Phone Navigation Bar Clearance (Island Swipe vs 3-Button) */}
+          <div className="space-y-2 pt-2 border-t border-white/10 dark:border-white/10">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-[10px] font-extrabold tracking-widest uppercase opacity-60 flex items-center gap-1.5">
+                <Smartphone size={12} className="text-cyan-400" /> Phone Navigation Clearance
+              </span>
+              <span className="text-[9px] font-mono text-cyan-400">
+                {(settings.navBarMode || 'auto') === 'island-swipe'
+                  ? 'Island Swipe (20px)'
+                  : (settings.navBarMode || 'auto') === 'three-button'
+                  ? '3-Button Bar (56px)'
+                  : 'Auto-Detect'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              {/* Island Swipe (Gesture pill) - Decreased Gap */}
+              <button
+                type="button"
+                onClick={() => handleNavBarModeChange('island-swipe')}
+                className={`p-2.5 rounded-xl border text-left transition-all ${
+                  settings.navBarMode === 'island-swipe'
+                    ? 'bg-indigo-500/25 border-indigo-400 shadow-sm text-indigo-300'
+                    : isDark
+                    ? 'bg-white/[0.03] border-white/10 hover:border-indigo-400/40 text-gray-400'
+                    : 'bg-white border-black/10 hover:border-indigo-400/40 text-gray-600'
+                }`}
+              >
+                <div className="text-[11px] font-bold flex items-center gap-1">
+                  📱 Island Swipe
+                </div>
+                <div className="text-[9px] opacity-75 mt-0.5 leading-tight">
+                  Decreased gap (20px) above swipe pill
+                </div>
+              </button>
+
+              {/* 3-Button Nav Bar - Safe clearance */}
+              <button
+                type="button"
+                onClick={() => handleNavBarModeChange('three-button')}
+                className={`p-2.5 rounded-xl border text-left transition-all ${
+                  settings.navBarMode === 'three-button'
+                    ? 'bg-purple-500/25 border-purple-400 shadow-sm text-purple-300'
+                    : isDark
+                    ? 'bg-white/[0.03] border-white/10 hover:border-purple-400/40 text-gray-400'
+                    : 'bg-white border-black/10 hover:border-purple-400/40 text-gray-600'
+                }`}
+              >
+                <div className="text-[11px] font-bold flex items-center gap-1">
+                  🔲 3-Button
+                </div>
+                <div className="text-[9px] opacity-75 mt-0.5 leading-tight">
+                  56px clearance: never overlays buttons
+                </div>
+              </button>
+
+              {/* Auto Detect */}
+              <button
+                type="button"
+                onClick={() => handleNavBarModeChange('auto')}
+                className={`p-2.5 rounded-xl border text-left transition-all ${
+                  (settings.navBarMode || 'auto') === 'auto'
+                    ? 'bg-cyan-500/20 border-cyan-400 shadow-sm text-cyan-300'
+                    : isDark
+                    ? 'bg-white/[0.03] border-white/10 hover:border-cyan-400/40 text-gray-400'
+                    : 'bg-white border-black/10 hover:border-cyan-400/40 text-gray-600'
+                }`}
+              >
+                <div className="text-[11px] font-bold flex items-center gap-1">
+                  ⚡ Auto
+                </div>
+                <div className="text-[9px] opacity-75 mt-0.5 leading-tight">
+                  Smart dynamic safe-area inset
+                </div>
+              </button>
+            </div>
+          </div>
 
           {/* Quick Presets */}
           <div className="space-y-2 pt-1">
