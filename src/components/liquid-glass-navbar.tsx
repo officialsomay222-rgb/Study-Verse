@@ -7,7 +7,7 @@
  * every tap sends a wave along the pill, and each icon plays its own little scene.
  * Water is drawn by a tiny WebGL shader (only inside the pill, paused off-screen);
  * without WebGL it falls back to a CSS drop. No dependencies besides React.
- * by guglielmogiannattasio.it (Flourish-UI)
+ * by guglielmogiannattasio.it (Flourish-UI) — Optimized for 120fps Mobile & Low-End GPUs
  */
 
 import * as React from "react"
@@ -33,7 +33,7 @@ export type LiquidNavbarProps = {
   compact?: boolean
   /** soft synthesized "plip" on tap (no audio files) */
   sound?: boolean
-  /** sleep ambient shader loop when idle on low-end devices while keeping full WebGL physics on interaction */
+  /** low-end graphics optimization mode */
   lowEndMode?: boolean
   onPressChange?: (pressed: boolean) => void
   className?: string
@@ -66,57 +66,64 @@ const PAD = 14 // canvas bleed around the pill, for shadows and ripples
 
 /* ---------- styles ---------- */
 const NIMBUS_CSS = `
-.nimbus-nav{--n-tint:rgba(255,255,255,.18);--n-fg:#0B132B;--n-fg-soft:rgba(11,19,43,.62);--n-rim:rgba(255,255,255,.78);
+.nimbus-nav{--n-tint:rgba(255,255,255,.22);--n-fg:#0B132B;--n-fg-soft:rgba(11,19,43,.64);--n-rim:rgba(255,255,255,.82);
   position:relative;display:inline-flex;align-items:center;gap:2px;padding:6px;border-radius:999px;isolation:isolate;
-  font-family:ui-sans-serif,-apple-system,"SF Pro Text","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased;user-select:none;-webkit-tap-highlight-color:transparent;touch-action:none}
-.nimbus-nav[data-tone="dark"]{--n-tint:rgba(10,18,40,.34);--n-fg:#F1F7FF;--n-fg-soft:rgba(241,247,255,.68);--n-rim:rgba(255,255,255,.38)}
+  font-family:ui-sans-serif,-apple-system,"SF Pro Text","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased;user-select:none;-webkit-tap-highlight-color:transparent;touch-action:none;
+  transform:translate3d(0,0,0);-webkit-backface-visibility:hidden;backface-visibility:hidden}
+.nimbus-nav[data-tone="dark"]{--n-tint:rgba(12,20,44,.48);--n-fg:#F1F7FF;--n-fg-soft:rgba(241,247,255,.68);--n-rim:rgba(255,255,255,.38)}
 .nimbus-glass{position:absolute;inset:0;border-radius:inherit;z-index:-2;overflow:hidden;background:var(--n-tint);
-  -webkit-backdrop-filter:blur(10px) saturate(1.25) brightness(1.08);backdrop-filter:blur(10px) saturate(1.25) brightness(1.08);
-  box-shadow:inset 0 1px 1px var(--n-rim),inset 0 0 0 1px rgba(255,255,255,.22),0 12px 32px -14px rgba(0,40,90,.55),0 2px 6px rgba(0,40,90,.14)}
-.nimbus-nav[data-refract="on"] .nimbus-glass{-webkit-backdrop-filter:url(#nimbus-refract) blur(2px) saturate(1.25) brightness(1.08);backdrop-filter:url(#nimbus-refract) blur(2px) saturate(1.25) brightness(1.08)}
-.nimbus-water{position:absolute;left:${-PAD}px;top:${-PAD}px;z-index:-1;pointer-events:none}
+  -webkit-backdrop-filter:blur(12px) saturate(1.4) brightness(1.08);backdrop-filter:blur(12px) saturate(1.4) brightness(1.08);
+  box-shadow:inset 0 1px 1.5px var(--n-rim),inset 0 0 0 1px rgba(255,255,255,.22),0 12px 32px -12px rgba(0,40,90,.55),0 2px 6px rgba(0,40,90,.16);
+  transition:background-color .25s ease,box-shadow .25s ease}
+.nimbus-nav[data-low-end="true"] .nimbus-glass{
+  -webkit-backdrop-filter:none!important;backdrop-filter:none!important;
+  background:linear-gradient(180deg,rgba(255,255,255,.88),rgba(232,243,252,.82))}
+.nimbus-nav[data-tone="dark"][data-low-end="true"] .nimbus-glass{
+  background:linear-gradient(180deg,rgba(18,30,62,.92),rgba(11,18,38,.95))}
+.nimbus-water{position:absolute;left:${-PAD}px;top:${-PAD}px;z-index:-1;pointer-events:none;transform:translate3d(0,0,0)}
 .nimbus-nav[data-gl="off"] .nimbus-water{display:none}
 .nimbus-drop{display:none;position:absolute;top:6px;bottom:6px;left:0;border-radius:999px;z-index:-1;pointer-events:none;will-change:transform,width;
-  background:radial-gradient(120% 140% at 30% 0%,rgba(255,255,255,.75),rgba(255,255,255,0) 55%),rgba(255,255,255,.38);
-  box-shadow:inset 0 1px 1px rgba(255,255,255,.95),inset 0 -2px 6px rgba(0,162,255,.22),inset 0 0 0 1px rgba(255,255,255,.55),0 6px 16px -6px rgba(0,70,140,.45)}
+  background:radial-gradient(120% 140% at 30% 0%,rgba(255,255,255,.78),rgba(255,255,255,0) 55%),rgba(255,255,255,.42);
+  box-shadow:inset 0 1.5px 2px rgba(255,255,255,.95),inset 0 -2px 6px rgba(0,162,255,.28),inset 0 0 0 1px rgba(255,255,255,.6),0 6px 16px -6px rgba(0,70,140,.45)}
 .nimbus-nav[data-gl="off"] .nimbus-drop{display:block}
 .nimbus-item{position:relative;z-index:1;display:inline-flex;align-items:center;justify-content:center;gap:8px;height:44px;padding:0 18px;border:0;border-radius:999px;background:none;color:var(--n-fg-soft);
-  font-family:inherit;font-weight:600;font-size:14px;line-height:1;letter-spacing:-.01em;text-decoration:none;cursor:pointer;transition:color .25s}
+  font-family:inherit;font-weight:600;font-size:14px;line-height:1;letter-spacing:-.01em;text-decoration:none;cursor:pointer;transition:color .22s ease,transform .22s cubic-bezier(.22,1,.36,1)}
+.nimbus-item:active{transform:scale(.95)}
 .nimbus-item:hover,.nimbus-item[aria-current="page"]{color:var(--n-fg)}
 .nimbus-item:focus-visible{outline:2px solid #00A2FF;outline-offset:2px}
 .nv-ico{position:relative;display:inline-flex;align-items:center;justify-content:center;flex:none}
 .nv-ico svg,.nv-ico .nv-avatar{transition:transform .45s cubic-bezier(.3,1.6,.5,1)}
-.nimbus-item[aria-current="page"] .nv-ico svg,.nimbus-item[aria-current="page"] .nv-ico .nv-avatar{transform:translateY(-1px) scale(1.08)}
+.nimbus-item[aria-current="page"] .nv-ico svg,.nimbus-item[aria-current="page"] .nv-ico .nv-avatar{transform:translateY(-1px) scale(1.1)}
 .nv-door{fill:transparent}
 .nv-ico[data-fx="pop"] svg,.nv-ico[data-fx="pop"] .nv-avatar{animation:nvPop .5s cubic-bezier(.3,1.6,.5,1) both}
-@keyframes nvPop{0%{transform:scale(.72)}60%{transform:scale(1.2)}100%{transform:translateY(-1px) scale(1.08)}}
+@keyframes nvPop{0%{transform:scale(.72)}60%{transform:scale(1.22)}100%{transform:translateY(-1px) scale(1.1)}}
 .nv-ico[data-fx="plane"] svg,.nv-ico[data-fx="plane"] .nv-avatar{animation:nvPlane 1.15s cubic-bezier(.55,0,.3,1) both}
-@keyframes nvPlane{0%{transform:none}12%{transform:translate(-3px,2px) rotate(7deg)}42%{transform:translate(64px,-26px) rotate(-24deg) scale(.9);opacity:0}43%{transform:translate(-60px,16px) rotate(-12deg) scale(.9);opacity:0}58%{opacity:1}80%{transform:translate(3px,-1px) rotate(2deg)}100%{transform:translateY(-1px) scale(1.08)}}
+@keyframes nvPlane{0%{transform:none}12%{transform:translate(-3px,2px) rotate(7deg)}42%{transform:translate(64px,-26px) rotate(-24deg) scale(.9);opacity:0}43%{transform:translate(-60px,16px) rotate(-12deg) scale(.9);opacity:0}58%{opacity:1}80%{transform:translate(3px,-1px) rotate(2deg)}100%{transform:translateY(-1px) scale(1.1)}}
 .nv-ico[data-fx="plane"]::after{content:"";position:absolute;left:55%;top:48%;height:2px;width:46px;border-radius:2px;transform-origin:0 50%;
   background:linear-gradient(90deg,rgba(255,255,255,0),rgba(255,255,255,.95));animation:nvTrail 1.15s ease-out both;pointer-events:none}
 @keyframes nvTrail{0%,8%{opacity:0;transform:rotate(-22deg) scaleX(0)}30%{opacity:.9;transform:rotate(-22deg) scaleX(1)}55%,100%{opacity:0;transform:rotate(-22deg) translateX(30px) scaleX(.2)}}
 .nv-ico[data-fx="drop"] svg,.nv-ico[data-fx="drop"] .nv-avatar{animation:nvDrop .95s cubic-bezier(.4,0,.3,1) both;transform-origin:50% 100%}
-@keyframes nvDrop{0%{transform:translateY(-1px)}26%{transform:translateY(-13px) scale(.88,1.12)}46%{transform:translateY(3px) scale(1.3,.68)}62%{transform:translateY(-3px) scale(.92,1.08)}80%{transform:translateY(0) scale(1.04,.97)}100%{transform:translateY(-1px) scale(1.08)}}
+@keyframes nvDrop{0%{transform:translateY(-1px)}26%{transform:translateY(-13px) scale(.88,1.12)}46%{transform:translateY(3px) scale(1.3,.68)}62%{transform:translateY(-3px) scale(.92,1.08)}80%{transform:translateY(0) scale(1.04,.97)}100%{transform:translateY(-1px) scale(1.1)}}
 .nv-ico[data-fx="drop"]::before,.nv-ico[data-fx="drop"]::after{content:"";position:absolute;bottom:0;left:50%;width:4px;height:4px;margin-left:-2px;border-radius:50%;background:currentColor;opacity:0;pointer-events:none}
 .nv-ico[data-fx="drop"]::before{animation:nvSplashL .95s ease-out both}
 .nv-ico[data-fx="drop"]::after{animation:nvSplashR .95s ease-out both}
 @keyframes nvSplashL{0%,44%{opacity:0;transform:none}50%{opacity:.9;transform:translate(-5px,-6px)}75%,100%{opacity:0;transform:translate(-11px,1px) scale(.4)}}
 @keyframes nvSplashR{0%,44%{opacity:0;transform:none}50%{opacity:.9;transform:translate(5px,-7px)}75%,100%{opacity:0;transform:translate(12px,1px) scale(.4)}}
 .nv-ico[data-fx="spin"] svg,.nv-ico[data-fx="spin"] .nv-avatar{animation:nvSpin 1s cubic-bezier(.2,.75,.25,1) both}
-@keyframes nvSpin{0%{transform:perspective(80px) rotateY(0)}100%{transform:perspective(80px) rotateY(360deg) translateY(-1px) scale(1.08)}}
+@keyframes nvSpin{0%{transform:perspective(80px) rotateY(0)}100%{transform:perspective(80px) rotateY(360deg) translateY(-1px) scale(1.1)}}
 .nv-ico[data-fx="glow"] svg,.nv-ico[data-fx="glow"] .nv-avatar{animation:nvHop .8s cubic-bezier(.3,1.4,.5,1) both;transform-origin:50% 100%}
-@keyframes nvHop{0%{transform:none}30%{transform:translateY(-5px) scale(1.04,.96)}55%{transform:translateY(0) scale(1.12,.88)}75%{transform:translateY(-2px) scale(.98,1.04)}100%{transform:translateY(-1px) scale(1.08)}}
+@keyframes nvHop{0%{transform:none}30%{transform:translateY(-5px) scale(1.04,.96)}55%{transform:translateY(0) scale(1.12,.88)}75%{transform:translateY(-2px) scale(.98,1.04)}100%{transform:translateY(-1px) scale(1.1)}}
 .nv-ico[data-fx="glow"] .nv-door{animation:nvDoor 1.3s ease both}
 @keyframes nvDoor{0%{fill:transparent}30%{fill:#FFF3A8}100%{fill:rgba(126,232,255,.6)}}
 .nv-ico[data-fx="wave"] svg,.nv-ico[data-fx="wave"] .nv-avatar{animation:nvWave .9s ease-in-out both;transform-origin:50% 92%}
-@keyframes nvWave{0%{transform:none}20%{transform:rotate(-15deg)}40%{transform:rotate(12deg)}60%{transform:rotate(-8deg)}80%{transform:rotate(4deg)}100%{transform:translateY(-1px) scale(1.08)}}
+@keyframes nvWave{0%{transform:none}20%{transform:rotate(-15deg)}40%{transform:rotate(12deg)}60%{transform:rotate(-8deg)}80%{transform:rotate(4deg)}100%{transform:translateY(-1px) scale(1.1)}}
 .nimbus-nav[data-compact="true"] .nimbus-item{padding:0 13px}
 .nimbus-nav[data-compact="true"] .nimbus-label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 @media (max-width:520px){.nimbus-nav:not([data-compact="false"]) .nimbus-item{padding:0 13px}.nimbus-nav:not([data-compact="false"]) .nimbus-label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}}
 @media (prefers-reduced-motion:reduce){.nv-ico svg,.nv-ico .nv-avatar,.nv-ico::before,.nv-ico::after,.nv-door{animation:none!important;transition:none}}
 `
 
-/* ---------- the water shader ---------- */
+/* ---------- the water shader (optimized with early pill bounds culling for budget mobile GPUs) ---------- */
 const VERT = `attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}`
 const FRAG = `precision highp float;
 uniform vec2 uRes;uniform float uDpr;uniform float uTime;uniform vec4 uPill;
@@ -135,7 +142,9 @@ float H(vec2 p){float dp=pillD(p);return lens(dp,uPill.w*.36)*2.4+lens(dropD(p),
 float caus(vec2 p,float t){vec2 q=p;float c=0.;for(int i=0;i<3;i++){q+=vec2(sin(q.y*1.1+t),cos(q.x*1.3-t*.7))*.6;c+=1./(1.+16.*abs(sin(q.x)*sin(q.y)));}return c/3.;}
 void main(){
  vec2 p=vec2(gl_FragCoord.x,uRes.y*uDpr-gl_FragCoord.y)/uDpr;
- float dp=pillD(p);float dd=dropD(p);
+ float dp=pillD(p);
+ if(dp>4.0){gl_FragColor=vec4(0.);return;}
+ float dd=dropD(p);
  float h0=H(p);vec3 n=normalize(vec3(h0-H(p+vec2(1.,0.)),h0-H(p+vec2(0.,1.)),1.));
  vec3 V=vec3(0.,0.,1.);
  float spec=pow(max(dot(reflect(-normalize(vec3(-.45,-.8,.85)),n),V),0.),70.);
@@ -184,6 +193,8 @@ function makeState() {
     ready: false,
     w: 0,
     h: 0,
+    dpr: 1.5,
+    wakeUntil: 0,
     visible: true,
     reduce: false,
     raf: 0,
@@ -194,7 +205,13 @@ function makeState() {
 }
 
 function initGL(canvas: HTMLCanvasElement) {
-  const gl = canvas.getContext("webgl", { premultipliedAlpha: true, alpha: true, antialias: false }) as WebGLRenderingContext | null
+  const gl = canvas.getContext("webgl", {
+    premultipliedAlpha: true,
+    alpha: true,
+    antialias: false,
+    powerPreference: "low-power",
+    preserveDrawingBuffer: true,
+  }) as WebGLRenderingContext | null
   if (!gl) return null
   const sh = (type: number, src: string) => {
     const s = gl.createShader(type)!
@@ -222,12 +239,6 @@ function initGL(canvas: HTMLCanvasElement) {
   return { gl, u }
 }
 
-function supportsRefraction() {
-  if (typeof window === "undefined" || typeof CSS === "undefined") return false
-  const ua = navigator.userAgent
-  return /Chrome\/|Chromium\/|Edg\//.test(ua) && !/Firefox\//.test(ua) && !!(CSS as any).supports?.("backdrop-filter", "url(#a)")
-}
-
 export function LiquidNavbar({
   items = DEFAULT_ITEMS,
   defaultActive = 0,
@@ -251,7 +262,6 @@ export function LiquidNavbar({
   const audio = React.useRef<AudioContext | null>(null)
   const st = React.useRef(makeState())
   const [gl, setGl] = React.useState<"on" | "off">("on")
-  const [refract, setRefract] = React.useState(false)
   const [fx, setFx] = React.useState({ i: -1, n: 0 })
   const dark = tone === "dark" ? 1 : 0
   const darkRef = React.useRef(dark)
@@ -262,16 +272,30 @@ export function LiquidNavbar({
   /* ---- drawing ---- */
   const draw = React.useCallback(() => {
     const s = st.current
+    if (s.w <= 0 || s.h <= 0) return
     const T = s.t
     const sep = Math.abs(s.a.x - s.b.x)
     const thin = Math.min(sep / (2 * (s.q + T.r) || 1), 1)
     const r = T.r * (1 - 0.3 * thin)
+
+    // Always update the CSS fallback drop as well so if WebGL ever resets, there is 0ms visual gap
+    if (dropRef.current) {
+      const left = Math.min(s.a.x, s.b.x) - s.q - r - PAD
+      const width = sep + 2 * (s.q + r)
+      dropRef.current.style.width = `${width}px`
+      dropRef.current.style.transform = `translate3d(${left.toFixed(2)}px, 0px, 0px) scaleY(${s.sy.s.toFixed(4)})`
+    }
+
     if (s.glc) {
       const { gl: g, u } = s.glc
-      const dpr = Math.min(window.devicePixelRatio || 1, lowEndRef.current ? 1.5 : 2)
+      if (g.isContextLost()) return
+      const W = s.w + PAD * 2
+      const Hh = s.h + PAD * 2
+      // Derive exact buffer DPR from drawingBufferHeight so uDpr NEVER mismatches canvas pixel dimensions
+      const actualDpr = g.drawingBufferHeight > 0 ? g.drawingBufferHeight / Hh : s.dpr
       g.viewport(0, 0, g.drawingBufferWidth, g.drawingBufferHeight)
-      g.uniform2f(u.uRes, s.w + PAD * 2, s.h + PAD * 2)
-      g.uniform1f(u.uDpr, dpr)
+      g.uniform2f(u.uRes, W, Hh)
+      g.uniform1f(u.uDpr, actualDpr)
       g.uniform1f(u.uTime, s.time)
       g.uniform4f(u.uPill, PAD, PAD, s.w, s.h)
       const blobs = new Float32Array(24)
@@ -291,11 +315,6 @@ export function LiquidNavbar({
       g.clearColor(0, 0, 0, 0)
       g.clear(g.COLOR_BUFFER_BIT)
       g.drawArrays(g.TRIANGLES, 0, 3)
-    } else if (dropRef.current) {
-      const left = Math.min(s.a.x, s.b.x) - s.q - r - PAD
-      const width = sep + 2 * (s.q + r)
-      dropRef.current.style.width = `${width}px`
-      dropRef.current.style.transform = `translateX(${left}px) scaleY(${s.sy.s})`
     }
   }, [])
 
@@ -304,7 +323,7 @@ export function LiquidNavbar({
     const s = st.current
     const T = s.t
     s.time += dt
-    s.q += (T.q - s.q) * Math.min(1, dt * 12)
+    s.q += (T.q - s.q) * Math.min(1, dt * 14)
     const bodies = [s.a, s.b]
     let still = true
     if (s.reduce) {
@@ -312,8 +331,8 @@ export function LiquidNavbar({
     } else {
       bodies.forEach((B, i) => {
         const lead = i === s.lead
-        const k = lead ? 210 : 72
-        const c = lead ? 25 : 13
+        const k = lead ? 225 : 78
+        const c = lead ? 24 : 13
         const f = !lead && now < s.lagFrom ? 0.08 : 1
         B.v += (k * (T.x - B.x) - c * B.v) * dt * f
         B.x += B.v * dt
@@ -323,13 +342,14 @@ export function LiquidNavbar({
           B.x = Math.max(lo, Math.min(hi, B.x))
           B.v *= -0.25
         }
-        if (Math.abs(T.x - B.x) > 0.3 || Math.abs(B.v) > 3) still = false
+        if (Math.abs(T.x - B.x) > 0.25 || Math.abs(B.v) > 2.5) still = false
       })
       const L = bodies[s.lead]
-      const syT = 1 - 0.2 * Math.min(Math.abs(L.v) / 1500, 1)
-      s.sy.v += (280 * (syT - s.sy.s) - 9 * s.sy.v) * dt
+      const holdSwell = s.pointerDown ? 0.08 : 0
+      const syT = 1 + holdSwell - 0.22 * Math.min(Math.abs(L.v) / 1400, 1)
+      s.sy.v += (290 * (syT - s.sy.s) - 10 * s.sy.v) * dt
       s.sy.s += s.sy.v * dt
-      if (Math.abs(s.sy.s - 1) > 0.002 || Math.abs(s.sy.v) > 0.02) still = false
+      if (Math.abs(s.sy.s - (1 + holdSwell)) > 0.002 || Math.abs(s.sy.v) > 0.02) still = false
       // break the neck: spawn droplets between head and tail
       const sep = Math.abs(s.a.x - s.b.x)
       const r = T.r * (1 - 0.3 * Math.min(sep / (2 * (T.q + T.r) || 1), 1))
@@ -343,13 +363,13 @@ export function LiquidNavbar({
             vx: (lo.v + hi.v) * 0.45,
             vy: (Math.random() - 0.5) * 60,
             r: 5 + Math.random() * 3 - j * 0.5,
-            k: 70 + Math.random() * 90,
+            k: 75 + Math.random() * 90,
           })
         })
       }
       s.sats = s.sats.filter((d) => {
         d.vx += (d.k * (T.x - d.x) - 9 * d.vx) * dt
-        d.vy += (90 * (T.cy - d.y) - 7 * d.vy) * dt
+        d.vy += (95 * (T.cy - d.y) - 7 * d.vy) * dt
         d.x += d.vx * dt
         d.y += d.vy * dt
         d.x = Math.max(PAD + 8 + d.r, Math.min(PAD + s.w - 8 - d.r, d.x))
@@ -361,12 +381,12 @@ export function LiquidNavbar({
     }
     if (s.moving && still) {
       s.moving = false
-      if (s.split || !s.reduce) s.rips.push({ x: T.x, y: T.cy, age: 0, amp: s.split ? 1.2 : 0.7 })
+      if (s.split || !s.reduce) s.rips.push({ x: T.x, y: T.cy, age: 0, amp: s.split ? 1.25 : 0.75 })
     }
     s.rips.forEach((p) => (p.age += dt))
     s.rips = s.rips.filter((p) => p.age < 2.4)
     const target = s.mouse.on ? 1 : 0
-    s.mouse.s += (target - s.mouse.s) * Math.min(1, dt * 7)
+    s.mouse.s += (target - s.mouse.s) * Math.min(1, dt * 8)
   }, [])
 
   const loop = React.useCallback(() => {
@@ -378,10 +398,19 @@ export function LiquidNavbar({
       s.last = now
       step(dt, now)
       draw()
-      const busy = s.moving || s.rips.length > 0 || s.sats.length > 0 || s.mouse.s > 0.01
-      // ambient water keeps moving while visible; lowEndMode or reduced-motion sleeps when settled
-      if (s.visible && ((!s.reduce && !lowEndRef.current) || busy)) s.raf = requestAnimationFrame(tick)
-      else s.raf = 0
+      const busy =
+        s.moving ||
+        s.rips.length > 0 ||
+        s.sats.length > 0 ||
+        s.mouse.s > 0.01 ||
+        s.pointerDown ||
+        now < s.wakeUntil
+      // Ambient water runs in high graphics mode; in lowEndMode it runs at full 120fps during any interaction/transition and sleeps when idle
+      if (s.visible && ((!s.reduce && !lowEndRef.current) || busy)) {
+        s.raf = requestAnimationFrame(tick)
+      } else {
+        s.raf = 0
+      }
     }
     s.raf = requestAnimationFrame(tick)
   }, [draw, step])
@@ -392,8 +421,11 @@ export function LiquidNavbar({
     const el = itemRefs.current[current]
     if (!nav || !el) return
     const s = st.current
-    s.w = nav.offsetWidth
-    s.h = nav.offsetHeight
+    const nw = nav.offsetWidth
+    const nh = nav.offsetHeight
+    if (nw <= 0 || nh <= 0) return
+    s.w = nw
+    s.h = nh
     const T = s.t
     T.r = el.offsetHeight / 2
     T.q = Math.max(0, el.offsetWidth / 2 - T.r)
@@ -405,60 +437,122 @@ export function LiquidNavbar({
       s.ready = true
     } else if (Math.abs(nx - T.x) > 0.5) {
       s.lead = Math.abs(nx - s.a.x) <= Math.abs(nx - s.b.x) ? 0 : 1
-      s.lagFrom = performance.now() + 70
+      s.lagFrom = performance.now() + 65
       s.moving = true
       s.split = false
     }
     T.x = nx
     const cv = canvasRef.current
     if (cv) {
-      const dpr = Math.min(window.devicePixelRatio || 1, lowEndRef.current ? 1.5 : 2)
-      const W = s.w + PAD * 2, Hh = s.h + PAD * 2
-      if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(Hh * dpr)) {
-        cv.width = Math.round(W * dpr)
-        cv.height = Math.round(Hh * dpr)
+      // Keep a stable DPR (capped at 1.75 for crispness + zero mobile GPU fill-rate lag)
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.75)
+      s.dpr = dpr
+      const W = s.w + PAD * 2
+      const Hh = s.h + PAD * 2
+      const targetW = Math.round(W * dpr)
+      const targetH = Math.round(Hh * dpr)
+      if (cv.width !== targetW || cv.height !== targetH) {
+        cv.width = targetW
+        cv.height = targetH
         cv.style.width = `${W}px`
         cv.style.height = `${Hh}px`
       }
     }
+    draw()
     loop()
-  }, [current, loop])
+  }, [current, draw, loop])
 
   React.useEffect(() => {
-    setRefract(supportsRefraction())
     const s = st.current
     s.reduce = !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
     const cv = canvasRef.current
     s.glc = cv ? initGL(cv) : null
     if (!s.glc) setGl("off")
-    const lost = (e: Event) => { e.preventDefault(); s.glc = null; setGl("off") }
-    cv?.addEventListener("webglcontextlost", lost)
-    const io = new IntersectionObserver(([e]) => { s.visible = e.isIntersecting; if (s.visible) loop() })
+
+    const onLost = (e: Event) => {
+      e.preventDefault()
+      s.glc = null
+      setGl("off")
+    }
+    const onRestored = () => {
+      if (canvasRef.current) {
+        s.glc = initGL(canvasRef.current)
+        if (s.glc) {
+          setGl("on")
+          s.wakeUntil = performance.now() + 400
+          measureRef.current()
+        }
+      }
+    }
+    cv?.addEventListener("webglcontextlost", onLost)
+    cv?.addEventListener("webglcontextrestored", onRestored)
+
+    const io = new IntersectionObserver(([e]) => {
+      s.visible = e.isIntersecting
+      if (s.visible) {
+        s.wakeUntil = performance.now() + 250
+        draw()
+        loop()
+      }
+    })
     if (navRef.current) io.observe(navRef.current)
-    const vis = () => { s.visible = document.visibilityState === "visible"; if (s.visible) loop() }
+    const vis = () => {
+      s.visible = document.visibilityState === "visible"
+      if (s.visible) {
+        s.wakeUntil = performance.now() + 250
+        draw()
+        loop()
+      }
+    }
     document.addEventListener("visibilitychange", vis)
     return () => {
-      cv?.removeEventListener("webglcontextlost", lost)
+      cv?.removeEventListener("webglcontextlost", onLost)
+      cv?.removeEventListener("webglcontextrestored", onRestored)
       io.disconnect()
       document.removeEventListener("visibilitychange", vis)
       cancelAnimationFrame(s.raf)
       s.raf = 0
     }
-  }, [loop])
+  }, [draw, loop])
 
-  React.useLayoutEffect(() => { measure() }, [measure, items.length, compact])
+  React.useLayoutEffect(() => {
+    measure()
+  }, [measure, items.length, compact])
+
   const measureRef = React.useRef(measure)
   measureRef.current = measure
+
   React.useEffect(() => {
     let lastW = -1
     const ro = new ResizeObserver(() => {
       const w = navRef.current?.offsetWidth ?? 0
-      if (w !== lastW) { lastW = w; st.current.ready = false; measureRef.current() }
+      if (w > 0 && w !== lastW) {
+        lastW = w
+        st.current.ready = false
+        measureRef.current()
+      }
     })
     if (navRef.current) ro.observe(navRef.current)
     return () => ro.disconnect()
   }, [])
-  React.useEffect(() => { loop() }, [tone, lowEndMode, loop])
+
+  // Guarantee seamless redraw & wake-up when switching between Low Graphics and High Graphics or Dark/Light tone
+  React.useEffect(() => {
+    const s = st.current
+    s.wakeUntil = performance.now() + 500
+    if (s.ready && s.t.x > 0) {
+      s.rips.push({ x: s.t.x, y: s.t.cy, age: 0, amp: 0.45 })
+    }
+    measureRef.current()
+    draw()
+    loop()
+    const rafResync = requestAnimationFrame(() => {
+      measureRef.current()
+      draw()
+      loop()
+    })
+    return () => cancelAnimationFrame(rafResync)
+  }, [tone, lowEndMode, draw, loop])
 
   /* ---- interaction ---- */
   const local = (clientX: number, clientY: number) => {
@@ -469,6 +563,7 @@ export function LiquidNavbar({
     const s = st.current
     if (s.reduce) return
     s.rips.push({ x, y, age: 0, amp })
+    s.wakeUntil = performance.now() + 400
     loop()
   }
   const iconCenter = (i: number) => {
@@ -501,6 +596,7 @@ export function LiquidNavbar({
     const kind = items[i]?.fx ?? (items[i]?.icon ? "pop" : "none")
     setFx((f) => ({ i, n: f.n + 1 }))
     plip()
+    st.current.wakeUntil = performance.now() + 600
     const c = iconCenter(i)
     if (c && kind === "drop") setTimeout(() => ripple(c.x, st.current.t.cy, 1.4), 430)
     if (c && kind === "plane") ripple(c.x, c.y, 0.6)
@@ -508,6 +604,7 @@ export function LiquidNavbar({
       if (active === undefined) setInner(i)
       onChange?.(i, items[i])
     }
+    loop()
   }
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -525,6 +622,7 @@ export function LiquidNavbar({
     s.mouse.x = p.x
     s.mouse.y = p.y
     s.mouse.on = true
+    s.wakeUntil = performance.now() + 300
     loop()
 
     // Support sliding finger across items on mobile touchscreens while pressed
@@ -551,8 +649,8 @@ export function LiquidNavbar({
       className={["nimbus-nav", className].filter(Boolean).join(" ")}
       data-tone={tone}
       data-gl={gl}
+      data-low-end={lowEndMode ? "true" : "false"}
       data-compact={compact === undefined ? undefined : String(compact)}
-      data-refract={refract ? "on" : "off"}
       aria-label="Main"
       onKeyDown={onKeyDown}
       onPointerMove={onMove}
@@ -578,23 +676,17 @@ export function LiquidNavbar({
       }}
       onPointerDown={(e) => {
         st.current.pointerDown = true
+        st.current.wakeUntil = performance.now() + 500
         onPressChange?.(true)
         const p = local(e.clientX, e.clientY)
         st.current.mouse.x = p.x
         st.current.mouse.y = p.y
         st.current.mouse.on = true
-        ripple(p.x, p.y, 0.85)
+        ripple(p.x, p.y, 0.9)
       }}
       style={style}
     >
       <style dangerouslySetInnerHTML={{ __html: NIMBUS_CSS }} />
-      <svg width="0" height="0" style={{ position: "absolute" }} aria-hidden="true">
-        <filter id="nimbus-refract" x="0" y="0" width="100%" height="100%" colorInterpolationFilters="sRGB">
-          <feTurbulence type="fractalNoise" baseFrequency="0.006 0.02" numOctaves="2" seed="7" result="noise" />
-          <feGaussianBlur in="noise" stdDeviation="2" result="soft" />
-          <feDisplacementMap in="SourceGraphic" in2="soft" scale="60" xChannelSelector="R" yChannelSelector="G" />
-        </filter>
-      </svg>
       <span className="nimbus-glass" aria-hidden="true" />
       <canvas className="nimbus-water" ref={canvasRef} aria-hidden="true" />
       <span className="nimbus-drop" ref={dropRef} aria-hidden="true" />

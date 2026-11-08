@@ -22,7 +22,7 @@ export function releaseGpuLayers(
       // Find all parallax and GPU layer elements in document
       elements = Array.from(
         document.querySelectorAll(
-          '.parallax-float-hero, .parallax-float-card, .parallax-float-card-alt, .parallax-float-badge, .liquid-gpu-layer, [data-gpu-layer]'
+          '.parallax-float-hero, .parallax-float-card, .parallax-float-card-alt, .parallax-float-badge, [data-gpu-layer]'
         )
       );
     } else if (typeof target === 'string') {
