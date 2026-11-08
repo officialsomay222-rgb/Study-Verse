@@ -36,13 +36,17 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   return (
     <main className="px-5 mt-4 space-y-7 pb-48 animate-in fade-in zoom-in-95 duration-300 relative z-10">
       {/* Liquid Glass Profile Header with 3D Parallax */}
-      <div className={`p-6 rounded-[2rem] text-center relative overflow-hidden transition-all duration-300 liquid-glass-surface liquid-specular-rim parallax-float-hero ${
+      <div className={`p-6 rounded-[2rem] text-center relative overflow-hidden transition-all duration-300 liquid-glass-surface liquid-specular-rim parallax-float-hero animate-card-spring ${
         isFullOfGlass
-          ? 'bg-white/[0.09] border border-white/35 shadow-[0_20px_50px_rgba(6,182,212,0.18),inset_0_1.5px_2px_rgba(255,255,255,0.45)]'
+          ? 'bg-gradient-to-br from-white/[0.15] via-cyan-300/[0.06] to-white/[0.04] border border-white/45 shadow-[0_22px_54px_rgba(6,182,212,0.22),inset_0_2px_3px_rgba(255,255,255,0.6)]'
           : isDark 
-          ? 'bg-[#0D1324]/70 border border-white/10 shadow-[0_16px_40px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.18)]' 
-          : 'bg-white/75 border border-white/80 shadow-[0_16px_36px_rgba(99,102,241,0.08),inset_0_1px_2px_rgba(255,255,255,0.95)]'
+          ? 'bg-gradient-to-br from-[#16203D]/85 via-[#0E1529]/82 to-[#0B1020]/88 border border-white/[0.16] shadow-[0_20px_48px_rgba(0,0,0,0.52),0_0_28px_rgba(99,102,241,0.14),inset_0_1.5px_2.5px_rgba(255,255,255,0.26)]' 
+          : 'bg-gradient-to-br from-white/92 via-indigo-50/40 to-white/82 border border-white shadow-[0_18px_42px_rgba(99,102,241,0.12),inset_0_2px_3px_rgba(255,255,255,1)]'
       }`}>
+        <div
+          className="absolute top-0 inset-x-8 h-[1.5px] bg-gradient-to-r from-transparent via-white/75 to-transparent pointer-events-none z-10"
+          aria-hidden="true"
+        />
         <div className="flex flex-col items-center justify-center relative z-10">
           <div className="relative group cursor-pointer" onClick={onOpenNameModal}>
             <div className="absolute -inset-1 rounded-full bg-gradient-to-tr from-indigo-500/40 to-purple-500/40 blur-[6px] -z-10 group-hover:opacity-100 opacity-60 transition-opacity"></div>
@@ -74,7 +78,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
 
           <button
             onClick={onOpenNameModal}
-            className="mt-5 px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white text-xs font-bold shadow-md shadow-indigo-500/25 transition-all active:scale-95 liquid-specular-rim"
+            className="mt-5 px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white text-xs font-bold shadow-[0_10px_24px_rgba(99,102,241,0.32),inset_0_1.5px_2px_rgba(255,255,255,0.45)] spring-interactive liquid-specular-rim"
           >
             Edit Profile & Photo
           </button>
@@ -105,14 +109,14 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                     navigator.vibrate(10);
                   }
                 }}
-                className={`p-4 rounded-[1.75rem] text-left relative overflow-hidden transition-all duration-300 group active:scale-[0.98] liquid-glass-surface liquid-specular-rim parallax-float-card-alt ${
+                className={`p-4 rounded-[1.75rem] text-left relative overflow-hidden group spring-interactive liquid-glass-surface liquid-specular-rim parallax-float-card-alt ${
                   isActive
                     ? isDark
-                      ? 'bg-[#131C38]/90 border-2 border-indigo-400/80 shadow-[0_12px_36px_rgba(99,102,241,0.3),inset_0_1px_2px_rgba(255,255,255,0.3)]'
-                      : 'bg-white/95 border-2 border-indigo-500 shadow-[0_12px_32px_rgba(99,102,241,0.22),inset_0_1px_2px_rgba(255,255,255,1)]'
+                      ? 'bg-gradient-to-br from-[#1B2850]/92 to-[#101833]/92 border-2 border-indigo-400/90 shadow-[0_14px_36px_rgba(99,102,241,0.35),inset_0_1.5px_2.5px_rgba(255,255,255,0.38)]'
+                      : 'bg-white/95 border-2 border-indigo-500 shadow-[0_12px_32px_rgba(99,102,241,0.22),inset_0_1.5px_2px_rgba(255,255,255,1)]'
                     : isDark
-                    ? 'bg-[#0D1324]/70 border border-white/10 hover:border-white/20 hover:bg-[#121A30]/80 shadow-[0_8px_24px_rgba(0,0,0,0.3)]'
-                    : 'bg-white/75 border border-white/80 hover:border-indigo-200 hover:bg-white/90 shadow-[0_8px_20px_rgba(0,0,0,0.04)]'
+                    ? 'bg-gradient-to-br from-[#16203D]/80 to-[#0C1224]/85 border border-white/[0.15] hover:border-white/30 shadow-[0_10px_28px_rgba(0,0,0,0.38),inset_0_1px_2px_rgba(255,255,255,0.18)]'
+                    : 'bg-gradient-to-br from-white/90 to-indigo-50/40 border border-white hover:border-indigo-200 shadow-[0_10px_24px_rgba(99,102,241,0.08)]'
                 }`}
               >
                 {/* Iridescent active border glow */}
@@ -172,10 +176,10 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
         
         <div className={`rounded-[2rem] overflow-hidden liquid-glass-surface liquid-specular-rim parallax-float-card transition-all duration-300 ${
           isFullOfGlass
-            ? 'bg-white/[0.08] border border-white/25 shadow-[0_16px_40px_rgba(6,182,212,0.15),inset_0_1.5px_2px_rgba(255,255,255,0.4)]'
+            ? 'bg-gradient-to-br from-white/[0.14] via-white/[0.07] to-cyan-300/[0.04] border border-white/40 shadow-[0_18px_44px_rgba(6,182,212,0.18),inset_0_1.5px_2.5px_rgba(255,255,255,0.5)]'
             : isDark 
-            ? 'bg-[#0D1324]/70 border border-white/10 shadow-[0_16px_40px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.18)]' 
-            : 'bg-white/75 border border-white/80 shadow-[0_16px_36px_rgba(99,102,241,0.08),inset_0_1px_2px_rgba(255,255,255,0.95)]'
+            ? 'bg-gradient-to-br from-[#16203D]/85 via-[#0E1529]/82 to-[#0B1020]/88 border border-white/[0.16] shadow-[0_18px_44px_rgba(0,0,0,0.48),inset_0_1.5px_2px_rgba(255,255,255,0.22)]' 
+            : 'bg-gradient-to-br from-white/92 via-white/85 to-indigo-50/40 border border-white shadow-[0_16px_38px_rgba(99,102,241,0.10),inset_0_2px_3px_rgba(255,255,255,1)]'
         }`}>
           {/* Ultra-Lite Phone Mode & Doomloading Toggle */}
           {onToggleUltraLite && (

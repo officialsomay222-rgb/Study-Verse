@@ -64,16 +64,16 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2.5">
         {/* Quick Theme Switcher Button */}
         <button
           onClick={onCycleTheme}
           title={`Theme: ${currentTheme.name} (Click to switch)`}
           aria-label="Cycle theme"
-          className={`w-10 h-10 rounded-full flex items-center justify-center transition-all duration-300 hover:scale-105 active:scale-90 ${
+          className={`w-10 h-10 rounded-full flex items-center justify-center liquid-glass-surface liquid-specular-rim spring-interactive ${
             isDark
-              ? 'bg-white/[0.07] text-indigo-300 border border-white/[0.12] hover:bg-white/[0.12] hover:border-indigo-400/40'
-              : 'bg-white/80 text-indigo-600 border border-black/[0.06] hover:bg-white hover:border-indigo-300/60'
+              ? 'bg-gradient-to-b from-white/[0.14] to-white/[0.05] text-indigo-300 border border-white/[0.18] shadow-[0_8px_20px_rgba(0,0,0,0.35),inset_0_1.5px_2px_rgba(255,255,255,0.28)] hover:border-indigo-400/50'
+              : 'bg-gradient-to-b from-white/95 to-indigo-50/60 text-indigo-600 border border-white shadow-[0_6px_16px_rgba(99,102,241,0.12),inset_0_1.5px_2px_rgba(255,255,255,1)] hover:border-indigo-300/70'
           }`}
         >
           <Palette size={18} />
@@ -83,10 +83,10 @@ export const Header: React.FC<HeaderProps> = ({
         <button
           onClick={onToggleTheme}
           aria-label="Toggle dark/light mode"
-          className={`w-10 h-10 rounded-full flex items-center justify-center transition-all duration-300 hover:scale-105 active:scale-90 ${
+          className={`w-10 h-10 rounded-full flex items-center justify-center liquid-glass-surface liquid-specular-rim spring-interactive ${
             isDark
-              ? 'bg-white/[0.07] text-amber-400 border border-white/[0.12] hover:bg-white/[0.12] hover:border-amber-400/40'
-              : 'bg-white/80 text-amber-600 border border-black/[0.06] hover:bg-white hover:border-amber-300/60'
+              ? 'bg-gradient-to-b from-white/[0.14] to-white/[0.05] text-amber-300 border border-white/[0.18] shadow-[0_8px_20px_rgba(0,0,0,0.35),inset_0_1.5px_2px_rgba(255,255,255,0.28)] hover:border-amber-400/50'
+              : 'bg-gradient-to-b from-white/95 to-amber-50/60 text-amber-600 border border-white shadow-[0_6px_16px_rgba(245,158,11,0.12),inset_0_1.5px_2px_rgba(255,255,255,1)] hover:border-amber-300/70'
           }`}
         >
           {isDark ? <Sun size={19} /> : <Moon size={19} />}
@@ -95,14 +95,14 @@ export const Header: React.FC<HeaderProps> = ({
         {/* Notifications */}
         <button
           aria-label="Notifications"
-          className={`w-10 h-10 rounded-full flex items-center justify-center relative transition-all duration-300 hover:scale-105 active:scale-90 ${
+          className={`w-10 h-10 rounded-full flex items-center justify-center relative liquid-glass-surface liquid-specular-rim spring-interactive ${
             isDark
-              ? 'bg-white/[0.07] text-gray-200 border border-white/[0.12] hover:bg-white/[0.12]'
-              : 'bg-white/80 text-gray-700 border border-black/[0.06] hover:bg-white'
+              ? 'bg-gradient-to-b from-white/[0.14] to-white/[0.05] text-gray-100 border border-white/[0.18] shadow-[0_8px_20px_rgba(0,0,0,0.35),inset_0_1.5px_2px_rgba(255,255,255,0.28)]'
+              : 'bg-gradient-to-b from-white/95 to-indigo-50/60 text-gray-700 border border-white shadow-[0_6px_16px_rgba(99,102,241,0.12),inset_0_1.5px_2px_rgba(255,255,255,1)]'
           }`}
         >
           <Bell size={19} />
-          <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-indigo-500 animate-pulse" />
+          <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-indigo-500 shadow-[0_0_8px_rgba(99,102,241,0.9)] animate-pulse" />
         </button>
       </div>
     </header>

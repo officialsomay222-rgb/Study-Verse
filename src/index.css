@@ -261,28 +261,27 @@ body {
 
 /* Callstack Liquid Glass Architecture - Genuine Refraction & Specular Highlights */
 .liquid-glass-surface {
-  backdrop-filter: blur(var(--glass-blur, 16px)) saturate(160%);
-  -webkit-backdrop-filter: blur(var(--glass-blur, 16px)) saturate(160%);
+  backdrop-filter: blur(var(--glass-blur, 14px)) saturate(175%);
+  -webkit-backdrop-filter: blur(var(--glass-blur, 14px)) saturate(175%);
   transform: translateZ(0);
   contain: layout style;
 }
 
 .liquid-glass-dock {
-  backdrop-filter: blur(var(--glass-dock-blur, 18px)) saturate(175%);
-  -webkit-backdrop-filter: blur(var(--glass-dock-blur, 18px)) saturate(175%);
+  backdrop-filter: blur(var(--glass-dock-blur, 16px)) saturate(190%);
+  -webkit-backdrop-filter: blur(var(--glass-dock-blur, 16px)) saturate(190%);
   transform: translateZ(0);
   contain: layout style;
 }
 
-/* Callstack-style Refractive Liquid Bubble Surface - GPU Accelerated */
+/* Refractive Liquid Glass Jelly Ball Surface - Pure GPU Composited */
 .liquid-refractive-bubble {
   position: relative;
   overflow: visible;
-  backdrop-filter: blur(var(--glass-blur, 16px)) saturate(200%);
-  -webkit-backdrop-filter: blur(var(--glass-blur, 16px)) saturate(200%);
   transform: translate3d(0, 0, 0);
   -webkit-backface-visibility: hidden;
   backface-visibility: hidden;
+  transition: background 180ms ease, border-color 180ms ease, box-shadow 180ms ease !important;
 }
 
 /* Hardware Accelerated GPU Layer */
@@ -290,20 +289,68 @@ body {
   transform: translate3d(0, 0, 0);
   -webkit-backface-visibility: hidden;
   backface-visibility: hidden;
-  perspective: 1000px;
+}
+
+/* Smooth GPU-Composited Tab & Card Entrance Animations (60/120fps on all phones) */
+@keyframes spring-tab-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale3d(0.985, 0.985, 1);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+}
+
+.animate-tab-enter {
+  animation: spring-tab-enter 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes spring-card-rise {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale3d(0.97, 0.97, 1);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+}
+
+.animate-card-spring {
+  animation: spring-card-rise 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Tactile Spring Micro-Interaction for Cards & Buttons */
+.spring-interactive {
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+              box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
+              border-color 200ms ease,
+              background-color 200ms ease !important;
+}
+
+.spring-interactive:active {
+  transform: scale3d(0.968, 0.968, 1) !important;
 }
 
 .liquid-specular-rim {
   position: relative;
 }
 
-/* Diffused radial specular highlight with dynamic intensity */
+/* Diffused radial specular highlight + top glass rim reflection */
 .liquid-specular-rim::before {
   content: '';
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: radial-gradient(ellipse at 50% 0%, rgba(255, 255, 255, calc(var(--glass-specular, 0.8) * 0.38)) 0%, transparent 68%);
+  background: radial-gradient(
+    ellipse at 50% 0%,
+    rgba(255, 255, 255, calc(var(--glass-specular, 0.9) * 0.42)) 0%,
+    rgba(255, 255, 255, calc(var(--glass-specular, 0.9) * 0.08)) 38%,
+    transparent 70%
+  );
   pointer-events: none;
 }
 
@@ -312,96 +359,37 @@ body {
   transition-timing-function: cubic-bezier(0.175, 0.885, 0.32, 1.25);
 }
 
-/* LOW-END PHONE PERFORMANCE MODE: 60 FPS LAG-FREE ENGINE */
-/* When low-end mode is activated or detected on budget phones:
-   - Constrains blur passes to lightweight 6px-8px
-   - Eliminates nested shadow calculations
-   - Eliminates 3D parallax computation jitter
-   - Ensures silky smooth 60fps scrolling and drag */
-/* ULTRA-LITE LOW-END PHONE ENGINE (DEGRADED MODE + DOOMLOADING) */
-/* When active:
-   - Completely removes backdrop-filter for 0% GPU fillrate strain
-   - Solid high-contrast matte surfaces with crisp 1px borders
-   - Strips nested shadow convolutions
-   - Disables all continuous CSS animations and 3D parallax
-   - Guarantees instant 60-120fps scrolling on $50 budget phones */
-/* ULTRA-LITE LOW-END PHONE ENGINE (REFINED FOR DARK & WHITE THEMES) */
+/* ULTRA-LITE LOW-END PHONE ENGINE (ZERO-BLUR SHADER COST WHILE KEEPING RICH LIQUID GLASS DEPTH) */
 html[data-low-perf="true"] {
   --glass-blur: 0px !important;
   --glass-dock-blur: 0px !important;
+  --tilt-x: 0 !important;
+  --tilt-y: 0 !important;
 }
 
 html[data-low-perf="true"] .liquid-glass-surface,
-html[data-low-perf="true"] .liquid-glass-dock,
+html[data-low-perf="true"] .liquid-glass-dock {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
 html[data-low-perf="true"] .liquid-refractive-bubble {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
-  transition: transform 120ms ease, opacity 120ms ease !important;
 }
 
-/* ===================================================
-   DARK THEME REFINED SURFACES IN ULTRA-LITE MODE
-   =================================================== */
+/* Preserve rich translucent glass gradients in low-perf mode instead of flat opaque colors */
 html[data-low-perf="true"].dark .liquid-glass-surface,
-html[data-low-perf="true"] .dark .liquid-glass-surface,
-html[data-low-perf="true"] .liquid-glass-surface {
-  background-color: #0E1424 !important;
-  border: 1px solid rgba(255, 255, 255, 0.12) !important;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
-  color: #F8FAFC !important;
+html[data-low-perf="true"] .dark .liquid-glass-surface {
+  background: linear-gradient(145deg, rgba(24, 34, 62, 0.86) 0%, rgba(13, 19, 36, 0.92) 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45), inset 0 1.5px 2px rgba(255, 255, 255, 0.18) !important;
 }
 
-html[data-low-perf="true"].dark .liquid-glass-dock,
-html[data-low-perf="true"] .dark .liquid-glass-dock,
-html[data-low-perf="true"] .liquid-glass-dock {
-  background-color: #0B101E !important;
-  border: 1px solid rgba(255, 255, 255, 0.18) !important;
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65), 0 2px 8px rgba(0, 0, 0, 0.4) !important;
-}
-
-html[data-low-perf="true"].dark .liquid-refractive-bubble,
-html[data-low-perf="true"] .dark .liquid-refractive-bubble,
-html[data-low-perf="true"] .liquid-refractive-bubble {
-  background: linear-gradient(180deg, #1C2640 0%, #141C30 100%) !important;
-  border: 1px solid rgba(99, 102, 241, 0.45) !important;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5), inset 0 1px 1px rgba(255, 255, 255, 0.2) !important;
-}
-
-/* ===================================================
-   WHITE / LIGHT THEME REFINED SURFACES IN ULTRA-LITE MODE
-   =================================================== */
 html[data-low-perf="true"]:not(.dark) .liquid-glass-surface {
-  background-color: #FFFFFF !important;
-  border: 1px solid rgba(0, 0, 0, 0.08) !important;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.05), 0 1px 3px rgba(0, 0, 0, 0.03) !important;
-  color: #0F172A !important;
-}
-
-html[data-low-perf="true"]:not(.dark) .liquid-glass-dock {
-  background-color: #FFFFFF !important;
-  border: 1px solid rgba(0, 0, 0, 0.1) !important;
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.04) !important;
-}
-
-html[data-low-perf="true"]:not(.dark) .liquid-refractive-bubble {
-  background: linear-gradient(180deg, #EEF2FF 0%, #E0E7FF 100%) !important;
-  border: 1.5px solid rgba(99, 102, 241, 0.45) !important;
-  box-shadow: 0 4px 12px rgba(99, 102, 241, 0.16), inset 0 1px 1px rgba(255, 255, 255, 0.9) !important;
-}
-
-/* Inactive button text colors for White theme in Ultra-Lite mode */
-html[data-low-perf="true"]:not(.dark) .liquid-glass-dock button {
-  color: #64748B;
-}
-
-html[data-low-perf="true"]:not(.dark) .liquid-glass-dock button:hover {
-  color: #0F172A;
-}
-
-/* Turn off heavy specular pseudo-elements and parallax transitions in ultra-lite */
-html[data-low-perf="true"] .liquid-specular-rim::before {
-  opacity: 0 !important;
-  display: none !important;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.94) 0%, rgba(241, 245, 255, 0.90) 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.95) !important;
+  box-shadow: 0 12px 32px rgba(99, 102, 241, 0.10), inset 0 1.5px 2px rgba(255, 255, 255, 1) !important;
 }
 
 [data-low-perf="true"] .parallax-float-hero,
@@ -411,24 +399,16 @@ html[data-low-perf="true"] .liquid-specular-rim::before {
 [data-low-perf="true"] .parallax-float-photo,
 [data-low-perf="true"] .parallax-float-orbs,
 [data-low-perf="true"] .parallax-float-orbs-alt {
-  transform: none !important;
   perspective: none !important;
   will-change: auto !important;
-  transition: none !important;
 }
 
 [data-low-perf="true"] .animate-liquid-1,
 [data-low-perf="true"] .animate-liquid-2,
 [data-low-perf="true"] .animate-liquid-3,
 [data-low-perf="true"] .animate-rainbow-sheen,
-[data-low-perf="true"] .animate-caustic-pulse,
-[data-low-perf="true"] .animate-float {
+[data-low-perf="true"] .animate-caustic-pulse {
   animation: none !important;
-}
-
-[data-low-perf="true"] * {
-  /* Prevent compositor layer explosion */
-  text-rendering: optimizeSpeed !important;
 }
 
 /* Markdown Styles for AI Chat */

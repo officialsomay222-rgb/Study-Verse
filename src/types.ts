@@ -63,11 +63,12 @@ export interface GlassSettings {
 }
 
 export const DEFAULT_GLASS_SETTINGS: GlassSettings = {
-  blur: 0,
-  opacity: 90,
-  specularIntensity: 75,
-  glowIntensity: 50,
-  lowEndPerformanceMode: true,
-  doomLoadingEnabled: true,
+  blur: 14,
+  opacity: 76,
+  specularIntensity: 90,
+  glowIntensity: 80,
+  lowEndPerformanceMode: false,
+  doomLoadingEnabled: false,
   navBarMode: 'auto',
 };
+

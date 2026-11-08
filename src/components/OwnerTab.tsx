@@ -14,20 +14,25 @@ export const OwnerTab: React.FC<OwnerTabProps> = ({ ownerConfig, isDark, themeId
   useParallaxGpuCleanup('.parallax-float-hero, .parallax-float-badge');
   const isFullOfGlass = themeId === 'full-of-glass';
   return (
-    <main className="px-5 mt-4 space-y-6 pb-48 animate-in fade-in zoom-in-95 duration-300 relative z-10">
+    <main className="px-5 mt-4 space-y-6 pb-48 relative z-10">
       <style>{`
         @keyframes float {
-          0%, 100% { transform: translateY(0px); }
-          50% { transform: translateY(-8px); }
+          0%, 100% { transform: translate3d(0, 0px, 0); }
+          50% { transform: translate3d(0, -6px, 0); }
         }
         .animate-float {
           animation: float 4s ease-in-out infinite;
         }
       `}</style>
 
-      <div className="flex flex-col items-center justify-center pt-6 pb-4 text-center">
+      <div className="flex flex-col items-center justify-center pt-6 pb-4 text-center animate-card-spring">
         <div className="relative w-32 h-32 mb-6 animate-float parallax-float-hero transform-gpu">
-          <div className="absolute inset-0 bg-gradient-to-tr from-indigo-500 via-purple-500 to-pink-500 rounded-full animate-[spin_6s_linear_infinite] opacity-40 blur-xl"></div>
+          <div
+            className="absolute -inset-4 rounded-full pointer-events-none opacity-65"
+            style={{
+              background: 'radial-gradient(circle, rgba(99, 102, 241, 0.45) 0%, rgba(168, 85, 247, 0.25) 45%, transparent 72%)',
+            }}
+          />
           
           {/* Crystalline Glass Outer Bezel */}
           <div className="relative w-full h-full rounded-full p-[3px] bg-gradient-to-b from-white/70 via-white/20 to-white/5 dark:from-white/40 dark:via-white/15 dark:to-transparent shadow-[0_16px_36px_rgba(0,0,0,0.4),0_0_24px_rgba(99,102,241,0.25)]">
@@ -64,26 +69,33 @@ export const OwnerTab: React.FC<OwnerTabProps> = ({ ownerConfig, isDark, themeId
         </p>
       </div>
 
-      <div className={`p-6 rounded-[2rem] liquid-glass-surface liquid-specular-rim parallax-float-card transition-all duration-300 ${
-        isFullOfGlass
-          ? 'bg-white/[0.09] border border-white/35 shadow-[0_20px_50px_rgba(6,182,212,0.18),inset_0_1.5px_2px_rgba(255,255,255,0.45)]'
-          : isDark 
-          ? 'bg-[#0D1324]/70 border border-white/10 shadow-[0_16px_40px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.18)]' 
-          : 'bg-white/75 border border-white/80 shadow-[0_16px_36px_rgba(99,102,241,0.08),inset_0_1px_2px_rgba(255,255,255,0.95)]'
-      }`}>
-        <h3 className={`font-bold mb-3 tracking-tight ${isDark ? 'text-white' : 'text-gray-900'}`}>About the Platform</h3>
-        <p className={`text-sm leading-relaxed ${isDark ? 'text-gray-300' : 'text-gray-600'}`}>
+      <div
+        style={{ animationDelay: '60ms' }}
+        className={`relative overflow-hidden p-6 rounded-[2rem] liquid-glass-surface liquid-specular-rim parallax-float-card animate-card-spring ${
+          isFullOfGlass
+            ? 'bg-gradient-to-br from-white/[0.15] via-cyan-300/[0.06] to-white/[0.04] border border-white/45 shadow-[0_22px_54px_rgba(6,182,212,0.22),inset_0_2px_3px_rgba(255,255,255,0.6)]'
+            : isDark 
+            ? 'bg-gradient-to-br from-[#16203D]/85 via-[#0E1529]/82 to-[#0B1020]/88 border border-white/[0.16] shadow-[0_20px_48px_rgba(0,0,0,0.52),0_0_28px_rgba(99,102,241,0.14),inset_0_1.5px_2.5px_rgba(255,255,255,0.26)]' 
+            : 'bg-gradient-to-br from-white/92 via-indigo-50/40 to-white/82 border border-white shadow-[0_18px_42px_rgba(99,102,241,0.12),inset_0_2px_3px_rgba(255,255,255,1)]'
+        }`}
+      >
+        <div
+          className="absolute top-0 inset-x-8 h-[1.5px] bg-gradient-to-r from-transparent via-white/75 to-transparent pointer-events-none z-10"
+          aria-hidden="true"
+        />
+        <h3 className={`font-extrabold mb-3 tracking-tight ${isDark ? 'text-white' : 'text-gray-900'}`}>About the Platform</h3>
+        <p className={`text-sm leading-relaxed ${isDark ? 'text-gray-200/90' : 'text-gray-600'}`}>
           This platform aggregates top educational resources to make learning accessible and organized for everyone. Explore modules, track progress, and learn effortlessly.
         </p>
         
         <div className="flex gap-3 mt-6">
-          <button className="flex-1 bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white font-bold py-3.5 px-4 rounded-xl transition-all text-xs shadow-lg shadow-indigo-500/25 active:scale-95 flex items-center justify-center gap-2 liquid-specular-rim">
+          <button className="flex-1 bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white font-bold py-3.5 px-4 rounded-xl text-xs shadow-[0_10px_24px_rgba(99,102,241,0.35),inset_0_1.5px_2px_rgba(255,255,255,0.45)] spring-interactive flex items-center justify-center gap-2 liquid-specular-rim">
             <Send size={14} /> Follow Updates
           </button>
-          <button className={`flex-1 font-bold py-3.5 px-4 rounded-xl transition-all text-xs active:scale-95 flex items-center justify-center gap-2 liquid-glass-surface liquid-specular-rim ${
+          <button className={`flex-1 font-bold py-3.5 px-4 rounded-xl text-xs spring-interactive flex items-center justify-center gap-2 liquid-glass-surface liquid-specular-rim ${
             isDark 
-              ? 'bg-white/[0.06] hover:bg-white/[0.1] text-white border border-white/10' 
-              : 'bg-white/80 hover:bg-white text-gray-900 border border-white/80 shadow-sm'
+              ? 'bg-gradient-to-b from-white/[0.12] to-white/[0.04] hover:from-white/[0.18] text-white border border-white/15 shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.25)]' 
+              : 'bg-white/90 hover:bg-white text-gray-900 border border-white shadow-sm'
           }`}>
             <MessageSquare size={14} /> Contact
           </button>

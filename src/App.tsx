@@ -58,14 +58,27 @@ export default function App() {
   const [isPageLoading, setIsPageLoading] = useState<boolean>(false);
   const [isDockPressed, setIsDockPressed] = useState<boolean>(false);
 
-  // Glass & Blur customization state (Ultra-Lite Low-End Mode is DEFAULT for maximum speed)
+  // Glass & Blur customization state (Flagship Liquid Glass optics enabled by default, optimized for all phones)
   const [glassSettings, setGlassSettings] = useState<GlassSettings>(() => {
-    const saved = localStorage.getItem('app_glass_settings_v2');
-    if (saved) {
+    const savedV3 = localStorage.getItem('app_glass_settings_v3');
+    if (savedV3) {
       try {
-        return { ...DEFAULT_GLASS_SETTINGS, ...JSON.parse(saved) };
+        return { ...DEFAULT_GLASS_SETTINGS, ...JSON.parse(savedV3) };
       } catch (e) {
-        console.error('Error parsing glass settings', e);
+        console.error('Error parsing glass settings v3', e);
+      }
+    }
+    // Preserve navBarMode if user configured it previously in v2
+    const savedV2 = localStorage.getItem('app_glass_settings_v2');
+    if (savedV2) {
+      try {
+        const parsedV2 = JSON.parse(savedV2);
+        return {
+          ...DEFAULT_GLASS_SETTINGS,
+          navBarMode: parsedV2.navBarMode || 'auto',
+        };
+      } catch {
+        // ignore
       }
     }
     return DEFAULT_GLASS_SETTINGS;
@@ -75,10 +88,10 @@ export default function App() {
 
   // Apply glass settings to root CSS variables for dynamic live rendering across all components
   useEffect(() => {
-    localStorage.setItem('app_glass_settings_v2', JSON.stringify(glassSettings));
+    localStorage.setItem('app_glass_settings_v3', JSON.stringify(glassSettings));
     const root = document.documentElement;
     root.style.setProperty('--glass-blur', `${glassSettings.blur}px`);
-    root.style.setProperty('--glass-dock-blur', `${Math.max(glassSettings.blur, 4)}px`);
+    root.style.setProperty('--glass-dock-blur', `${Math.max(glassSettings.blur, 8)}px`);
     root.style.setProperty('--glass-opacity', `${glassSettings.opacity / 100}`);
     root.style.setProperty('--glass-specular', `${glassSettings.specularIntensity / 100}`);
     root.style.setProperty('--glass-glow', `${glassSettings.glowIntensity / 100}`);
@@ -110,11 +123,16 @@ export default function App() {
     }
   };
 
-  // Floating 3D Parallax Controller (Tracks mouse position & device orientation tilt)
+  // Floating 3D Parallax Controller (On-demand desktop mouse only, zero mobile touch/scroll overhead)
   useEffect(() => {
-    // If low-end mode is on, bypass parallax completely for 60fps responsiveness and clean up GPU layers
-    if (glassSettings.lowEndPerformanceMode) {
-      const root = document.documentElement;
+    const root = document.documentElement;
+    // Bypass continuous root variable mutations on low-end mode or touch-primary mobile devices for 120fps scrolling
+    const isCoarsePointer =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches;
+
+    if (glassSettings.lowEndPerformanceMode || isCoarsePointer) {
       root.style.setProperty('--tilt-x', '0');
       root.style.setProperty('--tilt-y', '0');
       releaseGpuLayers();
@@ -126,27 +144,35 @@ export default function App() {
     let currentX = 0;
     let currentY = 0;
     let rafId: number | null = null;
-    let isTracking = true;
     let isMoving = false;
     let idleTimer: NodeJS.Timeout | null = null;
 
-    const root = document.documentElement;
-
     const updateParallax = () => {
-      if (!isTracking) return;
-      currentX += (targetX - currentX) * 0.085;
-      currentY += (targetY - currentY) * 0.085;
+      const dx = targetX - currentX;
+      const dy = targetY - currentY;
 
-      root.style.setProperty('--tilt-x', currentX.toFixed(4));
-      root.style.setProperty('--tilt-y', currentY.toFixed(4));
+      if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) {
+        currentX = targetX;
+        currentY = targetY;
+        root.style.setProperty('--tilt-x', currentX.toFixed(3));
+        root.style.setProperty('--tilt-y', currentY.toFixed(3));
+        rafId = null;
+        return;
+      }
+
+      currentX += dx * 0.12;
+      currentY += dy * 0.12;
+
+      root.style.setProperty('--tilt-x', currentX.toFixed(3));
+      root.style.setProperty('--tilt-y', currentY.toFixed(3));
 
       rafId = requestAnimationFrame(updateParallax);
     };
 
-    rafId = requestAnimationFrame(updateParallax);
-
-    // Activates GPU layers on motion, releases when motion settles
-    const triggerMotion = () => {
+    const startParallaxLoop = () => {
+      if (rafId === null) {
+        rafId = requestAnimationFrame(updateParallax);
+      }
       if (!isMoving) {
         isMoving = true;
         activateGpuLayers();
@@ -155,61 +181,32 @@ export default function App() {
       idleTimer = setTimeout(() => {
         isMoving = false;
         releaseGpuLayers();
-      }, 1200);
+      }, 800);
     };
 
-    // Mouse Move (Desktop & Laptop pointer)
-    const handlePointerMove = (e: MouseEvent | PointerEvent) => {
+    const handlePointerMove = (e: PointerEvent) => {
+      if (e.pointerType && e.pointerType !== 'mouse') return;
       const halfWidth = window.innerWidth / 2;
       const halfHeight = window.innerHeight / 2;
       targetX = Math.max(-1, Math.min(1, (e.clientX - halfWidth) / halfWidth));
       targetY = Math.max(-1, Math.min(1, (e.clientY - halfHeight) / halfHeight));
-      triggerMotion();
-    };
-
-    // Device Orientation Tilt (Mobile Gyroscope)
-    const handleDeviceOrientation = (e: DeviceOrientationEvent) => {
-      if (e.gamma !== null && e.beta !== null) {
-        targetX = Math.max(-1, Math.min(1, e.gamma / 30));
-        targetY = Math.max(-1, Math.min(1, (e.beta - 35) / 30));
-        triggerMotion();
-      }
-    };
-
-    // Touch Move (Fallback on mobile touch drags)
-    const handleTouchMove = (e: TouchEvent) => {
-      if (e.touches.length > 0) {
-        const touch = e.touches[0];
-        const halfWidth = window.innerWidth / 2;
-        const halfHeight = window.innerHeight / 2;
-        targetX = Math.max(-1, Math.min(1, (touch.clientX - halfWidth) / halfWidth));
-        targetY = Math.max(-1, Math.min(1, (touch.clientY - halfHeight) / halfHeight));
-        triggerMotion();
-      }
+      startParallaxLoop();
     };
 
     const handlePointerLeave = () => {
       targetX = 0;
       targetY = 0;
+      startParallaxLoop();
     };
 
     window.addEventListener('pointermove', handlePointerMove, { passive: true });
-    window.addEventListener('touchmove', handleTouchMove, { passive: true });
     window.addEventListener('mouseleave', handlePointerLeave, { passive: true });
 
-    if (typeof window !== 'undefined' && 'DeviceOrientationEvent' in window) {
-      window.addEventListener('deviceorientation', handleDeviceOrientation, { passive: true });
-    }
-
-    // Critical: Clean up GPU layers on unmount or mode switch to eliminate memory leaks on budget phones
     return () => {
-      isTracking = false;
-      if (rafId) cancelAnimationFrame(rafId);
+      if (rafId !== null) cancelAnimationFrame(rafId);
       if (idleTimer) clearTimeout(idleTimer);
       window.removeEventListener('pointermove', handlePointerMove);
-      window.removeEventListener('touchmove', handleTouchMove);
       window.removeEventListener('mouseleave', handlePointerLeave);
-      window.removeEventListener('deviceorientation', handleDeviceOrientation);
       releaseGpuLayers();
     };
   }, [glassSettings.lowEndPerformanceMode]);
@@ -656,32 +653,36 @@ export default function App() {
 
   return (
     <div className={`min-h-screen font-sans pb-32 relative overflow-x-hidden transition-colors duration-500 selection:bg-indigo-500/30 ${getThemeBgClass()}`}>
-      {/* Ambient Liquid Glass Floating Fluid Orbs - Stripped from DOM under Low-End Phone Mode (Doomloading) */}
-      {!glassSettings.lowEndPerformanceMode && (
-        <div className="fixed inset-0 overflow-hidden pointer-events-none z-0 transform-gpu" aria-hidden="true">
-          {/* Liquid Orb 1 */}
-          <div 
-            className={`absolute -top-32 -left-28 w-[24rem] h-[24rem] sm:w-[28rem] sm:h-[28rem] rounded-full blur-[60px] sm:blur-[80px] animate-liquid-1 parallax-float-orbs transition-all duration-1000 ${
-              currentTheme.ambientColors.orb1
-            } ${isDark ? 'opacity-70' : 'opacity-60'}`}
-            style={{ willChange: 'transform', transform: 'translateZ(0)' }}
-          />
-          {/* Liquid Orb 2 */}
-          <div 
-            className={`absolute top-1/3 -right-24 w-[24rem] h-[24rem] sm:w-[30rem] sm:h-[30rem] rounded-full blur-[60px] sm:blur-[85px] animate-liquid-2 parallax-float-orbs-alt transition-all duration-1000 ${
-              currentTheme.ambientColors.orb2
-            } ${isDark ? 'opacity-65' : 'opacity-55'}`}
-            style={{ willChange: 'transform', transform: 'translateZ(0)' }}
-          />
-          {/* Liquid Orb 3 */}
-          <div 
-            className={`absolute -bottom-24 left-1/4 w-[22rem] h-[22rem] sm:w-[26rem] sm:h-[26rem] rounded-full blur-[55px] sm:blur-[75px] animate-liquid-3 parallax-float-orbs transition-all duration-1000 ${
-              currentTheme.ambientColors.orb3
-            } ${isDark ? 'opacity-60' : 'opacity-50'}`}
-            style={{ willChange: 'transform', transform: 'translateZ(0)' }}
-          />
-        </div>
-      )}
+      {/* Ambient Liquid Glass Floating Fluid Orbs - Always visible with zero-lag GPU compositing so glass cards refract rich colors on every phone */}
+      <div className="fixed inset-0 overflow-hidden pointer-events-none z-0 transform-gpu" aria-hidden="true">
+        {/* Liquid Orb 1 */}
+        <div 
+          className={`absolute -top-32 -left-28 w-[22rem] h-[22rem] sm:w-[28rem] sm:h-[28rem] rounded-full ${
+            glassSettings.lowEndPerformanceMode ? 'blur-[24px]' : 'blur-[38px] sm:blur-[68px]'
+          } animate-liquid-1 parallax-float-orbs transition-opacity duration-700 ${
+            currentTheme.ambientColors.orb1
+          } ${isDark ? 'opacity-70' : 'opacity-60'}`}
+          style={{ transform: 'translate3d(0,0,0)' }}
+        />
+        {/* Liquid Orb 2 */}
+        <div 
+          className={`absolute top-1/3 -right-24 w-[22rem] h-[22rem] sm:w-[30rem] sm:h-[30rem] rounded-full ${
+            glassSettings.lowEndPerformanceMode ? 'blur-[24px]' : 'blur-[38px] sm:blur-[70px]'
+          } animate-liquid-2 parallax-float-orbs-alt transition-opacity duration-700 ${
+            currentTheme.ambientColors.orb2
+          } ${isDark ? 'opacity-65' : 'opacity-55'}`}
+          style={{ transform: 'translate3d(0,0,0)' }}
+        />
+        {/* Liquid Orb 3 */}
+        <div 
+          className={`absolute -bottom-24 left-1/4 w-[20rem] h-[20rem] sm:w-[26rem] sm:h-[26rem] rounded-full ${
+            glassSettings.lowEndPerformanceMode ? 'blur-[22px]' : 'blur-[36px] sm:blur-[64px]'
+          } animate-liquid-3 parallax-float-orbs transition-opacity duration-700 ${
+            currentTheme.ambientColors.orb3
+          } ${isDark ? 'opacity-60' : 'opacity-50'}`}
+          style={{ transform: 'translate3d(0,0,0)' }}
+        />
+      </div>
 
       {/* Top Loading Indicator Bar */}
       <YouTubeTopBar isLoading={isPageLoading} />
@@ -700,18 +701,14 @@ export default function App() {
           onOpenGlassSettings={() => setIsGlassDrawerOpen(true)}
         />
 
-        {/* Main Tab Views with Cohesive Whole Part Skeleton Loading & 3D Parallax */}
-        <div
-          className={`parallax-stage transition-transform duration-300 ease-out origin-center transform-gpu ${
-            isDockPressed ? 'scale-[0.992]' : 'scale-100'
-          }`}
-        >
+        {/* Main Tab Views with Cohesive Whole Part Skeleton Loading & 120FPS Spring Tab Transitions */}
+        <div className="parallax-stage origin-center">
           {isPageLoading && !landedTabs.has(activeTab) ? (
             <AppSkeletonLoader isDark={isDark} type={activeTab} />
           ) : (
             <>
               {landedTabs.has('home') && (
-                <div style={{ display: activeTab === 'home' ? 'block' : 'none' }}>
+                <div className={activeTab === 'home' ? 'block animate-tab-enter' : 'hidden'}>
                   <HomeTab
                     modules={modules}
                     ownerConfig={ownerConfig}
@@ -724,7 +721,7 @@ export default function App() {
               )}
 
               {landedTabs.has('owner') && (
-                <div style={{ display: activeTab === 'owner' ? 'block' : 'none' }}>
+                <div className={activeTab === 'owner' ? 'block animate-tab-enter' : 'hidden'}>
                   <OwnerTab
                     ownerConfig={ownerConfig}
                     isDark={isDark}
@@ -734,7 +731,7 @@ export default function App() {
               )}
 
               {landedTabs.has('profile') && (
-                <div style={{ display: activeTab === 'profile' ? 'block' : 'none' }}>
+                <div className={activeTab === 'profile' ? 'block animate-tab-enter' : 'hidden'}>
                   <ProfileTab
                     user={user}
                     isDark={isDark}
