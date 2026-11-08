@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Sparkles, Zap, Bot, Book, PlaySquare, GraduationCap,
   Globe, Video, Film, Tv, Tag, Music, MessageCircle,
@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { AppModule, OwnerConfig, ThemeId } from '../types';
 import { ImageWithFallback } from './ImageWithFallback';
+import { ModuleSubSectionsModal } from './ModuleSubSectionsModal';
 import { useParallaxGpuCleanup } from '../utils/gpuLayerManager';
 
 interface HomeTabProps {
@@ -46,6 +47,11 @@ export const HomeTab: React.FC<HomeTabProps> = ({
 }) => {
   // Guaranteed GPU Layer release on unmount to prevent VRAM memory leaks on low-end devices
   useParallaxGpuCleanup('.parallax-float-hero, .parallax-float-card, .parallax-float-badge', !isUltraLite);
+
+  const [selectedModuleId, setSelectedModuleId] = useState<number | null>(null);
+  const selectedModule = selectedModuleId !== null
+    ? modules.find((m) => m.id === selectedModuleId) || null
+    : null;
 
   const isFullOfGlass = themeId === 'full-of-glass';
 
@@ -119,7 +125,6 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         <div className="grid grid-cols-2 gap-3.5">
           {modules.map((mod, index) => {
             const IconComp = getIconComponent(mod.iconName);
-            const isAIModule = mod.name.toLowerCase().includes('ai') || mod.id === 1;
             const parallaxClass = index % 2 === 0 ? 'parallax-float-card' : 'parallax-float-card-alt';
             const staggerDelay = `${Math.min(index * 45, 270)}ms`;
             
@@ -205,10 +210,31 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                 : 'bg-gradient-to-br from-white/92 via-white/82 to-indigo-50/50 border border-white hover:border-indigo-300/80 hover:bg-white/95 shadow-[0_14px_32px_rgba(99,102,241,0.10),inset_0_2px_3px_rgba(255,255,255,1)] hover:shadow-[0_20px_42px_rgba(99,102,241,0.18)]'
             }`;
 
+            const subSections = Array.isArray(mod.subSections) ? mod.subSections : [];
+            const isAIModule = mod.name.toLowerCase().includes('ai') || mod.id === 1;
+            const hasSubSections = subSections.length > 0;
+
+            // If the module has sub-sections (or has no direct link and isn't AI), open the Full-Screen Sub-Sections view
+            if (hasSubSections || (!mod.url && !isAIModule)) {
+              return (
+                <button
+                  key={mod.id}
+                  type="button"
+                  onClick={() => setSelectedModuleId(mod.id)}
+                  style={{ animationDelay: staggerDelay }}
+                  className={cardClassName}
+                >
+                  {innerContent}
+                </button>
+              );
+            }
+
+            // Single internal AI module with 0 sub-sections -> open AI chat directly
             if (isAIModule && !mod.url) {
               return (
                 <button
                   key={mod.id}
+                  type="button"
                   onClick={() => onOpenAIChat?.(mod)}
                   style={{ animationDelay: staggerDelay }}
                   className={cardClassName}
@@ -218,12 +244,13 @@ export const HomeTab: React.FC<HomeTabProps> = ({
               );
             }
 
+            // Module with only one link (0 sub-sections + mod.url) -> directly open link
             return (
               <a
                 key={mod.id}
-                href={mod.url || '#'}
-                target={mod.url ? "_blank" : undefined}
-                rel={mod.url ? "noopener noreferrer" : undefined}
+                href={mod.url}
+                target="_blank"
+                rel="noopener noreferrer"
                 style={{ animationDelay: staggerDelay }}
                 className={cardClassName}
               >
@@ -233,6 +260,15 @@ export const HomeTab: React.FC<HomeTabProps> = ({
           })}
         </div>
       </div>
+
+      {/* Module Sub-Sections Modal (opens when clicking any module; defaults to 0 sub-sections) */}
+      <ModuleSubSectionsModal
+        module={selectedModule}
+        onClose={() => setSelectedModuleId(null)}
+        onOpenAIChat={onOpenAIChat}
+        isDark={isDark}
+        themeId={themeId}
+      />
     </main>
   );
 };

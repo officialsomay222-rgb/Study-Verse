@@ -1,11 +1,11 @@
 import React, { useState, useRef } from 'react';
 import {
-  AppModule, OwnerConfig
+  AppModule, OwnerConfig, SubSectionItem
 } from '../types';
 import {
   Plus, Trash2, Edit2, Check, ArrowLeft,
   Link as LinkIcon, RefreshCw, Layout, Crown, Sparkles, Shield, Lock, Unlock, Upload, Key, Eye, EyeOff, AlertCircle, Copy,
-  ArrowUp, ArrowDown, Download, FileUp, Globe, Database
+  ArrowUp, ArrowDown, Download, FileUp, Globe, Database, Layers, X
 } from 'lucide-react';
 import { ImageWithFallback } from './ImageWithFallback';
 import { saveGlobalConfigToFirestore, FIRESTORE_DATABASE_ID } from '../firebase';
@@ -113,6 +113,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     imageUrl: '',
   });
 
+  // Sub-Sections Management State
+  const [managingSubSectionsModuleId, setManagingSubSectionsModuleId] = useState<number | null>(null);
+  const [isAddingSubSection, setIsAddingSubSection] = useState(false);
+  const [editingSubSectionId, setEditingSubSectionId] = useState<number | null>(null);
+  const [subSectionForm, setSubSectionForm] = useState<{
+    name: string;
+    desc: string;
+    tag: string;
+    tagBg: string;
+    url: string;
+    imageUrl: string;
+  }>({
+    name: '',
+    desc: '',
+    tag: 'SUB',
+    tagBg: 'bg-[#5B63E6]',
+    url: '',
+    imageUrl: '',
+  });
+
   const [copySuccess, setCopySuccess] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
   const [publishSuccess, setPublishSuccess] = useState(false);
@@ -121,6 +141,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // File Input Refs
   const ownerAvatarFileRef = useRef<HTMLInputElement>(null);
   const moduleImageFileRef = useRef<HTMLInputElement>(null);
+  const subSectionImageFileRef = useRef<HTMLInputElement>(null);
   const importFileRef = useRef<HTMLInputElement>(null);
 
   const handlePublishToPublic = async () => {
@@ -327,6 +348,25 @@ export const DEFAULT_USER: UserConfig = {
     }
   };
 
+  const handleSubSectionImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (file.size > 8 * 1024 * 1024) {
+      alert('Selected image is too large (max 8MB).');
+      return;
+    }
+
+    try {
+      const compressedBase64 = await compressImage(file);
+      setSubSectionForm(prev => ({ ...prev, imageUrl: compressedBase64 }));
+    } catch (err) {
+      console.error(err);
+      alert('Failed to process sub-section image');
+    }
+    e.target.value = '';
+  };
+
   const handleSaveOwner = (e: React.FormEvent) => {
     e.preventDefault();
     const updated = {
@@ -373,6 +413,7 @@ export const DEFAULT_USER: UserConfig = {
         url: moduleForm.url,
         imageUrl: moduleForm.imageUrl,
         iconBg: 'bg-[#1A1D27] text-white',
+        subSections: [],
       };
       updatedModules = [...modules, newModule];
     }
@@ -386,6 +427,9 @@ export const DEFAULT_USER: UserConfig = {
   const handleDeleteModule = (id: number) => {
     if (confirm('Are you sure you want to delete this module?')) {
       const filtered = modules.filter(m => m.id !== id);
+      if (managingSubSectionsModuleId === id) {
+        setManagingSubSectionsModuleId(null);
+      }
       onSaveModules(filtered);
     }
   };
@@ -414,6 +458,98 @@ export const DEFAULT_USER: UserConfig = {
       imageUrl: mod.imageUrl || '',
     });
     setIsAddingModule(true);
+  };
+
+  // Sub-Sections CRUD & Reorder Handlers
+  const managingModule = managingSubSectionsModuleId !== null
+    ? modules.find(m => m.id === managingSubSectionsModuleId) || null
+    : null;
+
+  const handleAddOrUpdateSubSection = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!managingModule || !subSectionForm.name.trim()) return;
+
+    const currentSubs: SubSectionItem[] = Array.isArray(managingModule.subSections)
+      ? managingModule.subSections
+      : [];
+
+    let updatedSubs: SubSectionItem[];
+    if (editingSubSectionId !== null) {
+      updatedSubs = currentSubs.map(sub => {
+        if (sub.id === editingSubSectionId) {
+          return {
+            ...sub,
+            name: subSectionForm.name,
+            desc: subSectionForm.desc,
+            tag: subSectionForm.tag,
+            tagBg: subSectionForm.tagBg,
+            url: subSectionForm.url,
+            imageUrl: subSectionForm.imageUrl,
+          };
+        }
+        return sub;
+      });
+    } else {
+      const newSub: SubSectionItem = {
+        id: Date.now(),
+        name: subSectionForm.name,
+        desc: subSectionForm.desc || '',
+        tag: subSectionForm.tag || 'NEW',
+        tagBg: subSectionForm.tagBg || 'bg-[#5B63E6]',
+        url: subSectionForm.url,
+        imageUrl: subSectionForm.imageUrl,
+      };
+      updatedSubs = [...currentSubs, newSub];
+    }
+
+    const updatedModules = modules.map(m =>
+      m.id === managingModule.id ? { ...m, subSections: updatedSubs } : m
+    );
+    onSaveModules(updatedModules);
+    setSubSectionForm({ name: '', desc: '', tag: 'SUB', tagBg: 'bg-[#5B63E6]', url: '', imageUrl: '' });
+    setIsAddingSubSection(false);
+    setEditingSubSectionId(null);
+  };
+
+  const handleDeleteSubSection = (subId: number) => {
+    if (!managingModule) return;
+    if (confirm('Delete this sub-section?')) {
+      const currentSubs = Array.isArray(managingModule.subSections) ? managingModule.subSections : [];
+      const updatedSubs = currentSubs.filter(s => s.id !== subId);
+      const updatedModules = modules.map(m =>
+        m.id === managingModule.id ? { ...m, subSections: updatedSubs } : m
+      );
+      onSaveModules(updatedModules);
+    }
+  };
+
+  const handleMoveSubSection = (index: number, direction: 'up' | 'down') => {
+    if (!managingModule) return;
+    const currentSubs = Array.isArray(managingModule.subSections) ? [...managingModule.subSections] : [];
+    const targetIndex = direction === 'up' ? index - 1 : index + 1;
+    if (targetIndex < 0 || targetIndex >= currentSubs.length) return;
+
+    const temp = currentSubs[index];
+    currentSubs[index] = currentSubs[targetIndex];
+    currentSubs[targetIndex] = temp;
+
+    const updatedModules = modules.map(m =>
+      m.id === managingModule.id ? { ...m, subSections: currentSubs } : m
+    );
+    onSaveModules(updatedModules);
+  };
+
+  const startEditSubSection = (sub: SubSectionItem) => {
+    setEditingSubSectionId(sub.id);
+    setSubSectionForm({
+      name: sub.name,
+      desc: sub.desc,
+      tag: sub.tag || 'SUB',
+      tagBg: sub.tagBg || 'bg-[#5B63E6]',
+      url: sub.url || '',
+      imageUrl: sub.imageUrl || '',
+    });
+    setIsAddingSubSection(true);
   };
 
   const handleApplyPreset = (preset: typeof MODULE_PRESETS[0]) => {
@@ -722,6 +858,32 @@ export const DEFAULT_USER: UserConfig = {
                   </div>
 
                   <div className="md:col-span-2">
+                    <label className="text-[11px] font-bold text-gray-400 uppercase block mb-1.5">Badge Tag Color</label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {[
+                        { label: 'Indigo', value: 'bg-[#5B63E6]' },
+                        { label: 'Blue', value: 'bg-[#3156E3]' },
+                        { label: 'Cyan', value: 'bg-[#0EA5E9]' },
+                        { label: 'Emerald', value: 'bg-[#10B981]' },
+                        { label: 'Rose', value: 'bg-[#EF4444]' },
+                        { label: 'Amber', value: 'bg-[#F59E0B]' },
+                        { label: 'Purple', value: 'bg-[#9333EA]' },
+                      ].map((c) => (
+                        <button
+                          key={c.value}
+                          type="button"
+                          onClick={() => setModuleForm({ ...moduleForm, tagBg: c.value })}
+                          className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold text-white transition-all ${c.value} ${
+                            moduleForm.tagBg === c.value ? 'ring-2 ring-white scale-105 shadow-md' : 'opacity-65 hover:opacity-100'
+                          }`}
+                        >
+                          {c.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="md:col-span-2">
                     <label className="text-[11px] font-bold text-gray-400 uppercase block mb-1">Description</label>
                     <input
                       type="text"
@@ -733,7 +895,7 @@ export const DEFAULT_USER: UserConfig = {
                   </div>
 
                   <div className="md:col-span-2">
-                    <label className="text-[11px] font-bold text-gray-400 uppercase block mb-1">Target Link URL (leave empty for internal AI chat)</label>
+                    <label className="text-[11px] font-bold text-gray-400 uppercase block mb-1">Target Link URL (leave empty if using Sub-Sections or AI Chat)</label>
                     <div className="relative">
                       <LinkIcon size={14} className="absolute left-3 top-2.5 text-gray-400" />
                       <input
@@ -756,13 +918,24 @@ export const DEFAULT_USER: UserConfig = {
                         </div>
                       )}
                       <div className="flex-1 space-y-1.5">
-                        <button
-                          type="button"
-                          onClick={() => moduleImageFileRef.current?.click()}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1C243A] hover:bg-[#252E4B] text-xs font-bold text-indigo-300 border border-indigo-500/30"
-                        >
-                          <Upload size={13} /> Select Image from Gallery
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => moduleImageFileRef.current?.click()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1C243A] hover:bg-[#252E4B] text-xs font-bold text-indigo-300 border border-indigo-500/30"
+                          >
+                            <Upload size={13} /> Select Image from Gallery
+                          </button>
+                          {moduleForm.imageUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setModuleForm({ ...moduleForm, imageUrl: '' })}
+                              className="px-2.5 py-1.5 rounded-xl bg-red-500/15 hover:bg-red-500/25 text-[11px] font-bold text-red-300"
+                            >
+                              Clear Image
+                            </button>
+                          )}
+                        </div>
                         <input
                           ref={moduleImageFileRef}
                           type="file"
@@ -782,103 +955,455 @@ export const DEFAULT_USER: UserConfig = {
                   </div>
                 </div>
 
-                <div className="flex gap-2.5 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsAddingModule(false);
-                      setEditingModuleId(null);
-                    }}
-                    className="px-4 py-2 rounded-xl bg-gray-800 text-white font-bold text-xs hover:bg-gray-700"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-md"
-                  >
-                    {editingModuleId !== null ? 'Save Changes' : 'Create Module'}
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2">
+                  <div className="flex gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsAddingModule(false);
+                        setEditingModuleId(null);
+                      }}
+                      className="px-4 py-2 rounded-xl bg-gray-800 text-white font-bold text-xs hover:bg-gray-700"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-md"
+                    >
+                      {editingModuleId !== null ? 'Save Changes' : 'Create Module'}
+                    </button>
+                  </div>
+
+                  {editingModuleId !== null && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setManagingSubSectionsModuleId(editingModuleId);
+                        setIsAddingSubSection(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-400/40 font-bold text-xs"
+                    >
+                      <Layers size={14} />
+                      Manage Sub-Sections ({(modules.find(m => m.id === editingModuleId)?.subSections || []).length})
+                    </button>
+                  )}
                 </div>
               </form>
             )}
 
-            {/* Modules Grid with Reorder Buttons */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-              {modules.map((mod, index) => (
-                <div
-                  key={mod.id}
-                  className={`p-4 rounded-2xl border ${
-                    isDark ? 'bg-[#0E1528]/85 border-white/10' : 'bg-white border-slate-200'
-                  } flex items-center justify-between gap-3 shadow-sm hover:border-indigo-500/40 transition-all`}
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    {/* Reorder Arrows */}
-                    <div className="flex flex-col gap-1 shrink-0">
-                      <button
-                        onClick={() => handleMoveModule(index, 'up')}
-                        disabled={index === 0}
-                        title="Move Up"
-                        className="p-1 rounded bg-white/5 hover:bg-indigo-500/20 disabled:opacity-20 text-gray-300"
-                      >
-                        <ArrowUp size={12} />
-                      </button>
-                      <button
-                        onClick={() => handleMoveModule(index, 'down')}
-                        disabled={index === modules.length - 1}
-                        title="Move Down"
-                        className="p-1 rounded bg-white/5 hover:bg-indigo-500/20 disabled:opacity-20 text-gray-300"
-                      >
-                        <ArrowDown size={12} />
-                      </button>
-                    </div>
-
-                    <div className="w-11 h-11 rounded-xl bg-indigo-500/10 flex items-center justify-center shrink-0 overflow-hidden border border-white/10">
-                      {mod.imageUrl ? (
-                        <ImageWithFallback src={mod.imageUrl} className="w-11 h-11 rounded-xl object-cover" />
+            {/* Sub-Sections Manager Panel for a Selected Module */}
+            {managingModule && (
+              <div className={`p-5 rounded-[2rem] border-2 ${
+                isDark ? 'bg-[#111A33] border-indigo-500/40' : 'bg-indigo-50/40 border-indigo-300'
+              } space-y-4 shadow-2xl animate-in fade-in`}>
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-300 overflow-hidden shrink-0">
+                      {managingModule.imageUrl ? (
+                        <ImageWithFallback src={managingModule.imageUrl} className="w-full h-full object-cover" />
                       ) : (
-                        <Sparkles size={18} className="text-indigo-400" />
+                        <Layers size={18} />
                       )}
                     </div>
-
-                    <div className="min-w-0">
+                    <div>
                       <div className="flex items-center gap-2">
-                        <h4 className="font-bold text-xs truncate text-white">{mod.name}</h4>
-                        <span className="text-[9px] px-1.5 py-0.2 rounded font-black bg-indigo-500/20 text-indigo-300">
-                          {mod.tag}
+                        <h3 className="text-sm font-black text-white">
+                          {managingModule.name.replace(/\n/g, ' ')} · Sub-Sections
+                        </h3>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-500/25 text-indigo-300 border border-indigo-400/30">
+                          {(managingModule.subSections || []).length} Sub-Sections
                         </span>
                       </div>
-                      <p className="text-[11px] text-gray-400 truncate">{mod.desc}</p>
-                      {mod.url ? (
-                        <p className="text-[9.5px] text-indigo-400 truncate flex items-center gap-1">
-                          <Globe size={10} /> {mod.url}
-                        </p>
-                      ) : (
-                        <p className="text-[9.5px] text-emerald-400 truncate flex items-center gap-1">
-                          ⚡ Internal Manus AI Chat
-                        </p>
-                      )}
+                      <p className="text-[11px] text-gray-400">
+                        Each sub-section renders as a full Homepage-style module card inside {managingModule.name.replace(/\n/g, ' ')}.
+                      </p>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-2">
                     <button
-                      onClick={() => startEditModule(mod)}
-                      className="p-2 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-200"
-                      title="Edit"
+                      type="button"
+                      onClick={() => {
+                        setEditingSubSectionId(null);
+                        setSubSectionForm({
+                          name: '',
+                          desc: '',
+                          tag: 'SUB',
+                          tagBg: managingModule.tagBg || 'bg-[#5B63E6]',
+                          url: '',
+                          imageUrl: '',
+                        });
+                        setIsAddingSubSection(true);
+                      }}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-md active:scale-95"
                     >
-                      <Edit2 size={14} />
+                      <Plus size={14} /> Add Sub-Section
                     </button>
                     <button
-                      onClick={() => handleDeleteModule(mod.id)}
-                      className="p-2 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-400"
-                      title="Delete"
+                      type="button"
+                      onClick={() => {
+                        setManagingSubSectionsModuleId(null);
+                        setIsAddingSubSection(false);
+                        setEditingSubSectionId(null);
+                      }}
+                      className="p-2 rounded-xl bg-white/10 hover:bg-white/15 text-gray-300 hover:text-white"
+                      title="Close Sub-Sections Manager"
                     >
-                      <Trash2 size={14} />
+                      <X size={15} />
                     </button>
                   </div>
                 </div>
-              ))}
+
+                {/* Add / Edit Sub-Section Form */}
+                {isAddingSubSection && (
+                  <form onSubmit={handleAddOrUpdateSubSection} className="p-4 rounded-2xl bg-black/30 border border-white/15 space-y-3.5">
+                    <h4 className="text-xs font-bold text-indigo-300 uppercase tracking-wider flex items-center gap-1.5">
+                      <Sparkles size={13} />
+                      {editingSubSectionId !== null ? 'Edit Sub-Section Item' : 'Create Sub-Section Item'}
+                    </h4>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-[10px] font-bold text-gray-400 uppercase block mb-1">Sub-Section Title</label>
+                        <input
+                          type="text"
+                          required
+                          placeholder="e.g. Physics Batch 2026"
+                          value={subSectionForm.name}
+                          onChange={(e) => setSubSectionForm({ ...subSectionForm, name: e.target.value })}
+                          className="w-full bg-black/30 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-400"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] font-bold text-gray-400 uppercase block mb-1">Badge Tag</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. LECTURE, PDF, LIVE"
+                          value={subSectionForm.tag}
+                          onChange={(e) => setSubSectionForm({ ...subSectionForm, tag: e.target.value })}
+                          className="w-full bg-black/30 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-400"
+                        />
+                      </div>
+
+                      <div className="md:col-span-2">
+                        <label className="text-[10px] font-bold text-gray-400 uppercase block mb-1.5">Badge Tag Color</label>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {[
+                            { label: 'Indigo', value: 'bg-[#5B63E6]' },
+                            { label: 'Blue', value: 'bg-[#3156E3]' },
+                            { label: 'Cyan', value: 'bg-[#0EA5E9]' },
+                            { label: 'Emerald', value: 'bg-[#10B981]' },
+                            { label: 'Rose', value: 'bg-[#EF4444]' },
+                            { label: 'Amber', value: 'bg-[#F59E0B]' },
+                            { label: 'Purple', value: 'bg-[#9333EA]' },
+                          ].map((c) => (
+                            <button
+                              key={c.value}
+                              type="button"
+                              onClick={() => setSubSectionForm({ ...subSectionForm, tagBg: c.value })}
+                              className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold text-white transition-all ${c.value} ${
+                                subSectionForm.tagBg === c.value ? 'ring-2 ring-white scale-105 shadow-md' : 'opacity-65 hover:opacity-100'
+                              }`}
+                            >
+                              {c.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="md:col-span-2">
+                        <label className="text-[10px] font-bold text-gray-400 uppercase block mb-1">Description</label>
+                        <input
+                          type="text"
+                          placeholder="Short description for this sub-section"
+                          value={subSectionForm.desc}
+                          onChange={(e) => setSubSectionForm({ ...subSectionForm, desc: e.target.value })}
+                          className="w-full bg-black/30 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-400"
+                        />
+                      </div>
+
+                      <div className="md:col-span-2">
+                        <label className="text-[10px] font-bold text-gray-400 uppercase block mb-1">Target Link URL</label>
+                        <div className="relative">
+                          <LinkIcon size={13} className="absolute left-3 top-2.5 text-gray-400" />
+                          <input
+                            type="url"
+                            placeholder="https://..."
+                            value={subSectionForm.url}
+                            onChange={(e) => setSubSectionForm({ ...subSectionForm, url: e.target.value })}
+                            className="w-full bg-black/30 border border-white/15 rounded-xl pl-8 pr-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-400"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Sub-Section Image Upload & URL */}
+                      <div className="md:col-span-2 space-y-2">
+                        <label className="text-[10px] font-bold text-gray-400 uppercase block">Sub-Section Image / Icon Photo</label>
+                        <div className="flex items-center gap-3">
+                          {subSectionForm.imageUrl && (
+                            <div className="relative w-12 h-12 rounded-xl overflow-hidden border border-white/20 shrink-0 group">
+                              <ImageWithFallback src={subSectionForm.imageUrl} className="w-full h-full object-cover" />
+                              <button
+                                type="button"
+                                onClick={() => setSubSectionForm({ ...subSectionForm, imageUrl: '' })}
+                                className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 flex items-center justify-center text-red-400 transition-opacity"
+                                title="Remove Image"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          )}
+                          <div className="flex-1 space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => subSectionImageFileRef.current?.click()}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1C243A] hover:bg-[#252E4B] text-xs font-bold text-indigo-300 border border-indigo-500/30"
+                              >
+                                <Upload size={13} /> Select Image from Gallery
+                              </button>
+                              {subSectionForm.imageUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSubSectionForm({ ...subSectionForm, imageUrl: '' })}
+                                  className="px-2.5 py-1.5 rounded-xl bg-red-500/15 hover:bg-red-500/25 text-[11px] font-bold text-red-300"
+                                >
+                                  Clear Image
+                                </button>
+                              )}
+                            </div>
+                            <input
+                              ref={subSectionImageFileRef}
+                              type="file"
+                              accept="image/*"
+                              onChange={handleSubSectionImageUpload}
+                              className="hidden"
+                            />
+                            <input
+                              type="url"
+                              placeholder="Or paste web image URL (https://...)"
+                              value={subSectionForm.imageUrl}
+                              onChange={(e) => setSubSectionForm({ ...subSectionForm, imageUrl: e.target.value })}
+                              className="w-full bg-black/30 border border-white/15 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-400"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsAddingSubSection(false);
+                          setEditingSubSectionId(null);
+                        }}
+                        className="px-3.5 py-1.5 rounded-xl bg-gray-800 text-white font-bold text-xs hover:bg-gray-700"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        className="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-md"
+                      >
+                        {editingSubSectionId !== null ? 'Save Sub-Section' : 'Add Sub-Section'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {/* Existing Sub-Sections List */}
+                {(managingModule.subSections || []).length === 0 ? (
+                  <div className="p-6 rounded-2xl bg-black/20 border border-dashed border-white/15 text-center space-y-1.5">
+                    <p className="text-xs font-bold text-gray-300">0 Sub-Sections (Default)</p>
+                    <p className="text-[11px] text-gray-400">
+                      This module currently has zero sub-sections. Click &ldquo;Add Sub-Section&rdquo; above to add one with its own image and link.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {(managingModule.subSections || []).map((sub, sIdx) => (
+                      <div
+                        key={sub.id}
+                        className="p-3.5 rounded-2xl bg-black/25 border border-white/10 flex items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="flex flex-col gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleMoveSubSection(sIdx, 'up')}
+                              disabled={sIdx === 0}
+                              className="p-1 rounded bg-white/5 hover:bg-indigo-500/20 disabled:opacity-20 text-gray-300"
+                            >
+                              <ArrowUp size={11} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleMoveSubSection(sIdx, 'down')}
+                              disabled={sIdx === (managingModule.subSections || []).length - 1}
+                              className="p-1 rounded bg-white/5 hover:bg-indigo-500/20 disabled:opacity-20 text-gray-300"
+                            >
+                              <ArrowDown size={11} />
+                            </button>
+                          </div>
+
+                          <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-white/10 flex items-center justify-center shrink-0 overflow-hidden">
+                            {sub.imageUrl ? (
+                              <ImageWithFallback src={sub.imageUrl} className="w-full h-full object-cover" />
+                            ) : (
+                              <Layers size={16} className="text-indigo-400" />
+                            )}
+                          </div>
+
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <h5 className="font-bold text-xs text-white truncate">{sub.name}</h5>
+                              {sub.tag && (
+                                <span className="text-[9px] px-1.5 py-0.2 rounded font-black bg-indigo-500/20 text-indigo-300">
+                                  {sub.tag}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[10.5px] text-gray-400 truncate">{sub.desc}</p>
+                            {sub.url && (
+                              <p className="text-[9.5px] text-indigo-400 truncate">{sub.url}</p>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => startEditSubSection(sub)}
+                            className="p-2 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-200"
+                            title="Edit Sub-Section"
+                          >
+                            <Edit2 size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSubSection(sub.id)}
+                            className="p-2 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-400"
+                            title="Delete Sub-Section"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Modules Grid with Reorder & Sub-Sections Buttons */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {modules.map((mod, index) => {
+                const subCount = Array.isArray(mod.subSections) ? mod.subSections.length : 0;
+                const isManagingThis = managingSubSectionsModuleId === mod.id;
+                return (
+                  <div
+                    key={mod.id}
+                    className={`p-4 rounded-2xl border ${
+                      isManagingThis
+                        ? 'bg-indigo-950/50 border-indigo-400/60 ring-1 ring-indigo-400/30'
+                        : isDark
+                        ? 'bg-[#0E1528]/85 border-white/10'
+                        : 'bg-white border-slate-200'
+                    } flex flex-col gap-3 shadow-sm hover:border-indigo-500/40 transition-all`}
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        {/* Reorder Arrows */}
+                        <div className="flex flex-col gap-1 shrink-0">
+                          <button
+                            onClick={() => handleMoveModule(index, 'up')}
+                            disabled={index === 0}
+                            title="Move Up"
+                            className="p-1 rounded bg-white/5 hover:bg-indigo-500/20 disabled:opacity-20 text-gray-300"
+                          >
+                            <ArrowUp size={12} />
+                          </button>
+                          <button
+                            onClick={() => handleMoveModule(index, 'down')}
+                            disabled={index === modules.length - 1}
+                            title="Move Down"
+                            className="p-1 rounded bg-white/5 hover:bg-indigo-500/20 disabled:opacity-20 text-gray-300"
+                          >
+                            <ArrowDown size={12} />
+                          </button>
+                        </div>
+
+                        <div className="w-11 h-11 rounded-xl bg-indigo-500/10 flex items-center justify-center shrink-0 overflow-hidden border border-white/10">
+                          {mod.imageUrl ? (
+                            <ImageWithFallback src={mod.imageUrl} className="w-11 h-11 rounded-xl object-cover" />
+                          ) : (
+                            <Sparkles size={18} className="text-indigo-400" />
+                          )}
+                        </div>
+
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <h4 className="font-bold text-xs truncate text-white">{mod.name}</h4>
+                            <span className="text-[9px] px-1.5 py-0.2 rounded font-black bg-indigo-500/20 text-indigo-300">
+                              {mod.tag}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-gray-400 truncate">{mod.desc}</p>
+                          {mod.url ? (
+                            <p className="text-[9.5px] text-indigo-400 truncate flex items-center gap-1">
+                              <Globe size={10} /> {mod.url}
+                            </p>
+                          ) : (
+                            <p className="text-[9.5px] text-emerald-400 truncate flex items-center gap-1">
+                              ⚡ Internal Manus AI Chat
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          onClick={() => {
+                            if (isManagingThis) {
+                              setManagingSubSectionsModuleId(null);
+                            } else {
+                              setManagingSubSectionsModuleId(mod.id);
+                              setIsAddingSubSection(false);
+                              setEditingSubSectionId(null);
+                            }
+                          }}
+                          className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-[11px] font-bold transition-all ${
+                            isManagingThis
+                              ? 'bg-indigo-600 text-white shadow-md'
+                              : 'bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30'
+                          }`}
+                          title="Manage Sub-Sections & Images"
+                        >
+                          <Layers size={13} />
+                          <span>Sub-Sections ({subCount})</span>
+                        </button>
+                        <button
+                          onClick={() => startEditModule(mod)}
+                          className="p-2 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-200"
+                          title="Edit Module"
+                        >
+                          <Edit2 size={14} />
+                        </button>
+                        <button
+                          onClick={() => handleDeleteModule(mod.id)}
+                          className="p-2 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-400"
+                          title="Delete Module"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

@@ -1,3 +1,15 @@
+export interface SubSectionItem {
+  id: number;
+  name: string;
+  desc: string;
+  tag: string;
+  tagBg: string;
+  iconName?: string;
+  iconBg?: string;
+  url?: string;
+  imageUrl?: string;
+}
+
 export interface AppModule {
   id: number;
   name: string;
@@ -8,6 +20,7 @@ export interface AppModule {
   iconBg: string;
   url?: string;
   imageUrl?: string;
+  subSections?: SubSectionItem[];
 }
 
 export interface UserConfig {
@@ -63,12 +76,12 @@ export interface GlassSettings {
 }
 
 export const DEFAULT_GLASS_SETTINGS: GlassSettings = {
-  blur: 14,
-  opacity: 76,
+  blur: 0,
+  opacity: 82,
   specularIntensity: 90,
   glowIntensity: 80,
-  lowEndPerformanceMode: false,
-  doomLoadingEnabled: false,
+  lowEndPerformanceMode: true,
+  doomLoadingEnabled: true,
   navBarMode: 'auto',
 };
 

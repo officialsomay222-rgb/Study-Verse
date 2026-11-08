@@ -58,37 +58,48 @@ export default function App() {
   const [isPageLoading, setIsPageLoading] = useState<boolean>(false);
   const [isDockPressed, setIsDockPressed] = useState<boolean>(false);
 
-  // Glass & Blur customization state (Flagship Liquid Glass optics enabled by default, optimized for all phones)
+  // Glass & 120 FPS Performance state (120 FPS toggle always ON by default for ultra-fast smooth performance)
   const [glassSettings, setGlassSettings] = useState<GlassSettings>(() => {
-    const savedV3 = localStorage.getItem('app_glass_settings_v3');
-    if (savedV3) {
+    const savedV4 = localStorage.getItem('app_glass_settings_v4');
+    if (savedV4) {
       try {
-        return { ...DEFAULT_GLASS_SETTINGS, ...JSON.parse(savedV3) };
-      } catch (e) {
-        console.error('Error parsing glass settings v3', e);
-      }
-    }
-    // Preserve navBarMode if user configured it previously in v2
-    const savedV2 = localStorage.getItem('app_glass_settings_v2');
-    if (savedV2) {
-      try {
-        const parsedV2 = JSON.parse(savedV2);
+        const parsed = JSON.parse(savedV4);
         return {
           ...DEFAULT_GLASS_SETTINGS,
-          navBarMode: parsedV2.navBarMode || 'auto',
+          ...parsed,
+          lowEndPerformanceMode: true,
+          doomLoadingEnabled: true,
+        };
+      } catch (e) {
+        console.error('Error parsing glass settings v4', e);
+      }
+    }
+    const savedPrev = localStorage.getItem('app_glass_settings_v3') || localStorage.getItem('app_glass_settings_v2');
+    if (savedPrev) {
+      try {
+        const parsedPrev = JSON.parse(savedPrev);
+        return {
+          ...DEFAULT_GLASS_SETTINGS,
+          navBarMode: parsedPrev.navBarMode || 'auto',
+          lowEndPerformanceMode: true,
+          doomLoadingEnabled: true,
         };
       } catch {
         // ignore
       }
     }
-    return DEFAULT_GLASS_SETTINGS;
+    return {
+      ...DEFAULT_GLASS_SETTINGS,
+      lowEndPerformanceMode: true,
+      doomLoadingEnabled: true,
+    };
   });
 
   const [isGlassDrawerOpen, setIsGlassDrawerOpen] = useState<boolean>(false);
 
   // Apply glass settings to root CSS variables for dynamic live rendering across all components
   useEffect(() => {
-    localStorage.setItem('app_glass_settings_v3', JSON.stringify(glassSettings));
+    localStorage.setItem('app_glass_settings_v4', JSON.stringify(glassSettings));
     const root = document.documentElement;
     root.style.setProperty('--glass-blur', `${glassSettings.blur}px`);
     root.style.setProperty('--glass-dock-blur', `${Math.max(glassSettings.blur, 8)}px`);
@@ -211,36 +222,14 @@ export default function App() {
     };
   }, [glassSettings.lowEndPerformanceMode]);
 
-  // Dynamic Landed Tabs Cache: once landed, a tab never unmounts or shows skeleton again!
-  const [landedTabs, setLandedTabs] = useState<Set<string>>(() => {
-    const initial = new Set<string>(['home']);
-    if (hasLanded('owner')) initial.add('owner');
-    if (hasLanded('profile')) initial.add('profile');
-    return initial;
-  });
-
+  // Pre-mount all tabs in memory so switching to Settings/Owner never shows messy skeleton loaders while scrolling
   const handleTabChange = (newTab: 'home' | 'owner' | 'profile') => {
     if (newTab === activeTab) return;
+    markLanded(newTab);
+    setIsPageLoading(false);
     setActiveTab(newTab);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-
-    if (!landedTabs.has(newTab)) {
-      markLanded(newTab);
-      setLandedTabs(prev => new Set(prev).add(newTab));
-      setIsPageLoading(true);
-      const timer = setTimeout(() => {
-        setIsPageLoading(false);
-      }, 140);
-      return () => clearTimeout(timer);
-    } else {
-      // Already landed in dynamic cache: 0ms instant transition, zero reload!
-      setIsPageLoading(false);
-    }
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   };
-
-  useEffect(() => {
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, [activeTab]);
 
   // Route / Admin state
   const [isAdminView, setIsAdminView] = useState<boolean>(() => {
@@ -701,53 +690,41 @@ export default function App() {
           onOpenGlassSettings={() => setIsGlassDrawerOpen(true)}
         />
 
-        {/* Main Tab Views with Cohesive Whole Part Skeleton Loading & 120FPS Spring Tab Transitions */}
+        {/* Main Tab Views — Pre-mounted for 0ms instant switching & zero skeleton flicker when scrolling */}
         <div className="parallax-stage origin-center">
-          {isPageLoading && !landedTabs.has(activeTab) ? (
-            <AppSkeletonLoader isDark={isDark} type={activeTab} />
-          ) : (
-            <>
-              {landedTabs.has('home') && (
-                <div className={activeTab === 'home' ? 'block animate-tab-enter' : 'hidden'}>
-                  <HomeTab
-                    modules={modules}
-                    ownerConfig={ownerConfig}
-                    isDark={isDark}
-                    themeId={themeId}
-                    isUltraLite={Boolean(glassSettings.lowEndPerformanceMode)}
-                    onOpenAIChat={(mod) => setActiveAIModule(mod)}
-                  />
-                </div>
-              )}
+          <div className={activeTab === 'home' ? 'block animate-tab-enter' : 'hidden'}>
+            <HomeTab
+              modules={modules}
+              ownerConfig={ownerConfig}
+              isDark={isDark}
+              themeId={themeId}
+              isUltraLite={Boolean(glassSettings.lowEndPerformanceMode)}
+              onOpenAIChat={(mod) => setActiveAIModule(mod)}
+            />
+          </div>
 
-              {landedTabs.has('owner') && (
-                <div className={activeTab === 'owner' ? 'block animate-tab-enter' : 'hidden'}>
-                  <OwnerTab
-                    ownerConfig={ownerConfig}
-                    isDark={isDark}
-                    themeId={themeId}
-                  />
-                </div>
-              )}
+          <div className={activeTab === 'owner' ? 'block animate-tab-enter' : 'hidden'}>
+            <OwnerTab
+              ownerConfig={ownerConfig}
+              isDark={isDark}
+              themeId={themeId}
+            />
+          </div>
 
-              {landedTabs.has('profile') && (
-                <div className={activeTab === 'profile' ? 'block animate-tab-enter' : 'hidden'}>
-                  <ProfileTab
-                    user={user}
-                    isDark={isDark}
-                    themeId={themeId}
-                    isUltraLite={Boolean(glassSettings.lowEndPerformanceMode)}
-                    glassSettings={glassSettings}
-                    onUpdateGlassSettings={setGlassSettings}
-                    onSelectTheme={handleSelectTheme}
-                    onOpenNameModal={() => setIsNameModalOpen(true)}
-                    onOpenGlassSettings={() => setIsGlassDrawerOpen(true)}
-                    onToggleUltraLite={handleToggleUltraLite}
-                  />
-                </div>
-              )}
-            </>
-          )}
+          <div className={activeTab === 'profile' ? 'block animate-tab-enter' : 'hidden'}>
+            <ProfileTab
+              user={user}
+              isDark={isDark}
+              themeId={themeId}
+              isUltraLite={Boolean(glassSettings.lowEndPerformanceMode)}
+              glassSettings={glassSettings}
+              onUpdateGlassSettings={setGlassSettings}
+              onSelectTheme={handleSelectTheme}
+              onOpenNameModal={() => setIsNameModalOpen(true)}
+              onOpenGlassSettings={() => setIsGlassDrawerOpen(true)}
+              onToggleUltraLite={handleToggleUltraLite}
+            />
+          </div>
         </div>
       </div>
 

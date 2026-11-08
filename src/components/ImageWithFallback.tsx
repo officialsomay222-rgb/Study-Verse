@@ -60,11 +60,11 @@ export const ImageWithFallback: React.FC<ImageWithFallbackProps> = ({
     <img
       src={src}
       alt={alt || 'Image'}
-      loading="lazy"
+      loading="eager"
       decoding="async"
       onLoad={handleLoad}
       onError={handleError}
-      className={`${className} transition-opacity duration-150 ${isLoaded ? 'opacity-100' : 'opacity-90'}`}
+      className={`${className} opacity-100`}
       referrerPolicy="no-referrer"
       {...props}
     />
