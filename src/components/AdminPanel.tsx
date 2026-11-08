@@ -391,13 +391,14 @@ export const DEFAULT_USER: UserConfig = {
     if (editingModuleId !== null) {
       updatedModules = modules.map(m => {
         if (m.id === editingModuleId) {
+          const hasSubSections = Array.isArray(m.subSections) && m.subSections.length > 0;
           return {
             ...m,
             name: moduleForm.name,
             desc: moduleForm.desc,
             tag: moduleForm.tag,
             tagBg: moduleForm.tagBg,
-            url: moduleForm.url,
+            url: hasSubSections ? '' : moduleForm.url,
             imageUrl: moduleForm.imageUrl,
           };
         }
@@ -503,7 +504,7 @@ export const DEFAULT_USER: UserConfig = {
     }
 
     const updatedModules = modules.map(m =>
-      m.id === managingModule.id ? { ...m, subSections: updatedSubs } : m
+      m.id === managingModule.id ? { ...m, url: '', subSections: updatedSubs } : m
     );
     onSaveModules(updatedModules);
     setSubSectionForm({ name: '', desc: '', tag: 'SUB', tagBg: 'bg-[#5B63E6]', url: '', imageUrl: '' });
@@ -895,17 +896,31 @@ export const DEFAULT_USER: UserConfig = {
                   </div>
 
                   <div className="md:col-span-2">
-                    <label className="text-[11px] font-bold text-gray-400 uppercase block mb-1">Target Link URL (leave empty if using Sub-Sections or AI Chat)</label>
-                    <div className="relative">
-                      <LinkIcon size={14} className="absolute left-3 top-2.5 text-gray-400" />
-                      <input
-                        type="url"
-                        placeholder="https://..."
-                        value={moduleForm.url}
-                        onChange={(e) => setModuleForm({ ...moduleForm, url: e.target.value })}
-                        className="w-full bg-black/20 border border-white/15 rounded-xl pl-9 pr-3 py-2.5 text-xs text-white focus:outline-none focus:border-indigo-400"
-                      />
-                    </div>
+                    {editingModuleId !== null &&
+                    (modules.find((m) => m.id === editingModuleId)?.subSections || []).length > 0 ? (
+                      <div className="p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/30 flex items-center gap-2.5">
+                        <Layers size={15} className="text-indigo-400 shrink-0" />
+                        <p className="text-[11px] font-bold text-indigo-300">
+                          Main module link is disabled because this module has Sub-Sections. Links are managed inside each Sub-Section.
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        <label className="text-[11px] font-bold text-gray-400 uppercase block mb-1">
+                          Target Link URL (Automatically removed if Sub-Sections are added)
+                        </label>
+                        <div className="relative">
+                          <LinkIcon size={14} className="absolute left-3 top-2.5 text-gray-400" />
+                          <input
+                            type="url"
+                            placeholder="https://..."
+                            value={moduleForm.url}
+                            onChange={(e) => setModuleForm({ ...moduleForm, url: e.target.value })}
+                            className="w-full bg-black/20 border border-white/15 rounded-xl pl-9 pr-3 py-2.5 text-xs text-white focus:outline-none focus:border-indigo-400"
+                          />
+                        </div>
+                      </>
+                    )}
                   </div>
 
                   {/* Image Upload */}
@@ -1352,7 +1367,11 @@ export const DEFAULT_USER: UserConfig = {
                             </span>
                           </div>
                           <p className="text-[11px] text-gray-400 truncate">{mod.desc}</p>
-                          {mod.url ? (
+                          {subCount > 0 ? (
+                            <p className="text-[9.5px] text-indigo-300 truncate flex items-center gap-1 font-semibold">
+                              <Layers size={10} /> {subCount} Sub-Section{subCount > 1 ? 's' : ''} (Links edited in Sub-Sections)
+                            </p>
+                          ) : mod.url ? (
                             <p className="text-[9.5px] text-indigo-400 truncate flex items-center gap-1">
                               <Globe size={10} /> {mod.url}
                             </p>

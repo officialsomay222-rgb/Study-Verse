@@ -261,14 +261,16 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         </div>
       </div>
 
-      {/* Module Sub-Sections Modal (opens when clicking any module; defaults to 0 sub-sections) */}
-      <ModuleSubSectionsModal
-        module={selectedModule}
-        onClose={() => setSelectedModuleId(null)}
-        onOpenAIChat={onOpenAIChat}
-        isDark={isDark}
-        themeId={themeId}
-      />
+      {/* Doomloaded Full-Screen Module Sub-Sections View (Unmounted with 0 RAM/DOM overhead until a module is clicked) */}
+      {selectedModule && (
+        <ModuleSubSectionsModal
+          module={selectedModule}
+          onClose={() => setSelectedModuleId(null)}
+          onOpenAIChat={onOpenAIChat}
+          isDark={isDark}
+          themeId={themeId}
+        />
+      )}
     </main>
   );
 };

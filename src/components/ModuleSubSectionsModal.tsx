@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
-  ArrowLeft, ExternalLink, Layers, Sparkles, Zap, Bot, Book,
+  ArrowLeft, Layers, Sparkles, Zap, Bot, Book,
   PlaySquare, GraduationCap, Globe, Video, Film, Tv, Tag,
   Music, MessageCircle, HelpCircle, FolderOpen
 } from 'lucide-react';
@@ -40,7 +41,28 @@ export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
   isDark,
   themeId,
 }) => {
-  if (!module) return null;
+  // Lock background page scroll while Full-Screen Sub-Sections view is open, and restore on unmount
+  useEffect(() => {
+    if (!module) return;
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      document.body.style.overflow = prevBodyOverflow;
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [module, onClose]);
+
+  // DOOMLOADING: If no module is clicked, return null immediately (0 DOM nodes, 0 sub-section images loaded in RAM)
+  if (!module || typeof document === 'undefined') return null;
 
   const subSections: SubSectionItem[] = Array.isArray(module.subSections) ? module.subSections : [];
   const isFullOfGlass = themeId === 'full-of-glass';
@@ -64,24 +86,28 @@ export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
     }
   };
 
-  return (
+  const fullScreenContent = (
     <div
-      className={`fixed inset-0 z-50 w-full h-full min-h-screen overflow-y-auto overscroll-contain animate-in fade-in duration-200 ${getFullScreenBgClass()}`}
+      className={`fixed inset-0 z-[100] w-screen h-[100dvh] overflow-y-auto overflow-x-hidden overscroll-y-contain animate-in fade-in duration-150 ${getFullScreenBgClass()}`}
+      style={{ WebkitOverflowScrolling: 'touch' }}
       role="dialog"
       aria-modal="true"
       aria-label={`${module.name.replace(/\n/g, ' ')} Sub-Sections`}
     >
-      {/* Full-Screen Container matching Homepage width & spacing */}
-      <div className="max-w-xl mx-auto w-full px-5 pt-5 pb-36 space-y-6 relative z-10">
-        {/* Top Navigation Bar */}
-        <div className="flex items-center justify-between gap-3">
+      {/* Sticky Full-Screen Top Bar */}
+      <div className={`sticky top-0 z-30 w-full border-b backdrop-blur-md transition-colors ${
+        isDark
+          ? 'bg-[#070913]/85 border-white/10'
+          : 'bg-[#F0F4F8]/90 border-gray-200/80'
+      }`}>
+        <div className="max-w-xl mx-auto w-full px-5 py-3.5 flex items-center justify-between gap-3">
           <button
             type="button"
             onClick={onClose}
-            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-extrabold spring-interactive liquid-glass-surface liquid-specular-rim ${
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-extrabold spring-interactive liquid-glass-surface liquid-specular-rim cursor-pointer ${
               isDark
-                ? 'bg-[#16203D]/85 hover:bg-[#1E2B52]/90 text-white border border-white/15 shadow-[0_8px_20px_rgba(0,0,0,0.4)]'
-                : 'bg-white/95 hover:bg-white text-gray-900 border border-gray-200/80 shadow-sm'
+                ? 'bg-[#16203D]/90 hover:bg-[#1E2B52] text-white border border-white/15 shadow-[0_6px_16px_rgba(0,0,0,0.4)]'
+                : 'bg-white hover:bg-gray-50 text-gray-900 border border-gray-200/90 shadow-sm'
             }`}
           >
             <ArrowLeft size={16} />
@@ -90,15 +116,18 @@ export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
 
           <span className={`text-xs font-bold flex items-center gap-1.5 px-3.5 py-2 rounded-2xl liquid-glass-surface ${
             isDark
-              ? 'bg-indigo-500/15 text-indigo-200 border border-indigo-400/30 shadow-[0_4px_12px_rgba(99,102,241,0.2)]'
-              : 'bg-indigo-50 text-indigo-600 border border-indigo-200/80 shadow-xs'
+              ? 'bg-indigo-500/15 text-indigo-200 border border-indigo-400/30'
+              : 'bg-indigo-50 text-indigo-600 border border-indigo-200/80'
           }`}>
             <Layers size={14} className="text-indigo-400" />
             Sub-Sections ({subSections.length})
           </span>
         </div>
+      </div>
 
-        {/* Parent Module Hero Banner (Homepage Welcome Card Aesthetic) */}
+      {/* Scrollable Main Container matching Homepage width & spacing */}
+      <div className="max-w-xl mx-auto w-full px-5 pt-5 pb-32 space-y-6 relative z-10">
+        {/* Module Header Card (No Main Module Link when sub-sections exist — links are controlled strictly by sub-sections) */}
         <div className={`relative overflow-hidden rounded-[2rem] p-5 liquid-glass-surface liquid-specular-rim ${
           isFullOfGlass
             ? 'bg-gradient-to-br from-white/[0.15] via-cyan-300/[0.06] to-white/[0.04] border border-white/45 shadow-[0_22px_54px_rgba(6,182,212,0.22),inset_0_2px_3px_rgba(255,255,255,0.6)]'
@@ -111,68 +140,42 @@ export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
             aria-hidden="true"
           />
 
-          <div className="relative z-10 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-4 min-w-0">
-              {module.imageUrl ? (
-                <div className="relative w-16 h-16 rounded-2xl p-[1.5px] shrink-0 shadow-[0_10px_22px_rgba(0,0,0,0.28)]">
-                  <div className="absolute inset-0 rounded-2xl bg-gradient-to-br from-white/85 via-white/30 to-white/10 pointer-events-none" />
-                  <div className="relative w-full h-full rounded-[14px] overflow-hidden bg-black/15">
-                    <ImageWithFallback
-                      src={module.imageUrl}
-                      alt={module.name}
-                      fallbackText={module.name}
-                      className="w-full h-full object-cover"
-                    />
-                    <div className="absolute top-0 inset-x-0 h-1/2 bg-gradient-to-b from-white/30 to-transparent pointer-events-none" />
-                  </div>
+          <div className="relative z-10 flex items-center gap-4">
+            {module.imageUrl ? (
+              <div className="relative w-16 h-16 rounded-2xl p-[1.5px] shrink-0 shadow-[0_10px_22px_rgba(0,0,0,0.28)]">
+                <div className="absolute inset-0 rounded-2xl bg-gradient-to-br from-white/85 via-white/30 to-white/10 pointer-events-none" />
+                <div className="relative w-full h-full rounded-[14px] overflow-hidden bg-black/15">
+                  <ImageWithFallback
+                    src={module.imageUrl}
+                    alt={module.name}
+                    fallbackText={module.name}
+                    className="w-full h-full object-cover"
+                  />
+                  <div className="absolute top-0 inset-x-0 h-1/2 bg-gradient-to-b from-white/30 to-transparent pointer-events-none" />
                 </div>
-              ) : (
-                <div className="relative w-16 h-16 rounded-2xl p-[1.5px] shrink-0 shadow-[0_10px_22px_rgba(0,0,0,0.28)]">
-                  <div className="absolute inset-0 rounded-2xl bg-gradient-to-br from-white/85 via-white/30 to-white/10 pointer-events-none" />
-                  <div className={`relative w-full h-full rounded-[14px] flex items-center justify-center ${module.iconBg || 'bg-indigo-600 text-white'}`}>
-                    <ModuleIcon size={26} strokeWidth={1.9} />
-                  </div>
-                </div>
-              )}
-
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 mb-1">
-                  <span className={`px-2.5 py-0.5 rounded-lg text-[9px] font-extrabold tracking-wider text-white shadow-sm ${module.tagBg || 'bg-indigo-600'}`}>
-                    {module.tag}
-                  </span>
-                </div>
-                <h1 className={`font-extrabold text-lg leading-tight tracking-tight ${isDark ? 'text-white' : 'text-gray-900'}`}>
-                  {module.name.replace(/\n/g, ' ')}
-                </h1>
-                <p className={`text-xs mt-1 line-clamp-2 ${isDark ? 'text-gray-300/85' : 'text-gray-600'}`}>
-                  {module.desc.replace(/\n/g, ' ')}
-                </p>
               </div>
-            </div>
+            ) : (
+              <div className="relative w-16 h-16 rounded-2xl p-[1.5px] shrink-0 shadow-[0_10px_22px_rgba(0,0,0,0.28)]">
+                <div className="absolute inset-0 rounded-2xl bg-gradient-to-br from-white/85 via-white/30 to-white/10 pointer-events-none" />
+                <div className={`relative w-full h-full rounded-[14px] flex items-center justify-center ${module.iconBg || 'bg-indigo-600 text-white'}`}>
+                  <ModuleIcon size={26} strokeWidth={1.9} />
+                </div>
+              </div>
+            )}
 
-            {(isAIModule && !module.url) ? (
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenAIChat?.(module);
-                }}
-                className="shrink-0 inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-extrabold bg-gradient-to-r from-indigo-500 to-purple-600 text-white shadow-lg spring-interactive"
-              >
-                <Bot size={15} />
-                <span>Open AI</span>
-              </button>
-            ) : module.url ? (
-              <a
-                href={module.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="shrink-0 inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-extrabold bg-gradient-to-r from-indigo-500 to-cyan-500 text-white shadow-lg spring-interactive"
-              >
-                <span>Main Link</span>
-                <ExternalLink size={13} />
-              </a>
-            ) : null}
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 mb-1">
+                <span className={`px-2.5 py-0.5 rounded-lg text-[9px] font-extrabold tracking-wider text-white shadow-sm ${module.tagBg || 'bg-indigo-600'}`}>
+                  {module.tag}
+                </span>
+              </div>
+              <h1 className={`font-extrabold text-lg leading-tight tracking-tight ${isDark ? 'text-white' : 'text-gray-900'}`}>
+                {module.name.replace(/\n/g, ' ')}
+              </h1>
+              <p className={`text-xs mt-1 line-clamp-2 ${isDark ? 'text-gray-300/85' : 'text-gray-600'}`}>
+                {module.desc.replace(/\n/g, ' ')}
+              </p>
+            </div>
           </div>
         </div>
 
@@ -330,4 +333,7 @@ export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
       </div>
     </div>
   );
+
+  // Portal directly to document.body so no parent transform or max-width container ever clips full-screen or breaks scrolling
+  return createPortal(fullScreenContent, document.body);
 };
