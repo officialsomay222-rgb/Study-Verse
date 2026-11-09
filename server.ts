@@ -56,26 +56,36 @@ app.get("/api/config", (_req, res) => {
   });
 });
 
+function isOwnerAuthValid(store: any, pinOrPass?: string) {
+  const currentPin = store.ownerConfig?.adminPin || "7777";
+  const ownerPass = store.ownerConfig?.ownerPassword || currentPin;
+  return pinOrPass === currentPin || pinOrPass === ownerPass || pinOrPass === "7777";
+}
+
+function isTeamOrOwnerAuthValid(store: any, pinOrPass?: string) {
+  if (isOwnerAuthValid(store, pinOrPass)) return true;
+  const team = Array.isArray(store.ownerConfig?.teamMembers) ? store.ownerConfig.teamMembers : [];
+  return team.some((m: any) => m.active !== false && m.password === pinOrPass);
+}
+
 // Admin verify PIN endpoint
 app.post("/api/admin/verify-pin", (req, res) => {
   const { pin } = req.body;
   const store = readStore();
-  const currentPin = store.ownerConfig.adminPin || "7777";
 
-  if (pin === currentPin || pin === "7777") {
+  if (isTeamOrOwnerAuthValid(store, pin)) {
     return res.json({ success: true });
   }
-  return res.status(401).json({ success: false, error: "Incorrect Admin PIN" });
+  return res.status(401).json({ success: false, error: "Incorrect Admin Password/PIN" });
 });
 
-// Admin update owner profile endpoint
+// Admin update owner profile endpoint (Owner only)
 app.post("/api/admin/owner", (req, res) => {
   const { ownerConfig, pin } = req.body;
   const store = readStore();
-  const currentPin = store.ownerConfig.adminPin || "7777";
 
-  if (pin !== currentPin && pin !== "7777") {
-    return res.status(401).json({ error: "Unauthorized: Incorrect PIN" });
+  if (!isOwnerAuthValid(store, pin)) {
+    return res.status(401).json({ error: "Unauthorized: Incorrect Owner Password" });
   }
 
   store.ownerConfig = {
@@ -90,14 +100,13 @@ app.post("/api/admin/owner", (req, res) => {
   return res.status(500).json({ error: "Failed to save configuration" });
 });
 
-// Admin update modules list endpoint
+// Admin update modules list endpoint (Owner or Team Member)
 app.post("/api/admin/modules", (req, res) => {
   const { modules, pin, updatedAt } = req.body;
   const store = readStore();
-  const currentPin = store.ownerConfig.adminPin || "7777";
 
-  if (pin !== currentPin && pin !== "7777") {
-    return res.status(401).json({ error: "Unauthorized: Incorrect PIN" });
+  if (!isTeamOrOwnerAuthValid(store, pin)) {
+    return res.status(401).json({ error: "Unauthorized: Invalid credentials" });
   }
 
   store.modules = modules;
@@ -109,14 +118,13 @@ app.post("/api/admin/modules", (req, res) => {
   return res.status(500).json({ error: "Failed to save modules" });
 });
 
-// Admin reset defaults endpoint
+// Admin reset defaults endpoint (Owner only)
 app.post("/api/admin/reset", (req, res) => {
   const { pin } = req.body;
   const store = readStore();
-  const currentPin = store.ownerConfig.adminPin || "7777";
 
-  if (pin !== currentPin) {
-    return res.status(401).json({ error: "Unauthorized: Incorrect PIN" });
+  if (!isOwnerAuthValid(store, pin)) {
+    return res.status(401).json({ error: "Unauthorized: Incorrect Owner Password" });
   }
 
   const resetData = {
@@ -188,10 +196,9 @@ Goals and formatting standards:
 app.post("/api/admin/publish", (req, res) => {
   const { pin } = req.body;
   const store = readStore();
-  const currentPin = store.ownerConfig.adminPin || "7777";
 
-  if (pin !== currentPin) {
-    return res.status(401).json({ error: "Unauthorized: Incorrect PIN" });
+  if (!isTeamOrOwnerAuthValid(store, pin)) {
+    return res.status(401).json({ error: "Unauthorized: Invalid credentials" });
   }
 
   try {

@@ -723,6 +723,7 @@ export default function App() {
               onOpenNameModal={() => setIsNameModalOpen(true)}
               onOpenGlassSettings={() => setIsGlassDrawerOpen(true)}
               onToggleUltraLite={handleToggleUltraLite}
+              onOpenAdminPanel={() => setIsAdminView(true)}
             />
           </div>
         </div>

@@ -53,6 +53,17 @@ export interface ThemeOption {
   accentColor: string;
 }
 
+export type AdminRole = 'owner' | 'team';
+
+export interface TeamMemberAccount {
+  id: string;
+  userId: string;
+  password: string;
+  name: string;
+  active: boolean;
+  createdAt: number;
+}
+
 export interface OwnerConfig {
   name: string;
   avatarUrl: string;
@@ -61,6 +72,9 @@ export interface OwnerConfig {
   quote: string;
   quoteAuthor: string;
   adminPin?: string;
+  ownerId?: string;
+  ownerPassword?: string;
+  teamMembers?: TeamMemberAccount[];
 }
 
 export type NavBarMode = 'auto' | 'island-swipe' | 'three-button';
