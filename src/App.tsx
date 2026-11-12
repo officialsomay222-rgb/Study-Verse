@@ -1,23 +1,80 @@
 import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import { Home, User as UserIcon, X, ExternalLink, RefreshCw } from 'lucide-react';
-import { AppModule, OwnerConfig, UserConfig, ThemeId, GlassSettings, DEFAULT_GLASS_SETTINGS } from './types';
+import {
+  AppModule,
+  OwnerConfig,
+  UserConfig,
+  ThemeId,
+  GlassSettings,
+  DEFAULT_GLASS_SETTINGS,
+  SuperProfileState,
+  ChatUserProfile,
+} from './types';
 import { INITIAL_MODULES, DEFAULT_OWNER, DEFAULT_USER } from './data';
 import { THEME_OPTIONS } from './themes';
 import { Header } from './components/Header';
 import { HomeTab } from './components/HomeTab';
 import { OwnerTab } from './components/OwnerTab';
 import { ProfileTab } from './components/ProfileTab';
-import { AdminPanel } from './components/AdminPanel';
+import { AdminPanel, ADMIN_SESSION_STORAGE_KEY } from './components/AdminPanel';
 import { NameSetupModal } from './components/NameSetupModal';
-import { ImageWithFallback } from './components/ImageWithFallback';
-import { AIChat } from './components/AIChat';
+import { DirectChatModal } from './components/DirectChatModal';
+import { SuperProfileModal } from './components/SuperProfileModal';
 import { LiquidCapsuleNavbar } from './components/LiquidCapsuleNavbar';
 import { GlassSettingsDrawer } from './components/GlassSettingsDrawer';
 import { YouTubeTopBar } from './components/YouTubeTopBar';
-import { AppSkeletonLoader } from './components/AppSkeletonLoader';
-import { subscribeToGlobalConfig, saveGlobalConfigToFirestore } from './firebase';
+import {
+  subscribeToGlobalConfig,
+  saveGlobalConfigToFirestore,
+  getOrCreateDeviceUserId,
+  syncChatUserProfile,
+  subscribeToAllChatUsers,
+  subscribeToUserChatStatus,
+  testFirestoreConnection,
+} from './firebase';
 import { releaseGpuLayers, activateGpuLayers } from './utils/gpuLayerManager';
-import { hasLanded, markLanded, preloadAndCacheImage, setDoomLoadingActive, purgeHeavyCache } from './utils/dynamicCache';
+import { markLanded, setDoomLoadingActive, purgeHeavyCache } from './utils/dynamicCache';
+import {
+  normalizeSecureOwnerConfig,
+  sanitizeOwnerConfigForPublicSync,
+} from './utils/security';
+
+const getAdminAuthHeaders = (): Record<string, string> => {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const raw = sessionStorage.getItem(ADMIN_SESSION_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.token) {
+        headers.Authorization = `Bearer ${parsed.token}`;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return headers;
+};
+
+const normalizeModulesForDirectChat = (list: AppModule[]): AppModule[] =>
+  list.map((mod) => {
+    if (
+      mod.id === 1 &&
+      mod.name.trim().toLowerCase().includes('manus ai') &&
+      !(mod.url || '').trim()
+    ) {
+      return {
+        ...mod,
+        name: 'Direct Chat',
+        desc: 'Message Owner directly & get live replies',
+        tag: 'CHAT',
+        tagBg: 'bg-[#5B63E6]',
+        iconName: 'MessageCircle',
+        iconBg: 'bg-gradient-to-br from-indigo-500 to-cyan-500 text-white',
+        imageUrl: '',
+      };
+    }
+    return mod;
+  });
 
 export default function App() {
   // Theme state
@@ -52,11 +109,28 @@ export default function App() {
     handleSelectTheme(THEME_OPTIONS[nextIndex].id);
   };
 
-  // Active tab state
+  // Active tab & modal states
   const [activeTab, setActiveTab] = useState<'home' | 'owner' | 'profile'>('home');
-  const [activeAIModule, setActiveAIModule] = useState<AppModule | null>(null);
+  const [activeChatModule, setActiveChatModule] = useState<AppModule | null>(null);
   const [isPageLoading, setIsPageLoading] = useState<boolean>(false);
   const [isDockPressed, setIsDockPressed] = useState<boolean>(false);
+
+  // One-time-per-device Super Profile state & Live Direct Chat directory
+  const [superProfile, setSuperProfile] = useState<SuperProfileState | null>(() => {
+    try {
+      const saved = localStorage.getItem('studyverse_super_profile_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && parsed.activated) return parsed;
+      }
+    } catch (e) {
+      console.warn('Error parsing super profile state', e);
+    }
+    return null;
+  });
+  const [isSuperProfileModalOpen, setIsSuperProfileModalOpen] = useState<boolean>(false);
+  const [chatUsers, setChatUsers] = useState<ChatUserProfile[]>([]);
+  const [myChatStatus, setMyChatStatus] = useState<ChatUserProfile | null>(null);
 
   // Glass & 120 FPS Performance state (120 FPS toggle always ON by default for ultra-fast smooth performance)
   const [glassSettings, setGlassSettings] = useState<GlassSettings>(() => {
@@ -238,30 +312,41 @@ export default function App() {
     return path.endsWith('/admin') || path === '/admin' || hash === '#admin' || hash === '#/admin';
   });
 
-  // User state
+  // User state (always backed by a persistent device userId for private Direct Chat)
   const [user, setUser] = useState<UserConfig>(() => {
     const saved = localStorage.getItem('app_user_config');
     if (saved) {
       try {
-        return JSON.parse(saved);
+        const parsed = JSON.parse(saved);
+        const uid = getOrCreateDeviceUserId(parsed.userId);
+        return {
+          ...DEFAULT_USER,
+          ...parsed,
+          userId: uid,
+          createdAt: parsed.createdAt || Date.now(),
+        };
       } catch (e) {
         console.error('Error parsing user config', e);
       }
     }
-    return DEFAULT_USER;
+    return {
+      ...DEFAULT_USER,
+      userId: getOrCreateDeviceUserId(),
+      createdAt: Date.now(),
+    };
   });
 
-  // Owner state
+  // Owner state (normalized to strip any legacy 4-digit PIN and enforce 8-digit SHA-256 hash)
   const [ownerConfig, setOwnerConfig] = useState<OwnerConfig>(() => {
     const saved = localStorage.getItem('app_owner_config');
     if (saved) {
       try {
-        return JSON.parse(saved);
+        return normalizeSecureOwnerConfig(JSON.parse(saved));
       } catch (e) {
         console.error('Error parsing owner config', e);
       }
     }
-    return DEFAULT_OWNER;
+    return normalizeSecureOwnerConfig(DEFAULT_OWNER);
   });
 
   // Loading state for global config
@@ -285,13 +370,13 @@ export default function App() {
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
+          return normalizeModulesForDirectChat(parsed);
         }
       } catch (e) {
         console.error('Error parsing modules', e);
       }
     }
-    return INITIAL_MODULES;
+    return normalizeModulesForDirectChat(INITIAL_MODULES);
   });
 
   // Fetch global config from Firestore on mount for live multi-user sync (Primary source of truth)
@@ -304,17 +389,19 @@ export default function App() {
         if (!hasFirestoreSyncedRef.current || incomingTime >= lastUpdatedAtRef.current || lastUpdatedAtRef.current === 0) {
           hasFirestoreSyncedRef.current = true;
           if (data.ownerConfig) {
-            setOwnerConfig(data.ownerConfig);
+            const safeOwner = normalizeSecureOwnerConfig(data.ownerConfig);
+            setOwnerConfig(safeOwner);
             try {
-              localStorage.setItem('app_owner_config', JSON.stringify(data.ownerConfig));
+              localStorage.setItem('app_owner_config', JSON.stringify(safeOwner));
             } catch (e) {
               console.warn('localStorage error', e);
             }
           }
           if (data.modules && Array.isArray(data.modules) && data.modules.length > 0) {
-            setModules(data.modules);
+            const normalized = normalizeModulesForDirectChat(data.modules);
+            setModules(normalized);
             try {
-              localStorage.setItem('app_modules', JSON.stringify(data.modules));
+              localStorage.setItem('app_modules', JSON.stringify(normalized));
             } catch (e) {
               console.warn('localStorage error', e);
             }
@@ -349,15 +436,17 @@ export default function App() {
         // Only accept if Firestore hasn't synced yet AND incomingTime is actually newer
         if (!hasFirestoreSyncedRef.current && incomingTime > 0 && incomingTime > lastUpdatedAtRef.current) {
           if (data.ownerConfig) {
-            setOwnerConfig(data.ownerConfig);
+            const safeOwner = normalizeSecureOwnerConfig(data.ownerConfig);
+            setOwnerConfig(safeOwner);
             try {
-              localStorage.setItem('app_owner_config', JSON.stringify(data.ownerConfig));
+              localStorage.setItem('app_owner_config', JSON.stringify(safeOwner));
             } catch {}
           }
           if (data.modules && Array.isArray(data.modules) && data.modules.length > 0) {
-            setModules(data.modules);
+            const normalized = normalizeModulesForDirectChat(data.modules);
+            setModules(normalized);
             try {
-              localStorage.setItem('app_modules', JSON.stringify(data.modules));
+              localStorage.setItem('app_modules', JSON.stringify(normalized));
             } catch {}
           }
           lastUpdatedAtRef.current = incomingTime;
@@ -373,6 +462,41 @@ export default function App() {
         setIsConfigLoaded(true);
       });
   }, []);
+
+  // Validate Firestore connection on startup & sync signed-up user profile for Direct Chat inbox
+  useEffect(() => {
+    testFirestoreConnection();
+  }, []);
+
+  useEffect(() => {
+    const uid = getOrCreateDeviceUserId(user.userId);
+    const effectiveName = (user.name || '').trim();
+    if (!effectiveName && user.isFirstTime) return;
+    syncChatUserProfile({
+      ...user,
+      userId: uid,
+      name: effectiveName || `Member ${uid.slice(-4)}`,
+    }).catch((err) => {
+      console.warn('Chat user profile sync deferred:', err);
+    });
+  }, [user.userId, user.name, user.avatarUrl, user.isFirstTime]);
+
+  // Real-time chat subscription: Super Profile sees ALL users; Regular user only sees own unread status
+  useEffect(() => {
+    if (superProfile?.activated) {
+      const unsub = subscribeToAllChatUsers(setChatUsers);
+      setMyChatStatus(null);
+      return () => unsub();
+    }
+    setChatUsers([]);
+    const uid = user.userId || getOrCreateDeviceUserId();
+    const unsub = subscribeToUserChatStatus(uid, setMyChatStatus);
+    return () => unsub();
+  }, [superProfile?.activated, user.userId]);
+
+  const unreadChatCount = superProfile?.activated
+    ? chatUsers.reduce((sum, u) => sum + (u.unreadByAdmin || 0), 0)
+    : myChatStatus?.unreadByUser || 0;
 
   // Name setup modal state
   const [isNameModalOpen, setIsNameModalOpen] = useState<boolean>(user.isFirstTime || !user.name);
@@ -440,40 +564,61 @@ export default function App() {
   };
 
   const handleSaveName = (newName: string, newAvatarUrl: string) => {
-    setUser({
+    const uid = getOrCreateDeviceUserId(user.userId);
+    const updatedUser: UserConfig = {
+      userId: uid,
       name: newName,
       avatarUrl: newAvatarUrl,
       isFirstTime: false,
-    });
+      createdAt: user.createdAt || Date.now(),
+    };
+    setUser(updatedUser);
     setIsNameModalOpen(false);
+    syncChatUserProfile(updatedUser).catch((err) => {
+      console.warn('Failed to sync user profile for Direct Chat:', err);
+    });
+  };
+
+  const handleActivateSuperProfile = (next: SuperProfileState) => {
+    setSuperProfile(next);
+    try {
+      localStorage.setItem('studyverse_super_profile_v1', JSON.stringify(next));
+    } catch {}
+  };
+
+  const handleDeactivateSuperProfile = () => {
+    setSuperProfile(null);
+    try {
+      localStorage.removeItem('studyverse_super_profile_v1');
+    } catch {}
   };
 
   const handleSaveOwnerConfig = async (newConfig: OwnerConfig) => {
     const timestamp = Date.now();
-    setOwnerConfig(newConfig);
+    const safeConfig = sanitizeOwnerConfigForPublicSync(newConfig);
+    setOwnerConfig(safeConfig);
     lastUpdatedAtRef.current = timestamp;
     setLastUpdatedAt(timestamp);
 
     try {
-      localStorage.setItem('app_owner_config', JSON.stringify(newConfig));
+      localStorage.setItem('app_owner_config', JSON.stringify(safeConfig));
       localStorage.setItem('app_config_timestamp', String(timestamp));
     } catch (e) {
       console.warn('localStorage error', e);
     }
 
-    // 1. Sync to Cloud Firestore
-    saveGlobalConfigToFirestore(newConfig, modules, timestamp).catch(err => {
+    // 1. Sync to Cloud Firestore (secret-free)
+    saveGlobalConfigToFirestore(safeConfig, modules, timestamp).catch(err => {
       console.error('Failed to sync owner config to Firestore:', err);
     });
 
-    // 2. Sync to Server backend
+    // 2. Sync to Server backend using Bearer session token
     try {
       await fetch('/api/admin/owner', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAdminAuthHeaders(),
         body: JSON.stringify({
-          ownerConfig: newConfig,
-          pin: newConfig.adminPin || ownerConfig.adminPin || '7777',
+          ownerConfig: safeConfig,
           updatedAt: timestamp,
         }),
       });
@@ -500,14 +645,13 @@ export default function App() {
       console.error('Failed to sync modules to Firestore:', err);
     });
 
-    // 2. Sync to Server backend store.json
+    // 2. Sync to Server backend store.json using Bearer session token
     try {
       await fetch('/api/admin/modules', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAdminAuthHeaders(),
         body: JSON.stringify({
           modules: newModules,
-          pin: ownerConfig.adminPin || '7777',
           updatedAt: timestamp,
         }),
       });
@@ -519,30 +663,32 @@ export default function App() {
   const handleResetDefaults = async () => {
     if (confirm('Are you sure you want to reset modules and owner settings to default for ALL users?')) {
       const timestamp = Date.now();
+      const safeDefaultOwner = normalizeSecureOwnerConfig(DEFAULT_OWNER);
       try {
         const res = await fetch('/api/admin/reset', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pin: ownerConfig.adminPin || '7777', updatedAt: timestamp }),
+          headers: getAdminAuthHeaders(),
+          body: JSON.stringify({ updatedAt: timestamp }),
         });
         const data = await res.json();
         if (res.ok && data.success) {
+          const safeOwner = normalizeSecureOwnerConfig(data.ownerConfig);
           setModules(data.modules);
-          setOwnerConfig(data.ownerConfig);
+          setOwnerConfig(safeOwner);
           setLastUpdatedAt(timestamp);
           localStorage.setItem('app_modules', JSON.stringify(data.modules));
-          localStorage.setItem('app_owner_config', JSON.stringify(data.ownerConfig));
+          localStorage.setItem('app_owner_config', JSON.stringify(safeOwner));
           localStorage.setItem('app_config_timestamp', String(timestamp));
         } else {
           setModules(INITIAL_MODULES);
-          setOwnerConfig(DEFAULT_OWNER);
+          setOwnerConfig(safeDefaultOwner);
         }
       } catch {
         setModules(INITIAL_MODULES);
-        setOwnerConfig(DEFAULT_OWNER);
+        setOwnerConfig(safeDefaultOwner);
       }
 
-      saveGlobalConfigToFirestore(DEFAULT_OWNER, INITIAL_MODULES, timestamp).catch(err => {
+      saveGlobalConfigToFirestore(safeDefaultOwner, INITIAL_MODULES, timestamp).catch(err => {
         console.error('Failed to reset config in Firestore:', err);
       });
     }
@@ -699,7 +845,8 @@ export default function App() {
               isDark={isDark}
               themeId={themeId}
               isUltraLite={Boolean(glassSettings.lowEndPerformanceMode)}
-              onOpenAIChat={(mod) => setActiveAIModule(mod)}
+              onOpenDirectChat={(mod) => setActiveChatModule(mod)}
+              unreadChatCount={unreadChatCount}
             />
           </div>
 
@@ -724,6 +871,10 @@ export default function App() {
               onOpenGlassSettings={() => setIsGlassDrawerOpen(true)}
               onToggleUltraLite={handleToggleUltraLite}
               onOpenAdminPanel={() => setIsAdminView(true)}
+              superProfile={superProfile}
+              onOpenSuperProfile={() => setIsSuperProfileModalOpen(true)}
+              unreadChatCount={unreadChatCount}
+              registeredUsersCount={chatUsers.length}
             />
           </div>
         </div>
@@ -755,22 +906,52 @@ export default function App() {
         ownerConfig={ownerConfig}
         isDark={isDark}
         themeId={themeId}
-        isHidden={!!activeAIModule}
+        isHidden={!!activeChatModule || isSuperProfileModalOpen}
         glassSettings={glassSettings}
         onPressChange={setIsDockPressed}
       />
 
-      {/* AI Chat Overlay */}
-      {activeAIModule && (
-        <AIChat
-          module={activeAIModule}
-          isDark={isDark}
-          onClose={() => setActiveAIModule(null)}
-          userAvatar={user.avatarUrl}
-          userName={user.name}
-          ownerAvatar={ownerConfig.avatarUrl}
-        />
-      )}
+      {/* Real-Time Direct Chat Overlay (Admin <-> All Registered Users / User <-> Owner Only) */}
+      <DirectChatModal
+        isOpen={!!activeChatModule}
+        module={activeChatModule}
+        user={{ ...user, userId: getOrCreateDeviceUserId(user.userId) }}
+        ownerConfig={ownerConfig}
+        isSuperProfile={Boolean(superProfile?.activated)}
+        chatUsers={chatUsers}
+        onUsersSynced={setChatUsers}
+        isDark={isDark}
+        onClose={() => setActiveChatModule(null)}
+        onOpenNameModal={() => {
+          setActiveChatModule(null);
+          setIsNameModalOpen(true);
+        }}
+      />
+
+      {/* One-Time Device Super Profile Verification Modal */}
+      <SuperProfileModal
+        isOpen={isSuperProfileModalOpen}
+        ownerConfig={ownerConfig}
+        superProfile={superProfile}
+        isDark={isDark}
+        onClose={() => setIsSuperProfileModalOpen(false)}
+        onActivate={handleActivateSuperProfile}
+        onDeactivate={handleDeactivateSuperProfile}
+        onOpenAdminInbox={() => {
+          setIsSuperProfileModalOpen(false);
+          const chatMod =
+            modules.find(
+              (m) =>
+                m.id === 1 ||
+                m.iconName === 'MessageCircle' ||
+                m.name.toLowerCase().includes('direct chat')
+            ) || modules[0];
+          if (chatMod) {
+            setActiveTab('home');
+            setActiveChatModule(chatMod);
+          }
+        }}
+      />
     </div>
   );
 }

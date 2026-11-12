@@ -7,11 +7,12 @@ import {
 } from 'lucide-react';
 import { AppModule, SubSectionItem, ThemeId } from '../types';
 import { ImageWithFallback } from './ImageWithFallback';
+import { sanitizeUrl } from '../utils/security';
 
 interface ModuleSubSectionsModalProps {
   module: AppModule | null;
   onClose: () => void;
-  onOpenAIChat?: (module: AppModule) => void;
+  onOpenDirectChat?: (module: AppModule) => void;
   isDark: boolean;
   themeId?: ThemeId;
 }
@@ -37,7 +38,7 @@ const getIconComponent = (iconName?: string) => {
 export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
   module,
   onClose,
-  onOpenAIChat,
+  onOpenDirectChat,
   isDark,
   themeId,
 }) => {
@@ -66,7 +67,10 @@ export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
 
   const subSections: SubSectionItem[] = Array.isArray(module.subSections) ? module.subSections : [];
   const isFullOfGlass = themeId === 'full-of-glass';
-  const isAIModule = module.name.toLowerCase().includes('ai') || module.id === 1;
+  const isChatModule =
+    module.id === 1 ||
+    module.iconName === 'MessageCircle' ||
+    module.name.toLowerCase().includes('direct chat');
   const ModuleIcon = getIconComponent(module.iconName);
 
   const getFullScreenBgClass = () => {
@@ -298,14 +302,14 @@ export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
                     : 'bg-gradient-to-br from-white/92 via-white/82 to-indigo-50/50 border border-white hover:border-indigo-300/80 hover:bg-white/95 shadow-[0_14px_32px_rgba(99,102,241,0.10),inset_0_2px_3px_rgba(255,255,255,1)]'
                 }`;
 
-                if (!sub.url && isAIModule) {
+                if (!sub.url && isChatModule) {
                   return (
                     <button
                       key={sub.id}
                       type="button"
                       onClick={() => {
                         onClose();
-                        onOpenAIChat?.(module);
+                        onOpenDirectChat?.(module);
                       }}
                       className={cardClassName}
                     >
@@ -314,13 +318,14 @@ export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
                   );
                 }
 
+                const safeSubHref = sanitizeUrl(sub.url);
                 return (
                   <a
                     key={sub.id}
-                    href={sub.url || '#'}
-                    target={sub.url ? '_blank' : undefined}
-                    rel={sub.url ? 'noopener noreferrer' : undefined}
-                    onClick={!sub.url ? (e) => e.preventDefault() : undefined}
+                    href={safeSubHref || '#'}
+                    target={safeSubHref ? '_blank' : undefined}
+                    rel={safeSubHref ? 'noopener noreferrer' : undefined}
+                    onClick={!safeSubHref ? (e) => e.preventDefault() : undefined}
                     className={cardClassName}
                   >
                     {innerContent}

@@ -24,9 +24,39 @@ export interface AppModule {
 }
 
 export interface UserConfig {
+  userId?: string;
   name: string;
   avatarUrl: string;
   isFirstTime: boolean;
+  createdAt?: number;
+}
+
+export interface SuperProfileState {
+  activated: boolean;
+  username: string;
+  activatedAt: number;
+  token?: string;
+}
+
+export interface ChatUserProfile {
+  userId: string;
+  name: string;
+  avatarUrl: string;
+  createdAt: number;
+  updatedAt: number;
+  lastMessageText?: string;
+  lastMessageAt?: number;
+  lastMessageSenderRole?: 'user' | 'admin';
+  unreadByAdmin?: number;
+  unreadByUser?: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  senderRole: 'user' | 'admin';
+  senderName: string;
+  text: string;
+  createdAt: number;
 }
 
 export type ThemeId =
@@ -58,7 +88,8 @@ export type AdminRole = 'owner' | 'team';
 export interface TeamMemberAccount {
   id: string;
   userId: string;
-  password: string;
+  password?: string;
+  passwordHash?: string;
   name: string;
   active: boolean;
   createdAt: number;
@@ -74,6 +105,7 @@ export interface OwnerConfig {
   adminPin?: string;
   ownerId?: string;
   ownerPassword?: string;
+  ownerPasswordHash?: string;
   teamMembers?: TeamMemberAccount[];
 }
 

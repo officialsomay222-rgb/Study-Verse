@@ -8,6 +8,7 @@ import { AppModule, OwnerConfig, ThemeId } from '../types';
 import { ImageWithFallback } from './ImageWithFallback';
 import { ModuleSubSectionsModal } from './ModuleSubSectionsModal';
 import { useParallaxGpuCleanup } from '../utils/gpuLayerManager';
+import { sanitizeUrl } from '../utils/security';
 
 interface HomeTabProps {
   modules: AppModule[];
@@ -15,7 +16,8 @@ interface HomeTabProps {
   isDark: boolean;
   themeId?: ThemeId;
   isUltraLite?: boolean;
-  onOpenAIChat?: (module: AppModule) => void;
+  onOpenDirectChat?: (module: AppModule) => void;
+  unreadChatCount?: number;
 }
 
 // Icon mapper helper
@@ -43,7 +45,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   isDark,
   themeId,
   isUltraLite = false,
-  onOpenAIChat,
+  onOpenDirectChat,
+  unreadChatCount = 0,
 }) => {
   // Guaranteed GPU Layer release on unmount to prevent VRAM memory leaks on low-end devices
   useParallaxGpuCleanup('.parallax-float-hero, .parallax-float-card, .parallax-float-badge', !isUltraLite);
@@ -128,6 +131,13 @@ export const HomeTab: React.FC<HomeTabProps> = ({
             const parallaxClass = index % 2 === 0 ? 'parallax-float-card' : 'parallax-float-card-alt';
             const staggerDelay = `${Math.min(index * 45, 270)}ms`;
             
+            const isChatModule =
+              mod.id === 1 ||
+              mod.iconName === 'MessageCircle' ||
+              mod.name.toLowerCase().includes('direct chat');
+            const subSections = Array.isArray(mod.subSections) ? mod.subSections : [];
+            const hasSubSections = subSections.length > 0;
+
             const innerContent = (
               <>
                 {/* Top Crystalline Specular Highlight Line */}
@@ -173,9 +183,16 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                       </div>
                     </div>
                   )}
-                  <span className={`px-2.5 py-0.5 rounded-lg text-[9px] font-extrabold tracking-wider text-white shadow-[0_4px_10px_rgba(0,0,0,0.25),inset_0_1px_1px_rgba(255,255,255,0.45)] liquid-specular-rim parallax-float-badge ${mod.tagBg || 'bg-indigo-600'}`}>
-                    {mod.tag}
-                  </span>
+                  <div className="flex flex-col items-end gap-1">
+                    <span className={`px-2.5 py-0.5 rounded-lg text-[9px] font-extrabold tracking-wider text-white shadow-[0_4px_10px_rgba(0,0,0,0.25),inset_0_1px_1px_rgba(255,255,255,0.45)] liquid-specular-rim parallax-float-badge ${mod.tagBg || 'bg-indigo-600'}`}>
+                      {mod.tag}
+                    </span>
+                    {isChatModule && unreadChatCount > 0 && (
+                      <span className="px-2 py-0.5 rounded-full text-[9px] font-black bg-rose-500 text-white shadow-[0_4px_12px_rgba(244,63,94,0.45)] animate-pulse">
+                        {unreadChatCount > 99 ? '99+' : unreadChatCount} NEW
+                      </span>
+                    )}
+                  </div>
                 </div>
                 
                 <h3 className={`font-extrabold text-[15px] mb-1 leading-snug tracking-tight relative z-10 transition-colors ${
@@ -210,12 +227,8 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                 : 'bg-gradient-to-br from-white/92 via-white/82 to-indigo-50/50 border border-white hover:border-indigo-300/80 hover:bg-white/95 shadow-[0_14px_32px_rgba(99,102,241,0.10),inset_0_2px_3px_rgba(255,255,255,1)] hover:shadow-[0_20px_42px_rgba(99,102,241,0.18)]'
             }`;
 
-            const subSections = Array.isArray(mod.subSections) ? mod.subSections : [];
-            const isAIModule = mod.name.toLowerCase().includes('ai') || mod.id === 1;
-            const hasSubSections = subSections.length > 0;
-
-            // If the module has sub-sections (or has no direct link and isn't AI), open the Full-Screen Sub-Sections view
-            if (hasSubSections || (!mod.url && !isAIModule)) {
+            // If the module has sub-sections (or has no direct link and isn't Direct Chat), open the Full-Screen Sub-Sections view
+            if (hasSubSections || (!mod.url && !isChatModule)) {
               return (
                 <button
                   key={mod.id}
@@ -229,13 +242,13 @@ export const HomeTab: React.FC<HomeTabProps> = ({
               );
             }
 
-            // Single internal AI module with 0 sub-sections -> open AI chat directly
-            if (isAIModule && !mod.url) {
+            // Direct Chat module with 0 sub-sections -> open Direct Chat directly
+            if (isChatModule && !mod.url) {
               return (
                 <button
                   key={mod.id}
                   type="button"
-                  onClick={() => onOpenAIChat?.(mod)}
+                  onClick={() => onOpenDirectChat?.(mod)}
                   style={{ animationDelay: staggerDelay }}
                   className={cardClassName}
                 >
@@ -244,13 +257,15 @@ export const HomeTab: React.FC<HomeTabProps> = ({
               );
             }
 
-            // Module with only one link (0 sub-sections + mod.url) -> directly open link
+            // Module with only one link (0 sub-sections + safe mod.url) -> directly open link
+            const safeHref = sanitizeUrl(mod.url);
             return (
               <a
                 key={mod.id}
-                href={mod.url}
-                target="_blank"
-                rel="noopener noreferrer"
+                href={safeHref || '#'}
+                target={safeHref ? '_blank' : undefined}
+                rel={safeHref ? 'noopener noreferrer' : undefined}
+                onClick={!safeHref ? (e) => e.preventDefault() : undefined}
                 style={{ animationDelay: staggerDelay }}
                 className={cardClassName}
               >
@@ -266,7 +281,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         <ModuleSubSectionsModal
           module={selectedModule}
           onClose={() => setSelectedModuleId(null)}
-          onOpenAIChat={onOpenAIChat}
+          onOpenDirectChat={onOpenDirectChat}
           isDark={isDark}
           themeId={themeId}
         />

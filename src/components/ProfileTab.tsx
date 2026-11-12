@@ -1,7 +1,8 @@
+import React, { useState } from 'react';
 import {
-  User as UserIcon, Shield, LogOut, ChevronRight, Edit3, Sparkles, Palette, Check, Sliders, Zap, RotateCw, Smartphone, Lock
+  User as UserIcon, Shield, ShieldCheck, LogOut, ChevronRight, Edit3, Sparkles, Palette, Check, Sliders, Zap, RotateCw, Smartphone, Lock, Copy
 } from 'lucide-react';
-import { UserConfig, ThemeId, GlassSettings, NavBarMode } from '../types';
+import { UserConfig, ThemeId, GlassSettings, NavBarMode, SuperProfileState } from '../types';
 import { THEME_OPTIONS } from '../themes';
 import { ImageWithFallback } from './ImageWithFallback';
 
@@ -17,6 +18,10 @@ interface ProfileTabProps {
   onOpenGlassSettings: () => void;
   onToggleUltraLite?: () => void;
   onOpenAdminPanel?: () => void;
+  superProfile?: SuperProfileState | null;
+  onOpenSuperProfile?: () => void;
+  unreadChatCount?: number;
+  registeredUsersCount?: number;
 }
 
 export const ProfileTab: React.FC<ProfileTabProps> = ({
@@ -31,9 +36,23 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   onOpenGlassSettings,
   onToggleUltraLite,
   onOpenAdminPanel,
+  superProfile,
+  onOpenSuperProfile,
+  unreadChatCount = 0,
+  registeredUsersCount = 0,
 }) => {
   const displayName = user.name.trim() || 'Student User';
   const isFullOfGlass = themeId === 'full-of-glass';
+  const isSuperActive = Boolean(superProfile?.activated);
+  const [copiedUserId, setCopiedUserId] = useState(false);
+
+  const handleCopyMyId = () => {
+    if (!user.userId) return;
+    navigator.clipboard?.writeText(user.userId).then(() => {
+      setCopiedUserId(true);
+      setTimeout(() => setCopiedUserId(false), 2000);
+    });
+  };
 
   return (
     <main className="px-5 mt-4 space-y-7 pb-48 animate-in fade-in zoom-in-95 duration-300 relative z-10">
@@ -68,7 +87,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
             {displayName}
           </h2>
 
-          <div className="flex items-center gap-2 mt-2">
+          <div className="flex flex-wrap items-center justify-center gap-2 mt-2">
             <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold tracking-wide liquid-glass-surface ${
               isDark 
                 ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-400/25 shadow-[0_0_12px_rgba(99,102,241,0.2)]' 
@@ -76,6 +95,23 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
             }`}>
               <Sparkles size={12} /> ACTIVE MEMBER
             </span>
+            {user.userId && (
+              <button
+                type="button"
+                onClick={handleCopyMyId}
+                title="Tap to copy your Chat User ID"
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-mono font-bold transition-colors cursor-pointer ${
+                  copiedUserId
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                    : isDark
+                    ? 'bg-white/[0.06] hover:bg-white/[0.12] text-gray-300 border border-white/15'
+                    : 'bg-gray-100 hover:bg-gray-200 text-gray-700 border border-gray-200'
+                }`}
+              >
+                <span>ID: {user.userId}</span>
+                {copiedUserId ? <Check size={11} /> : <Copy size={11} />}
+              </button>
+            )}
           </div>
 
           <button
@@ -401,6 +437,56 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
               ACTIVE
             </span>
           </div>
+
+          {onOpenSuperProfile && (
+            <>
+              <div className={`h-[1px] w-full ${isDark ? 'bg-white/5' : 'bg-gray-100'}`}></div>
+              <button
+                type="button"
+                onClick={onOpenSuperProfile}
+                className="w-full flex items-center justify-between p-4.5 hover:bg-black/5 dark:hover:bg-white/5 transition-colors group text-left cursor-pointer"
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 transition-transform group-hover:scale-110 shadow-sm ${
+                    isSuperActive
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                      : isDark
+                      ? 'bg-amber-500/15 text-amber-300 border border-amber-500/25'
+                      : 'bg-amber-50 text-amber-600'
+                  }`}>
+                    {isSuperActive ? <ShieldCheck size={18} /> : <Sparkles size={18} />}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className={`font-bold text-sm ${isDark ? 'text-white' : 'text-gray-900'}`}>
+                        Super Profile
+                      </span>
+                      <span className={`text-[9.5px] font-black px-2 py-0.5 rounded-full uppercase tracking-wider ${
+                        isSuperActive
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                          : isDark
+                          ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                          : 'bg-amber-100 text-amber-700'
+                      }`}>
+                        {isSuperActive ? 'READY' : 'ONE-TIME SETUP'}
+                      </span>
+                      {isSuperActive && unreadChatCount > 0 && (
+                        <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-rose-500 text-white shadow-sm">
+                          {unreadChatCount} NEW
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-xs text-gray-400 block truncate">
+                      {isSuperActive
+                        ? `Admin inbox unlocked • ${registeredUsersCount} user${registeredUsersCount === 1 ? '' : 's'} registered`
+                        : 'Verify Owner ID & Password once on this device'}
+                    </span>
+                  </div>
+                </div>
+                <ChevronRight size={18} className="text-gray-500 group-hover:text-emerald-400 transition-colors shrink-0 ml-2" />
+              </button>
+            </>
+          )}
 
           {onOpenAdminPanel && (
             <>

@@ -1,14 +1,112 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Global Config
-    match /config/{configId} {
-      allow read: if true;
-      allow write: if true; // In a real app, this should be restricted. For this demo with client-side PIN, we allow writes.
-    }
-    
+    // ===============================================================
+    // Global Safety Net (Default Deny Catch-All)
+    // ===============================================================
     match /{document=**} {
       allow read, write: if false;
+    }
+
+    // ===============================================================
+    // Security Helper Functions
+    // ===============================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Blocks plaintext adminPin or ownerPassword fields from ever being persisted to global config
+    function isSafeOwnerConfig(cfg) {
+      return cfg is map
+        && cfg.keys().hasAll(['name', 'title'])
+        && !('adminPin' in cfg)
+        && !('ownerPassword' in cfg)
+        && cfg.name is string && cfg.name.size() >= 1 && cfg.name.size() <= 80
+        && cfg.title is string && cfg.title.size() <= 160
+        && (!('ownerId' in cfg) || (cfg.ownerId is string && cfg.ownerId.size() >= 2 && cfg.ownerId.size() <= 40))
+        && (!('ownerPasswordHash' in cfg) || (cfg.ownerPasswordHash is string && cfg.ownerPasswordHash.size() == 64));
+    }
+
+    function isValidGlobalConfig(data) {
+      return data.keys().hasAll(['ownerConfig', 'modules'])
+        && data.keys().hasOnly(['ownerConfig', 'modules', 'updatedAt'])
+        && isSafeOwnerConfig(data.ownerConfig)
+        && data.modules is list && data.modules.size() <= 50
+        && (!('updatedAt' in data) || (data.updatedAt is number && data.updatedAt >= 0));
+    }
+
+    function isValidChatUser(data, userId) {
+      return data.keys().hasAll(['userId', 'name', 'avatarUrl', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'userId', 'name', 'avatarUrl', 'createdAt', 'updatedAt',
+          'lastMessageText', 'lastMessageAt', 'lastMessageSenderRole',
+          'unreadByAdmin', 'unreadByUser'
+        ])
+        && data.userId == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.avatarUrl is string && data.avatarUrl.size() <= 350000
+        && data.createdAt is number && data.createdAt > 0
+        && data.updatedAt is number && data.updatedAt > 0
+        && (!('lastMessageText' in data) || (data.lastMessageText is string && data.lastMessageText.size() <= 2000))
+        && (!('lastMessageAt' in data) || (data.lastMessageAt is number && data.lastMessageAt > 0))
+        && (!('lastMessageSenderRole' in data) || data.lastMessageSenderRole in ['user', 'admin'])
+        && (!('unreadByAdmin' in data) || (data.unreadByAdmin is number && data.unreadByAdmin >= 0 && data.unreadByAdmin <= 10000))
+        && (!('unreadByUser' in data) || (data.unreadByUser is number && data.unreadByUser >= 0 && data.unreadByUser <= 10000));
+    }
+
+    function isValidChatMessage(data, messageId) {
+      return data.keys().hasAll(['id', 'senderRole', 'senderName', 'text', 'createdAt'])
+        && data.keys().hasOnly(['id', 'senderRole', 'senderName', 'text', 'createdAt'])
+        && data.id == messageId
+        && data.senderRole in ['user', 'admin']
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000
+        && data.createdAt is number && data.createdAt > 0;
+    }
+
+    // ===============================================================
+    // Global Configuration (Single Document, Secret-Free Schema)
+    // ===============================================================
+    match /config/{configId} {
+      allow get: if configId == 'global';
+      allow list: if false;
+      allow create, update: if configId == 'global' && isValidGlobalConfig(incoming());
+      allow delete: if false;
+    }
+
+    // ===============================================================
+    // Registered Users & Direct Chat Inbox Summary
+    // ===============================================================
+    match /chat_users/{userId} {
+      allow list: if true;
+      allow get: if isValidId(userId);
+      allow create: if isValidId(userId) && isValidChatUser(incoming(), userId);
+      allow update: if isValidId(userId)
+        && isValidChatUser(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if false;
+    }
+
+    // ===============================================================
+    // Private 1-on-1 Messages (User <-> Admin, Immutable History)
+    // ===============================================================
+    match /chats/{chatId}/messages/{messageId} {
+      allow list: if isValidId(chatId);
+      allow get: if isValidId(chatId) && isValidId(messageId);
+      allow create: if isValidId(chatId)
+        && isValidId(messageId)
+        && isValidChatMessage(incoming(), messageId)
+        && exists(/databases/$(database)/documents/chat_users/$(chatId));
+      allow update, delete: if false;
     }
   }
 }

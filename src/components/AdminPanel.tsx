@@ -1,4 +1,4 @@
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import {
   AppModule,
   OwnerConfig,
@@ -17,6 +17,7 @@ import {
   Crown,
   Sparkles,
   Shield,
+  ShieldAlert,
   Lock,
   Unlock,
   Upload,
@@ -41,6 +42,18 @@ import {
 } from 'lucide-react';
 import { ImageWithFallback } from './ImageWithFallback';
 import { saveGlobalConfigToFirestore } from '../firebase';
+import {
+  clearAuthFailures,
+  DEFAULT_OWNER_PASSWORD_HASH,
+  getLockoutRemainingMs,
+  hashCredential,
+  recordAuthFailure,
+  sanitizeOwnerConfigForPublicSync,
+  sanitizeUrl,
+  validateStrongPassword,
+  verifyOwnerCredentialsLocal,
+  verifyTeamCredentialsLocal,
+} from '../utils/security';
 
 interface AdminPanelProps {
   modules: AppModule[];
@@ -57,15 +70,17 @@ interface AdminSession {
   role: AdminRole;
   userId: string;
   displayName: string;
+  token?: string;
 }
 
-const SESSION_STORAGE_KEY = 'studyverse_admin_session_v2';
+export const ADMIN_SESSION_STORAGE_KEY = 'studyverse_admin_session_v2';
+const SESSION_STORAGE_KEY = ADMIN_SESSION_STORAGE_KEY;
 
 const MODULE_PRESETS = [
   {
-    name: 'Manus AI',
-    desc: 'Your 24/7 AI Tutor & Study Companion',
-    tag: 'AI TUTOR',
+    name: 'Direct Chat',
+    desc: 'Message Owner directly & get live replies',
+    tag: 'CHAT',
     tagBg: 'bg-[#5B63E6]',
     url: '',
     imageUrl: '',
@@ -144,6 +159,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [loginPassword, setLoginPassword] = useState('');
   const [loginError, setLoginError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [loginLockSeconds, setLoginLockSeconds] = useState(0);
+
+  useEffect(() => {
+    const syncLock = () => {
+      const rem = getLockoutRemainingMs('admin');
+      setLoginLockSeconds(rem > 0 ? Math.ceil(rem / 1000) : 0);
+    };
+    syncLock();
+    const timer = setInterval(syncLock, 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   // Active Workspace Tab (Team members are strictly locked to 'modules')
   const [activeSubTab, setActiveSubTab] = useState<'modules' | 'team' | 'owner' | 'settings'>('modules');
@@ -161,9 +188,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [quote, setQuote] = useState(ownerConfig.quote);
   const [quoteAuthor, setQuoteAuthor] = useState(ownerConfig.quoteAuthor);
   const [customOwnerId, setCustomOwnerId] = useState(ownerConfig.ownerId || 'owner');
-  const [newAdminPin, setNewAdminPin] = useState(
-    ownerConfig.ownerPassword || ownerConfig.adminPin || '7777'
-  );
+  const [newAdminPin, setNewAdminPin] = useState('');
+  const [ownerCredentialError, setOwnerCredentialError] = useState('');
   const [savedSuccess, setSavedSuccess] = useState(false);
 
   // Team Member Creation & Management State
@@ -175,7 +201,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [newMemberPassword, setNewMemberPassword] = useState('');
   const [teamError, setTeamError] = useState('');
   const [copiedMemberId, setCopiedMemberId] = useState<string | null>(null);
-  const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
+  const [lastCreatedCreds, setLastCreatedCreds] = useState<{
+    id: string;
+    userId: string;
+    password: string;
+  } | null>(null);
 
   // Module Modal State
   const [isAddingModule, setIsAddingModule] = useState(false);
@@ -250,67 +280,127 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     [modules]
   );
 
-  // Handle Login (Supports Owner & Team Member IDs + Passwords)
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  // Handle Login (Strict ID + 8-Digit/Strong Password with Brute-Force Protection)
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError('');
+
+    const lockRem = getLockoutRemainingMs('admin');
+    if (lockRem > 0) {
+      const sec = Math.ceil(lockRem / 1000);
+      setLoginLockSeconds(sec);
+      setLoginError(`Too many failed attempts. Locked for ${sec}s.`);
+      return;
+    }
 
     const rawId = loginId.trim().toLowerCase();
     const rawPass = loginPassword.trim();
 
-    if (!rawPass) {
-      setLoginError('Please enter your password.');
+    if (!rawId || !rawPass) {
+      setLoginError('Both Login ID and Password are required.');
       return;
     }
 
-    const configuredOwnerId = (ownerConfig.ownerId || 'owner').trim().toLowerCase();
-    const configuredOwnerPass = (ownerConfig.ownerPassword || ownerConfig.adminPin || '7777').trim();
+    setIsLoggingIn(true);
 
-    // 1. Check Owner Credentials
-    const isOwnerIdMatch =
-      rawId === configuredOwnerId ||
-      rawId === 'owner' ||
-      rawId === 'admin' ||
-      rawId === ownerConfig.name.trim().toLowerCase() ||
-      rawId === '';
+    let authResult: {
+      role: AdminRole;
+      userId: string;
+      displayName: string;
+      token?: string;
+    } | null = null;
 
-    if (isOwnerIdMatch && (rawPass === configuredOwnerPass || rawPass === (ownerConfig.adminPin || '7777'))) {
-      const newSession: AdminSession = {
-        authenticated: true,
-        role: 'owner',
-        userId: configuredOwnerId,
-        displayName: ownerConfig.name || 'Owner',
-      };
-      setSession(newSession);
-      sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(newSession));
-      setLoginPassword('');
-      return;
-    }
+    // 1. Verify with authoritative server auth endpoint first
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: rawId, password: rawPass }),
+      });
 
-    // 2. Check Team Member Credentials
-    const matchedMember = teamMembers.find(
-      (m) => m.userId.trim().toLowerCase() === rawId && m.password === rawPass
-    );
-
-    if (matchedMember) {
-      if (!matchedMember.active) {
-        setLoginError('Your team account is currently paused by the Owner.');
+      if (res.status === 429) {
+        const data = await res.json().catch(() => ({}));
+        const sec = data.retryAfterSec || 45;
+        setLoginLockSeconds(sec);
+        setLoginError(data.error || `Security cooldown: try again in ${sec}s.`);
+        setIsLoggingIn(false);
         return;
       }
-      const newSession: AdminSession = {
-        authenticated: true,
-        role: 'team',
-        userId: matchedMember.userId,
-        displayName: matchedMember.name || matchedMember.userId,
-      };
-      setSession(newSession);
-      setActiveSubTab('modules');
-      sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(newSession));
-      setLoginPassword('');
+
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success) {
+          authResult = {
+            role: data.role,
+            userId: data.userId,
+            displayName: data.displayName,
+            token: data.token,
+          };
+        }
+      }
+    } catch {
+      // Offline / static preview fallback below
+    }
+
+    // 2. Local SHA-256 salted fallback (when running static or newly updated locally)
+    if (!authResult) {
+      const ownerMatch = await verifyOwnerCredentialsLocal(rawId, rawPass, ownerConfig);
+      if (ownerMatch) {
+        authResult = {
+          role: 'owner',
+          userId: (ownerConfig.ownerId || 'owner').trim().toLowerCase(),
+          displayName: ownerConfig.name || 'Owner',
+        };
+      } else {
+        const matchedMember = await verifyTeamCredentialsLocal(rawId, rawPass, teamMembers);
+        if (matchedMember) {
+          if (!matchedMember.active) {
+            setLoginError('Your team account is currently paused by the Owner.');
+            setIsLoggingIn(false);
+            return;
+          }
+          authResult = {
+            role: 'team',
+            userId: matchedMember.userId,
+            displayName: matchedMember.name || matchedMember.userId,
+          };
+        }
+      }
+    }
+
+    setIsLoggingIn(false);
+
+    if (!authResult) {
+      const failInfo = recordAuthFailure('admin');
+      if (failInfo.lockedUntil > Date.now()) {
+        const sec = Math.ceil((failInfo.lockedUntil - Date.now()) / 1000);
+        setLoginLockSeconds(sec);
+        setLoginError(`Too many wrong attempts. Locked for ${sec}s.`);
+      } else {
+        const left = Math.max(0, 5 - failInfo.failures);
+        setLoginError(
+          left > 0
+            ? `Invalid Login ID or Password (${left} attempt${left === 1 ? '' : 's'} before cooldown).`
+            : 'Invalid Login ID or Password.'
+        );
+      }
       return;
     }
 
-    setLoginError('Invalid User ID or Password. Please check your credentials.');
+    clearAuthFailures('admin');
+    const newSession: AdminSession = {
+      authenticated: true,
+      role: authResult.role,
+      userId: authResult.userId,
+      displayName: authResult.displayName,
+      ...(authResult.token ? { token: authResult.token } : {}),
+    };
+    setSession(newSession);
+    if (authResult.role === 'team') {
+      setActiveSubTab('modules');
+    }
+    sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(newSession));
+    setLoginPassword('');
   };
 
   const handleLogout = () => {
@@ -410,15 +500,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     e.target.value = '';
   };
 
-  // Save Owner Profile & Credentials (Owner Only)
-  const handleSaveOwner = (e: React.FormEvent) => {
+  // Save Owner Profile & Credentials (Owner Only - Enforces 8+ Digit Hashed Password)
+  const handleSaveOwner = async (e: React.FormEvent) => {
     e.preventDefault();
     if (currentRole !== 'owner') return;
+    setOwnerCredentialError('');
 
-    const cleanPin = newAdminPin.trim() || ownerConfig.adminPin || '7777';
+    const prevOwnerId = (ownerConfig.ownerId || 'owner').trim().toLowerCase();
     const cleanOwnerId = customOwnerId.trim().toLowerCase() || 'owner';
+    const rawNewPass = newAdminPin.trim();
 
-    const updated: OwnerConfig = {
+    let nextHash = ownerConfig.ownerPasswordHash || DEFAULT_OWNER_PASSWORD_HASH;
+    if (cleanOwnerId !== prevOwnerId && !rawNewPass) {
+      setOwnerCredentialError('Enter your 8-digit password to confirm changing Owner Login ID.');
+      return;
+    }
+
+    if (rawNewPass) {
+      const check = validateStrongPassword(rawNewPass);
+      if (!check.valid) {
+        setOwnerCredentialError(check.reason || 'Password must be at least 8 digits/characters.');
+        return;
+      }
+      nextHash = await hashCredential(cleanOwnerId, rawNewPass);
+    }
+
+    const updated: OwnerConfig = sanitizeOwnerConfigForPublicSync({
       ...ownerConfig,
       name: ownerName,
       avatarUrl: ownerAvatarUrl,
@@ -427,18 +534,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       quote: quote,
       quoteAuthor: quoteAuthor,
       ownerId: cleanOwnerId,
-      ownerPassword: cleanPin,
-      adminPin: cleanPin,
+      ownerPasswordHash: nextHash,
       teamMembers,
-    };
+    });
     onSaveOwnerConfig(updated);
+    setNewAdminPin('');
     setSavedSuccess(true);
-    showToast('Settings saved & synced to Cloud.');
+    showToast('Settings saved with SHA-256 security!');
     setTimeout(() => setSavedSuccess(false), 2500);
   };
 
-  // Team Management Handlers (Owner Only)
-  const handleAddTeamMember = (e: React.FormEvent) => {
+  // Team Management Handlers (Owner Only - Enforces 8+ Char Hashed Passwords)
+  const handleAddTeamMember = async (e: React.FormEvent) => {
     e.preventDefault();
     if (currentRole !== 'owner') return;
     setTeamError('');
@@ -449,6 +556,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     if (!cleanUserId || !cleanPass) {
       setTeamError('Both Login ID and Password are required.');
+      return;
+    }
+
+    const strength = validateStrongPassword(cleanPass);
+    if (!strength.valid) {
+      setTeamError(strength.reason || 'Team password must be at least 8 characters.');
       return;
     }
 
@@ -463,25 +576,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return;
     }
 
+    const passwordHash = await hashCredential(cleanUserId, cleanPass);
+    const newId = `team_${Date.now()}`;
     const newAccount: TeamMemberAccount = {
-      id: `team_${Date.now()}`,
+      id: newId,
       userId: cleanUserId,
-      password: cleanPass,
+      passwordHash,
       name: cleanName,
       active: true,
       createdAt: Date.now(),
     };
 
     const updatedMembers = [...teamMembers, newAccount];
-    onSaveOwnerConfig({
-      ...ownerConfig,
-      teamMembers: updatedMembers,
-    });
+    onSaveOwnerConfig(
+      sanitizeOwnerConfigForPublicSync({
+        ...ownerConfig,
+        teamMembers: updatedMembers,
+      })
+    );
 
+    setLastCreatedCreds({ id: newId, userId: cleanUserId, password: cleanPass });
     setNewMemberName('');
     setNewMemberUserId('');
     setNewMemberPassword('');
-    showToast(`Team account @${cleanUserId} created.`);
+    showToast(`Team account @${cleanUserId} created (hashed).`);
   };
 
   const handleToggleTeamMemberActive = (id: string) => {
@@ -489,28 +607,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const updatedMembers = teamMembers.map((m) =>
       m.id === id ? { ...m, active: !m.active } : m
     );
-    onSaveOwnerConfig({
-      ...ownerConfig,
-      teamMembers: updatedMembers,
-    });
+    onSaveOwnerConfig(
+      sanitizeOwnerConfigForPublicSync({
+        ...ownerConfig,
+        teamMembers: updatedMembers,
+      })
+    );
   };
 
   const handleDeleteTeamMember = (id: string, name: string) => {
     if (currentRole !== 'owner') return;
     if (confirm(`Remove team access for "${name}"?`)) {
       const updatedMembers = teamMembers.filter((m) => m.id !== id);
-      onSaveOwnerConfig({
-        ...ownerConfig,
-        teamMembers: updatedMembers,
-      });
+      onSaveOwnerConfig(
+        sanitizeOwnerConfigForPublicSync({
+          ...ownerConfig,
+          teamMembers: updatedMembers,
+        })
+      );
       showToast(`Removed ${name} from team.`);
     }
   };
 
-  const handleCopyMemberCredentials = (member: TeamMemberAccount) => {
-    const shareText = `StudyVerse Team Editor Access\nLogin ID: ${member.userId}\nPassword: ${member.password}\nAccess Scope: Home Page Modules & Sub-Sections`;
+  const handleCopyMemberCredentials = (userId: string, pass?: string, idKey?: string) => {
+    const shareText = pass
+      ? `StudyVerse Team Editor Access\nLogin ID: ${userId}\nPassword: ${pass}\nAccess Scope: Home Page Modules & Sub-Sections`
+      : `StudyVerse Team Editor Access\nLogin ID: ${userId}\nAccess Scope: Home Page Modules & Sub-Sections`;
     navigator.clipboard.writeText(shareText).then(() => {
-      setCopiedMemberId(member.id);
+      setCopiedMemberId(idKey || userId);
       setTimeout(() => setCopiedMemberId(null), 2500);
     });
   };
@@ -519,6 +643,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleAddOrUpdateModule = (e: React.FormEvent) => {
     e.preventDefault();
     if (!moduleForm.name.trim()) return;
+
+    const safeModuleUrl = sanitizeUrl(moduleForm.url);
 
     let updatedModules: AppModule[];
     if (editingModuleId !== null) {
@@ -531,7 +657,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             desc: moduleForm.desc,
             tag: moduleForm.tag,
             tagBg: moduleForm.tagBg,
-            url: hasSubSections ? '' : moduleForm.url,
+            url: hasSubSections ? '' : safeModuleUrl,
             imageUrl: moduleForm.imageUrl,
           };
         }
@@ -544,7 +670,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         desc: moduleForm.desc || 'New Study Module',
         tag: moduleForm.tag || 'NEW',
         tagBg: moduleForm.tagBg || 'bg-[#5B63E6]',
-        url: moduleForm.url,
+        url: safeModuleUrl,
         imageUrl: moduleForm.imageUrl,
         iconBg: 'bg-[#1A1D27] text-white',
         subSections: [],
@@ -605,6 +731,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     e.preventDefault();
     if (!managingModule || !subSectionForm.name.trim()) return;
 
+    const safeSubUrl = sanitizeUrl(subSectionForm.url);
+
     const currentSubs: SubSectionItem[] = Array.isArray(managingModule.subSections)
       ? managingModule.subSections
       : [];
@@ -619,7 +747,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             desc: subSectionForm.desc,
             tag: subSectionForm.tag,
             tagBg: subSectionForm.tagBg,
-            url: subSectionForm.url,
+            url: safeSubUrl,
             imageUrl: subSectionForm.imageUrl,
           };
         }
@@ -632,7 +760,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         desc: subSectionForm.desc || '',
         tag: subSectionForm.tag || 'NEW',
         tagBg: subSectionForm.tagBg || 'bg-[#5B63E6]',
-        url: subSectionForm.url,
+        url: safeSubUrl,
         imageUrl: subSectionForm.imageUrl,
       };
       updatedSubs = [...currentSubs, newSub];
@@ -693,12 +821,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // Publish & Backup Helpers
   const handlePublishToPublic = async () => {
     setIsPublishing(true);
+    const safeOwner = sanitizeOwnerConfigForPublicSync(ownerConfig);
     try {
-      await saveGlobalConfigToFirestore(ownerConfig, modules, Date.now());
+      await saveGlobalConfigToFirestore(safeOwner, modules, Date.now());
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (session?.token) headers.Authorization = `Bearer ${session.token}`;
       const res = await fetch('/api/admin/publish', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin: ownerConfig.adminPin || '7777' }),
+        headers,
+        body: JSON.stringify({}),
       });
       if (res.ok) {
         setPublishSuccess(true);
@@ -719,11 +850,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleCopyConfig = () => {
+    const safeOwner = sanitizeOwnerConfigForPublicSync(ownerConfig);
     const dataTsContent = `import { AppModule, OwnerConfig, UserConfig } from './types';
 
 export const INITIAL_MODULES: AppModule[] = ${JSON.stringify(modules, null, 2)};
 
-export const DEFAULT_OWNER: OwnerConfig = ${JSON.stringify(ownerConfig, null, 2)};
+export const DEFAULT_OWNER: OwnerConfig = ${JSON.stringify(safeOwner, null, 2)};
 
 export const DEFAULT_USER: UserConfig = {
   name: '',
@@ -740,9 +872,9 @@ export const DEFAULT_USER: UserConfig = {
 
   const handleExportBackup = () => {
     const backupData = {
-      version: 2,
+      version: 3,
       exportedAt: new Date().toISOString(),
-      ownerConfig,
+      ownerConfig: sanitizeOwnerConfigForPublicSync(ownerConfig),
       modules,
     };
     const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json' });
@@ -765,18 +897,19 @@ export const DEFAULT_USER: UserConfig = {
       try {
         const parsed = JSON.parse(event.target?.result as string);
         if (parsed.ownerConfig && Array.isArray(parsed.modules)) {
-          onSaveOwnerConfig(parsed.ownerConfig);
+          const safeOwner = sanitizeOwnerConfigForPublicSync(parsed.ownerConfig);
+          onSaveOwnerConfig(safeOwner);
           onSaveModules(parsed.modules);
-          setOwnerName(parsed.ownerConfig.name);
-          setOwnerAvatarUrl(parsed.ownerConfig.avatarUrl);
-          setOwnerTitle(parsed.ownerConfig.title);
-          setOwnerBio(parsed.ownerConfig.bio);
-          setQuote(parsed.ownerConfig.quote);
-          setQuoteAuthor(parsed.ownerConfig.quoteAuthor);
-          setCustomOwnerId(parsed.ownerConfig.ownerId || 'owner');
-          setNewAdminPin(parsed.ownerConfig.ownerPassword || parsed.ownerConfig.adminPin || '7777');
+          setOwnerName(safeOwner.name);
+          setOwnerAvatarUrl(safeOwner.avatarUrl);
+          setOwnerTitle(safeOwner.title);
+          setOwnerBio(safeOwner.bio);
+          setQuote(safeOwner.quote);
+          setQuoteAuthor(safeOwner.quoteAuthor);
+          setCustomOwnerId(safeOwner.ownerId || 'owner');
+          setNewAdminPin('');
 
-          await saveGlobalConfigToFirestore(parsed.ownerConfig, parsed.modules);
+          await saveGlobalConfigToFirestore(safeOwner, parsed.modules);
           showToast('Backup restored and synced!');
         } else {
           showToast('Invalid backup file format.');
@@ -846,10 +979,12 @@ export const DEFAULT_USER: UserConfig = {
               </label>
               <input
                 type="text"
+                required
                 autoComplete="username"
-                placeholder={`e.g. ${ownerConfig.ownerId || 'owner'} or team ID`}
+                placeholder={`Enter "${ownerConfig.ownerId || 'owner'}" or team ID`}
                 value={loginId}
                 onChange={(e) => setLoginId(e.target.value)}
+                disabled={loginLockSeconds > 0 || isLoggingIn}
                 className={`w-full border rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors focus:outline-none ${
                   isDark
                     ? 'bg-[#090D16] border-slate-800 text-white placeholder:text-slate-500 focus:border-indigo-500'
@@ -864,16 +999,17 @@ export const DEFAULT_USER: UserConfig = {
                   isDark ? 'text-slate-300' : 'text-slate-700'
                 }`}
               >
-                Password
+                8-Digit Password
               </label>
               <div className="relative">
                 <input
                   type={showPassword ? 'text' : 'password'}
                   required
                   autoComplete="current-password"
-                  placeholder="Enter password"
+                  placeholder="Enter 8-digit password"
                   value={loginPassword}
                   onChange={(e) => setLoginPassword(e.target.value)}
+                  disabled={loginLockSeconds > 0 || isLoggingIn}
                   className={`w-full border rounded-xl pl-3.5 pr-10 py-2.5 text-sm font-mono transition-colors focus:outline-none ${
                     isDark
                       ? 'bg-[#090D16] border-slate-800 text-white placeholder:text-slate-500 focus:border-indigo-500'
@@ -892,6 +1028,13 @@ export const DEFAULT_USER: UserConfig = {
               </div>
             </div>
 
+            {loginLockSeconds > 0 && (
+              <div className="flex items-center gap-2 p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-300 text-xs font-semibold">
+                <ShieldAlert size={15} className="shrink-0" />
+                <span>Brute-force lock active. Retry in {loginLockSeconds}s.</span>
+              </div>
+            )}
+
             {loginError && (
               <div className="flex items-center gap-2 p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs font-medium">
                 <AlertCircle size={15} className="shrink-0" />
@@ -901,9 +1044,10 @@ export const DEFAULT_USER: UserConfig = {
 
             <button
               type="submit"
-              className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              disabled={loginLockSeconds > 0 || isLoggingIn}
+              className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
             >
-              <Unlock size={16} /> Sign In to Workspace
+              <Unlock size={16} /> {isLoggingIn ? 'Verifying...' : 'Sign In to Workspace'}
             </button>
           </form>
 
@@ -1289,7 +1433,7 @@ export const DEFAULT_USER: UserConfig = {
                                   <span className="truncate">{mod.url}</span>
                                 </>
                               ) : (
-                                <span>Internal Manus AI Tutor</span>
+                                <span>Direct Chat (User ↔ Admin)</span>
                               )}
                             </div>
                           </div>
@@ -1484,6 +1628,32 @@ export const DEFAULT_USER: UserConfig = {
                 </div>
               </div>
 
+              {lastCreatedCreds && (
+                <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-3">
+                  <div className="text-xs space-y-0.5 min-w-0">
+                    <p className="font-bold text-emerald-300">
+                      Team Account Ready (@{lastCreatedCreds.userId})
+                    </p>
+                    <p className="text-[11px] opacity-80 truncate">
+                      Password is SHA-256 hashed on save. Copy credentials now:
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCopyMemberCredentials(
+                        lastCreatedCreds.userId,
+                        lastCreatedCreds.password,
+                        'last_created'
+                      )
+                    }
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shrink-0 cursor-pointer"
+                  >
+                    {copiedMemberId === 'last_created' ? 'Copied!' : 'Copy Login'}
+                  </button>
+                </div>
+              )}
+
               {teamMembers.length === 0 ? (
                 <div
                   className={`p-8 rounded-xl border border-dashed text-center space-y-1.5 ${
@@ -1492,13 +1662,12 @@ export const DEFAULT_USER: UserConfig = {
                 >
                   <p className="text-xs font-semibold">No team accounts created yet</p>
                   <p className="text-[11px]">
-                    Use the form on the left to create an ID and password for your team members.
+                    Use the form on the left to create an ID and 8+ char password for your team members.
                   </p>
                 </div>
               ) : (
                 <div className="space-y-2.5">
                   {teamMembers.map((member) => {
-                    const isPassVisible = Boolean(visiblePasswords[member.id]);
                     return (
                       <div
                         key={member.id}
@@ -1531,35 +1700,20 @@ export const DEFAULT_USER: UserConfig = {
 
                           <div className="flex items-center gap-2 text-xs">
                             <span className={isDark ? 'text-slate-500' : 'text-slate-500'}>
-                              Password:
+                              Security:
                             </span>
-                            <code
-                              className={`font-mono px-1.5 py-0.5 rounded ${
-                                isDark ? 'bg-slate-900 text-slate-200' : 'bg-white text-slate-800'
-                              }`}
-                            >
-                              {isPassVisible ? member.password : '••••••••'}
-                            </code>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setVisiblePasswords((prev) => ({
-                                  ...prev,
-                                  [member.id]: !prev[member.id],
-                                }))
-                              }
-                              className="text-slate-400 hover:text-indigo-400 cursor-pointer"
-                              title={isPassVisible ? 'Hide Password' : 'Show Password'}
-                            >
-                              {isPassVisible ? <EyeOff size={13} /> : <Eye size={13} />}
-                            </button>
+                            <span className="inline-flex items-center gap-1 font-mono text-[11px] px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                              <Shield size={11} /> SHA-256 Hashed
+                            </span>
                           </div>
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
                           <button
                             type="button"
-                            onClick={() => handleCopyMemberCredentials(member)}
+                            onClick={() =>
+                              handleCopyMemberCredentials(member.userId, undefined, member.id)
+                            }
                             className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
                               copiedMemberId === member.id
                                 ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
@@ -1793,13 +1947,14 @@ export const DEFAULT_USER: UserConfig = {
                 </div>
 
                 <div>
-                  <label className="text-xs font-semibold block mb-1">Owner Master Password</label>
+                  <label className="text-xs font-semibold block mb-1">
+                    New 8-Digit+ Master Password
+                  </label>
                   <input
-                    type="text"
-                    required
+                    type="password"
                     value={newAdminPin}
                     onChange={(e) => setNewAdminPin(e.target.value)}
-                    placeholder="7777"
+                    placeholder="Leave blank to keep current 8-digit password"
                     className={`w-full border rounded-xl px-3.5 py-2.5 text-xs font-mono focus:outline-none ${
                       isDark
                         ? 'bg-[#090D16] border-slate-800 text-white focus:border-indigo-500'
@@ -1808,6 +1963,13 @@ export const DEFAULT_USER: UserConfig = {
                   />
                 </div>
               </div>
+
+              {ownerCredentialError && (
+                <div className="flex items-center gap-2 p-2.5 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs font-medium">
+                  <AlertCircle size={14} className="shrink-0" />
+                  <span>{ownerCredentialError}</span>
+                </div>
+              )}
 
               <button
                 type="submit"

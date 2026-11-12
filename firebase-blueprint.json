@@ -19,12 +19,98 @@
         }
       },
       "required": ["ownerConfig", "modules"]
+    },
+    "ChatUser": {
+      "title": "ChatUser",
+      "description": "Registered app user profile and direct chat inbox metadata",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Unique persistent device/user identifier"
+        },
+        "name": {
+          "type": "string",
+          "description": "User display name entered during signup or profile edit"
+        },
+        "avatarUrl": {
+          "type": "string",
+          "description": "User avatar image URL or compressed JPEG data URL"
+        },
+        "createdAt": {
+          "type": "number",
+          "description": "Timestamp when user signed up"
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Timestamp of last profile or chat activity"
+        },
+        "lastMessageText": {
+          "type": "string",
+          "description": "Preview of the latest message in the thread"
+        },
+        "lastMessageAt": {
+          "type": "number",
+          "description": "Timestamp of the latest message"
+        },
+        "lastMessageSenderRole": {
+          "type": "string",
+          "enum": ["user", "admin"],
+          "description": "Role of the sender of the latest message"
+        },
+        "unreadByAdmin": {
+          "type": "number",
+          "description": "Count of unread messages waiting for Admin"
+        },
+        "unreadByUser": {
+          "type": "number",
+          "description": "Count of unread messages waiting for the User"
+        }
+      },
+      "required": ["userId", "name", "avatarUrl", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Private 1-on-1 message between a registered user and the Admin",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique message identifier"
+        },
+        "senderRole": {
+          "type": "string",
+          "enum": ["user", "admin"],
+          "description": "Whether the message was sent by the user or the admin"
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Display name of the sender"
+        },
+        "text": {
+          "type": "string",
+          "description": "Message body text"
+        },
+        "createdAt": {
+          "type": "number",
+          "description": "Epoch timestamp in milliseconds"
+        }
+      },
+      "required": ["id", "senderRole", "senderName", "text", "createdAt"]
     }
   },
   "firestore": {
     "/config/{configId}": {
       "schema": "GlobalConfig",
       "description": "Global configuration document"
+    },
+    "/chat_users/{userId}": {
+      "schema": "ChatUser",
+      "description": "Registered user profiles and inbox summary for Admin chat"
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": "ChatMessage",
+      "description": "Private messages in a user-to-admin chat room"
     }
   }
 }
