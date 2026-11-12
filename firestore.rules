@@ -48,7 +48,10 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'userId', 'name', 'avatarUrl', 'createdAt', 'updatedAt',
           'lastMessageText', 'lastMessageAt', 'lastMessageSenderRole',
-          'unreadByAdmin', 'unreadByUser'
+          'unreadByAdmin', 'unreadByUser',
+          'isOnline', 'lastSeenAt', 'lastLeftAt', 'visitCount',
+          'totalTimeSpentSec', 'lastSessionDurationSec',
+          'deviceLabel', 'timezone', 'screenSize', 'lastAction', 'hasSetName'
         ])
         && data.userId == userId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
@@ -59,7 +62,18 @@ service cloud.firestore {
         && (!('lastMessageAt' in data) || (data.lastMessageAt is number && data.lastMessageAt > 0))
         && (!('lastMessageSenderRole' in data) || data.lastMessageSenderRole in ['user', 'admin'])
         && (!('unreadByAdmin' in data) || (data.unreadByAdmin is number && data.unreadByAdmin >= 0 && data.unreadByAdmin <= 10000))
-        && (!('unreadByUser' in data) || (data.unreadByUser is number && data.unreadByUser >= 0 && data.unreadByUser <= 10000));
+        && (!('unreadByUser' in data) || (data.unreadByUser is number && data.unreadByUser >= 0 && data.unreadByUser <= 10000))
+        && (!('isOnline' in data) || data.isOnline is bool)
+        && (!('lastSeenAt' in data) || (data.lastSeenAt is number && data.lastSeenAt >= 0))
+        && (!('lastLeftAt' in data) || (data.lastLeftAt is number && data.lastLeftAt >= 0))
+        && (!('visitCount' in data) || (data.visitCount is number && data.visitCount >= 0 && data.visitCount <= 1000000))
+        && (!('totalTimeSpentSec' in data) || (data.totalTimeSpentSec is number && data.totalTimeSpentSec >= 0 && data.totalTimeSpentSec <= 100000000))
+        && (!('lastSessionDurationSec' in data) || (data.lastSessionDurationSec is number && data.lastSessionDurationSec >= 0 && data.lastSessionDurationSec <= 1000000))
+        && (!('deviceLabel' in data) || (data.deviceLabel is string && data.deviceLabel.size() <= 80))
+        && (!('timezone' in data) || (data.timezone is string && data.timezone.size() <= 80))
+        && (!('screenSize' in data) || (data.screenSize is string && data.screenSize.size() <= 32))
+        && (!('lastAction' in data) || (data.lastAction is string && data.lastAction.size() <= 120))
+        && (!('hasSetName' in data) || data.hasSetName is bool);
     }
 
     function isValidChatMessage(data, messageId) {

@@ -41,9 +41,29 @@ const STORE_PATH = process.env.VERCEL
   ? path.join("/tmp", "store.json")
   : path.join(process.cwd(), "store.json");
 
+interface StoredChatUser {
+  userId: string;
+  name: string;
+  avatarUrl: string;
+  createdAt: number;
+  updatedAt: number;
+  isOnline?: boolean;
+  lastSeenAt?: number;
+  lastLeftAt?: number;
+  visitCount?: number;
+  totalTimeSpentSec?: number;
+  lastSessionDurationSec?: number;
+  deviceLabel?: string;
+  timezone?: string;
+  screenSize?: string;
+  lastAction?: string;
+  hasSetName?: boolean;
+}
+
 const INITIAL_STORE = {
   ownerConfig: DEFAULT_OWNER,
   modules: INITIAL_MODULES,
+  chatUsers: [] as StoredChatUser[],
   updatedAt: 0,
 };
 
@@ -88,6 +108,132 @@ function sanitizeOwnerConfigForPublic(cfg: any) {
     ownerPasswordHash: src.ownerPasswordHash || DEFAULT_OWNER_PASSWORD_HASH,
     teamMembers: cleanTeam,
   };
+}
+
+function sanitizeAvatarUrlForServer(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 340000) return "";
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  return "";
+}
+
+function sanitizeChatDisplayName(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return raw
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .trim()
+    .slice(0, 60);
+}
+
+function sanitizeShortText(raw: unknown, maxLen: number): string {
+  if (typeof raw !== "string") return "";
+  return raw
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .trim()
+    .slice(0, maxLen);
+}
+
+function clampSafeInt(raw: unknown, max: number): number | undefined {
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) return undefined;
+  return Math.min(Math.round(raw), max);
+}
+
+function sanitizeStoredChatUsers(list: unknown): StoredChatUser[] {
+  if (!Array.isArray(list)) return [];
+  const byId = new Map<string, StoredChatUser>();
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const rawId = typeof item.userId === "string" ? item.userId.trim() : "";
+    if (!/^[a-zA-Z0-9_-]{3,128}$/.test(rawId)) continue;
+    const name = sanitizeChatDisplayName(item.name);
+    if (!name) continue;
+    const avatarUrl = sanitizeAvatarUrlForServer(item.avatarUrl);
+    const createdAt =
+      typeof item.createdAt === "number" && item.createdAt > 0
+        ? item.createdAt
+        : Date.now();
+    const updatedAt =
+      typeof item.updatedAt === "number" && item.updatedAt > 0
+        ? item.updatedAt
+        : createdAt;
+
+    const cleanEntry: StoredChatUser = {
+      userId: rawId,
+      name,
+      avatarUrl,
+      createdAt,
+      updatedAt,
+      ...(typeof item.isOnline === "boolean" ? { isOnline: item.isOnline } : {}),
+      ...(typeof item.lastSeenAt === "number" && item.lastSeenAt >= 0
+        ? { lastSeenAt: item.lastSeenAt }
+        : {}),
+      ...(typeof item.lastLeftAt === "number" && item.lastLeftAt >= 0
+        ? { lastLeftAt: item.lastLeftAt }
+        : {}),
+      ...(clampSafeInt(item.visitCount, 1_000_000) !== undefined
+        ? { visitCount: clampSafeInt(item.visitCount, 1_000_000) }
+        : {}),
+      ...(clampSafeInt(item.totalTimeSpentSec, 100_000_000) !== undefined
+        ? { totalTimeSpentSec: clampSafeInt(item.totalTimeSpentSec, 100_000_000) }
+        : {}),
+      ...(clampSafeInt(item.lastSessionDurationSec, 1_000_000) !== undefined
+        ? { lastSessionDurationSec: clampSafeInt(item.lastSessionDurationSec, 1_000_000) }
+        : {}),
+      ...(sanitizeShortText(item.deviceLabel, 80)
+        ? { deviceLabel: sanitizeShortText(item.deviceLabel, 80) }
+        : {}),
+      ...(sanitizeShortText(item.timezone, 80)
+        ? { timezone: sanitizeShortText(item.timezone, 80) }
+        : {}),
+      ...(sanitizeShortText(item.screenSize, 32)
+        ? { screenSize: sanitizeShortText(item.screenSize, 32) }
+        : {}),
+      ...(sanitizeShortText(item.lastAction, 120)
+        ? { lastAction: sanitizeShortText(item.lastAction, 120) }
+        : {}),
+      ...(typeof item.hasSetName === "boolean"
+        ? { hasSetName: item.hasSetName }
+        : {}),
+    };
+
+    const prev = byId.get(rawId);
+    if (!prev) {
+      byId.set(rawId, cleanEntry);
+    } else {
+      const preferIncoming = updatedAt >= prev.updatedAt;
+      byId.set(rawId, {
+        ...prev,
+        ...cleanEntry,
+        userId: rawId,
+        name: preferIncoming
+          ? cleanEntry.hasSetName || !prev.hasSetName
+            ? cleanEntry.name
+            : prev.name
+          : prev.name,
+        avatarUrl: preferIncoming
+          ? cleanEntry.avatarUrl || prev.avatarUrl
+          : prev.avatarUrl || cleanEntry.avatarUrl,
+        createdAt: Math.min(prev.createdAt, cleanEntry.createdAt),
+        updatedAt: Math.max(prev.updatedAt, cleanEntry.updatedAt),
+        visitCount: Math.max(prev.visitCount || 0, cleanEntry.visitCount || 0),
+        totalTimeSpentSec: Math.max(
+          prev.totalTimeSpentSec || 0,
+          cleanEntry.totalTimeSpentSec || 0
+        ),
+        hasSetName: Boolean(prev.hasSetName || cleanEntry.hasSetName),
+      });
+    }
+  }
+
+  return Array.from(byId.values())
+    .sort((a, b) => (b.lastSeenAt || b.updatedAt) - (a.lastSeenAt || a.updatedAt))
+    .slice(0, 1000);
 }
 
 interface SessionPayload {
@@ -190,6 +336,7 @@ function readStore() {
       return {
         ...parsed,
         ownerConfig: sanitizeOwnerConfigForPublic(parsed.ownerConfig),
+        chatUsers: sanitizeStoredChatUsers(parsed.chatUsers),
       };
     }
   } catch (err) {
@@ -198,6 +345,7 @@ function readStore() {
   return {
     ...INITIAL_STORE,
     ownerConfig: sanitizeOwnerConfigForPublic(INITIAL_STORE.ownerConfig),
+    chatUsers: [],
   };
 }
 
@@ -206,7 +354,8 @@ function writeStore(data: any) {
     const cleanData = {
       ...data,
       ownerConfig: sanitizeOwnerConfigForPublic(data.ownerConfig),
-      updatedAt: data.updatedAt || Date.now(),
+      chatUsers: sanitizeStoredChatUsers(data.chatUsers),
+      updatedAt: typeof data.updatedAt === "number" ? data.updatedAt : Date.now(),
     };
     fs.writeFileSync(STORE_PATH, JSON.stringify(cleanData, null, 2), "utf-8");
     return true;
@@ -293,6 +442,266 @@ app.get("/api/config", (_req, res) => {
     ownerConfig: sanitizeOwnerConfigForPublic(store.ownerConfig),
     modules: store.modules || [],
     updatedAt: store.updatedAt || 0,
+  });
+});
+
+// =========================================================================
+// Direct Chat Member Registry (Dual-Synced Backup Alongside Firestore)
+// =========================================================================
+app.post("/api/chat-users/register", (req, res) => {
+  const {
+    userId,
+    name,
+    avatarUrl,
+    createdAt,
+    updatedAt,
+    isOnline,
+    lastSeenAt,
+    lastLeftAt,
+    visitCount,
+    totalTimeSpentSec,
+    lastSessionDurationSec,
+    deviceLabel,
+    timezone,
+    screenSize,
+    lastAction,
+    hasSetName,
+  } = req.body || {};
+  const cleanId = typeof userId === "string" ? userId.trim() : "";
+  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
+    return res.status(400).json({ success: false, error: "Invalid userId" });
+  }
+
+  const cleanName = sanitizeChatDisplayName(name);
+  if (!cleanName) {
+    return res.status(400).json({ success: false, error: "Name is required" });
+  }
+
+  const safeAvatar = sanitizeAvatarUrlForServer(avatarUrl);
+  const now = Date.now();
+  const safeCreatedAt =
+    typeof createdAt === "number" && createdAt > 0 ? createdAt : now;
+  const safeUpdatedAt =
+    typeof updatedAt === "number" && updatedAt > 0 ? updatedAt : now;
+
+  const store = readStore();
+  const currentList: StoredChatUser[] = Array.isArray(store.chatUsers)
+    ? store.chatUsers
+    : [];
+  const existingIdx = currentList.findIndex((u) => u.userId === cleanId);
+
+  let savedUser: StoredChatUser;
+  if (existingIdx >= 0) {
+    const prev = currentList[existingIdx];
+    const nextHasSetName =
+      typeof hasSetName === "boolean" ? hasSetName : Boolean(prev.hasSetName ?? true);
+    savedUser = {
+      ...prev,
+      userId: cleanId,
+      name: nextHasSetName || !prev.hasSetName ? cleanName : prev.name,
+      avatarUrl: safeAvatar || prev.avatarUrl || "",
+      createdAt: Math.min(prev.createdAt || safeCreatedAt, safeCreatedAt),
+      updatedAt: Math.max(prev.updatedAt || 0, safeUpdatedAt, now),
+      isOnline: typeof isOnline === "boolean" ? isOnline : prev.isOnline ?? true,
+      lastSeenAt:
+        typeof lastSeenAt === "number" && lastSeenAt > 0
+          ? Math.max(prev.lastSeenAt || 0, lastSeenAt)
+          : prev.lastSeenAt || now,
+      ...(typeof lastLeftAt === "number" && lastLeftAt > 0
+        ? { lastLeftAt: Math.max(prev.lastLeftAt || 0, lastLeftAt) }
+        : {}),
+      visitCount: Math.max(
+        prev.visitCount || 0,
+        clampSafeInt(visitCount, 1_000_000) || 1
+      ),
+      totalTimeSpentSec: Math.max(
+        prev.totalTimeSpentSec || 0,
+        clampSafeInt(totalTimeSpentSec, 100_000_000) || 0
+      ),
+      ...(clampSafeInt(lastSessionDurationSec, 1_000_000) !== undefined
+        ? { lastSessionDurationSec: clampSafeInt(lastSessionDurationSec, 1_000_000) }
+        : {}),
+      deviceLabel: sanitizeShortText(deviceLabel, 80) || prev.deviceLabel,
+      timezone: sanitizeShortText(timezone, 80) || prev.timezone,
+      screenSize: sanitizeShortText(screenSize, 32) || prev.screenSize,
+      lastAction: sanitizeShortText(lastAction, 120) || prev.lastAction,
+      hasSetName: nextHasSetName,
+    };
+    currentList[existingIdx] = savedUser;
+  } else {
+    savedUser = {
+      userId: cleanId,
+      name: cleanName,
+      avatarUrl: safeAvatar,
+      createdAt: safeCreatedAt,
+      updatedAt: safeUpdatedAt,
+      isOnline: typeof isOnline === "boolean" ? isOnline : true,
+      lastSeenAt: typeof lastSeenAt === "number" && lastSeenAt > 0 ? lastSeenAt : now,
+      ...(typeof lastLeftAt === "number" && lastLeftAt > 0 ? { lastLeftAt } : {}),
+      visitCount: clampSafeInt(visitCount, 1_000_000) || 1,
+      totalTimeSpentSec: clampSafeInt(totalTimeSpentSec, 100_000_000) || 0,
+      ...(clampSafeInt(lastSessionDurationSec, 1_000_000) !== undefined
+        ? { lastSessionDurationSec: clampSafeInt(lastSessionDurationSec, 1_000_000) }
+        : {}),
+      ...(sanitizeShortText(deviceLabel, 80)
+        ? { deviceLabel: sanitizeShortText(deviceLabel, 80) }
+        : {}),
+      ...(sanitizeShortText(timezone, 80)
+        ? { timezone: sanitizeShortText(timezone, 80) }
+        : {}),
+      ...(sanitizeShortText(screenSize, 32)
+        ? { screenSize: sanitizeShortText(screenSize, 32) }
+        : {}),
+      ...(sanitizeShortText(lastAction, 120)
+        ? { lastAction: sanitizeShortText(lastAction, 120) }
+        : {}),
+      hasSetName: typeof hasSetName === "boolean" ? hasSetName : true,
+    };
+    currentList.unshift(savedUser);
+  }
+
+  store.chatUsers = sanitizeStoredChatUsers(currentList);
+  writeStore(store);
+
+  return res.json({ success: true, user: savedUser });
+});
+
+app.post(
+  "/api/chat-users/telemetry",
+  express.text({ type: "text/plain", limit: "64kb" }),
+  (req, res) => {
+    let payload: any = req.body;
+    if (typeof payload === "string") {
+      try {
+        payload = JSON.parse(payload);
+      } catch {
+        return res.status(400).json({ success: false, error: "Invalid JSON" });
+      }
+    }
+    const {
+      userId,
+      name,
+      avatarUrl,
+      event,
+      sessionDurationSec,
+      totalTimeSpentSec,
+      visitCount,
+      lastAction,
+      deviceLabel,
+      timezone,
+      screenSize,
+      hasSetName,
+      createdAt,
+    } = payload || {};
+
+    const cleanId = typeof userId === "string" ? userId.trim() : "";
+    if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
+      return res.status(400).json({ success: false, error: "Invalid userId" });
+    }
+
+    const now = Date.now();
+    const evt =
+      event === "leave" || event === "action" || event === "enter" ? event : "enter";
+    const safeName =
+      sanitizeChatDisplayName(name) || `Visitor ${cleanId.slice(-4)}`;
+    const safeAvatar = sanitizeAvatarUrlForServer(avatarUrl);
+    const safeSessionDur = clampSafeInt(sessionDurationSec, 1_000_000);
+    const safeTotalTime = clampSafeInt(totalTimeSpentSec, 100_000_000);
+    const safeVisitCount = clampSafeInt(visitCount, 1_000_000);
+
+    const store = readStore();
+    const currentList: StoredChatUser[] = Array.isArray(store.chatUsers)
+      ? store.chatUsers
+      : [];
+    const idx = currentList.findIndex((u) => u.userId === cleanId);
+
+    if (idx >= 0) {
+      const prev = currentList[idx];
+      const nextHasSetName = Boolean(prev.hasSetName || hasSetName);
+      const updated: StoredChatUser = {
+        ...prev,
+        userId: cleanId,
+        name:
+          hasSetName && sanitizeChatDisplayName(name)
+            ? sanitizeChatDisplayName(name)
+            : prev.name || safeName,
+        avatarUrl: safeAvatar || prev.avatarUrl || "",
+        createdAt: prev.createdAt || (typeof createdAt === "number" && createdAt > 0 ? createdAt : now),
+        updatedAt: now,
+        isOnline: evt !== "leave",
+        lastSeenAt: evt === "leave" ? prev.lastSeenAt || now : now,
+        lastLeftAt: evt === "leave" ? now : prev.lastLeftAt,
+        visitCount:
+          safeVisitCount !== undefined
+            ? Math.max(prev.visitCount || 0, safeVisitCount)
+            : evt === "enter"
+            ? (prev.visitCount || 0) + 1
+            : prev.visitCount || 1,
+        totalTimeSpentSec:
+          safeTotalTime !== undefined
+            ? Math.max(prev.totalTimeSpentSec || 0, safeTotalTime)
+            : (prev.totalTimeSpentSec || 0) + (evt === "leave" && safeSessionDur ? safeSessionDur : 0),
+        ...(safeSessionDur !== undefined
+          ? { lastSessionDurationSec: safeSessionDur }
+          : {}),
+        deviceLabel: sanitizeShortText(deviceLabel, 80) || prev.deviceLabel,
+        timezone: sanitizeShortText(timezone, 80) || prev.timezone,
+        screenSize: sanitizeShortText(screenSize, 32) || prev.screenSize,
+        lastAction:
+          sanitizeShortText(lastAction, 120) ||
+          (evt === "leave" ? "Left Site" : evt === "enter" ? "Entered Site" : prev.lastAction),
+        hasSetName: nextHasSetName,
+      };
+      currentList[idx] = updated;
+    } else {
+      currentList.unshift({
+        userId: cleanId,
+        name: safeName,
+        avatarUrl: safeAvatar,
+        createdAt: typeof createdAt === "number" && createdAt > 0 ? createdAt : now,
+        updatedAt: now,
+        isOnline: evt !== "leave",
+        lastSeenAt: now,
+        ...(evt === "leave" ? { lastLeftAt: now } : {}),
+        visitCount: safeVisitCount || 1,
+        totalTimeSpentSec: safeTotalTime || safeSessionDur || 0,
+        ...(safeSessionDur !== undefined
+          ? { lastSessionDurationSec: safeSessionDur }
+          : {}),
+        ...(sanitizeShortText(deviceLabel, 80)
+          ? { deviceLabel: sanitizeShortText(deviceLabel, 80) }
+          : {}),
+        ...(sanitizeShortText(timezone, 80)
+          ? { timezone: sanitizeShortText(timezone, 80) }
+          : {}),
+        ...(sanitizeShortText(screenSize, 32)
+          ? { screenSize: sanitizeShortText(screenSize, 32) }
+          : {}),
+        lastAction:
+          sanitizeShortText(lastAction, 120) ||
+          (evt === "leave" ? "Left Site" : "Entered Site"),
+        hasSetName: Boolean(hasSetName),
+      });
+    }
+
+    store.chatUsers = sanitizeStoredChatUsers(currentList);
+    writeStore(store);
+
+    return res.json({ success: true });
+  }
+);
+
+app.get("/api/chat-users", (req, res) => {
+  const tokenPayload = verifySessionToken(req.headers.authorization);
+  if (!tokenPayload || tokenPayload.role !== "owner") {
+    return res
+      .status(401)
+      .json({ error: "Unauthorized: Owner Super Profile token required" });
+  }
+  const store = readStore();
+  return res.json({
+    success: true,
+    users: sanitizeStoredChatUsers(store.chatUsers),
   });
 });
 
@@ -462,11 +871,17 @@ app.post("/api/admin/reset", (req, res) => {
   const resetData = {
     ownerConfig: sanitizeOwnerConfigForPublic(DEFAULT_OWNER),
     modules: INITIAL_MODULES,
+    chatUsers: store.chatUsers || [],
     updatedAt: req.body?.updatedAt || Date.now(),
   };
 
   if (writeStore(resetData)) {
-    return res.json({ success: true, ...resetData });
+    return res.json({
+      success: true,
+      ownerConfig: resetData.ownerConfig,
+      modules: resetData.modules,
+      updatedAt: resetData.updatedAt,
+    });
   }
   return res.status(500).json({ error: "Failed to reset configuration" });
 });

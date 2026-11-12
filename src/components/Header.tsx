@@ -31,7 +31,10 @@ export const Header: React.FC<HeaderProps> = ({
   const currentTheme = THEME_OPTIONS.find(t => t.id === themeId) || THEME_OPTIONS[0];
 
   return (
-    <header className="flex items-center justify-between px-5 py-4 pt-7 relative z-20">
+    <header
+      className="flex items-center justify-between px-5 py-4 relative z-20"
+      style={{ paddingTop: 'calc(max(env(safe-area-inset-top, 0px), 28px))' }}
+    >
       <div
         onClick={onOpenNameModal}
         className="flex items-center gap-3 cursor-pointer group hover:opacity-95 transition-all"

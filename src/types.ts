@@ -49,6 +49,17 @@ export interface ChatUserProfile {
   lastMessageSenderRole?: 'user' | 'admin';
   unreadByAdmin?: number;
   unreadByUser?: number;
+  isOnline?: boolean;
+  lastSeenAt?: number;
+  lastLeftAt?: number;
+  visitCount?: number;
+  totalTimeSpentSec?: number;
+  lastSessionDurationSec?: number;
+  deviceLabel?: string;
+  timezone?: string;
+  screenSize?: string;
+  lastAction?: string;
+  hasSetName?: boolean;
 }
 
 export interface ChatMessage {

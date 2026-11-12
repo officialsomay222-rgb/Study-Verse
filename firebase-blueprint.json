@@ -65,6 +65,54 @@
         "unreadByUser": {
           "type": "number",
           "description": "Count of unread messages waiting for the User"
+        },
+        "isOnline": {
+          "type": "boolean",
+          "description": "Whether the visitor currently has the app open and visible"
+        },
+        "lastSeenAt": {
+          "type": "number",
+          "description": "Epoch timestamp when the visitor last entered or interacted"
+        },
+        "lastLeftAt": {
+          "type": "number",
+          "description": "Epoch timestamp when the visitor last left or closed the app"
+        },
+        "visitCount": {
+          "type": "number",
+          "description": "Total number of visits recorded for this device"
+        },
+        "totalTimeSpentSec": {
+          "type": "number",
+          "description": "Cumulative seconds spent on the site"
+        },
+        "lastSessionDurationSec": {
+          "type": "number",
+          "description": "Duration in seconds of the most recent visit"
+        },
+        "deviceLabel": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Coarse OS and browser summary"
+        },
+        "timezone": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Visitor browser timezone"
+        },
+        "screenSize": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Viewport dimensions WxH"
+        },
+        "lastAction": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Most recent action or page interaction"
+        },
+        "hasSetName": {
+          "type": "boolean",
+          "description": "Whether the user has submitted a custom display name"
         }
       },
       "required": ["userId", "name", "avatarUrl", "createdAt", "updatedAt"]

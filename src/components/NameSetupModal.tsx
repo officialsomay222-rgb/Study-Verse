@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { User, Sparkles, Check, Image as ImageIcon, Upload, Camera } from 'lucide-react';
 import { ImageWithFallback } from './ImageWithFallback';
 
@@ -31,6 +31,15 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
   const [customAvatarInput, setCustomAvatarInput] = useState('');
   const [showCustomInput, setShowCustomInput] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setName(currentName || '');
+      setAvatarUrl(currentAvatar || PRESET_AVATARS[0]);
+      setShowCustomInput(false);
+      setCustomAvatarInput('');
+    }
+  }, [isOpen, currentName, currentAvatar]);
 
 
   const compressImage = (file: File): Promise<string> => {
@@ -112,7 +121,7 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
             {isFirstTime ? 'Welcome to StudyVerse!' : 'Edit Profile'}
           </h2>
           <p className="text-xs text-gray-400">
-            {isFirstTime ? 'Set your display name and photo to personalize your profile.' : 'Update your username and profile picture.'}
+            {isFirstTime ? 'Enter your name & photo to join and unlock Direct Chat.' : 'Update your username and profile picture.'}
           </p>
         </div>
 
@@ -229,7 +238,7 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
               <input
                 type="text"
                 required
-                maxLength={30}
+                maxLength={60}
                 placeholder="Enter your name (e.g. Somay)"
                 value={name}
                 onChange={(e) => setName(e.target.value)}

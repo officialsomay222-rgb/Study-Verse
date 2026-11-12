@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Home, User as UserIcon, X, ExternalLink, RefreshCw } from 'lucide-react';
 import {
   AppModule,
@@ -31,9 +31,13 @@ import {
   subscribeToAllChatUsers,
   subscribeToUserChatStatus,
   testFirestoreConnection,
+  fetchChatUsersFromServerApi,
+  mergeChatUserLists,
+  backfillMissingUsersToFirestore,
 } from './firebase';
 import { releaseGpuLayers, activateGpuLayers } from './utils/gpuLayerManager';
 import { markLanded, setDoomLoadingActive, purgeHeavyCache } from './utils/dynamicCache';
+import { trackVisitorEvent } from './utils/visitorTelemetry';
 import {
   normalizeSecureOwnerConfig,
   sanitizeOwnerConfigForPublicSync,
@@ -129,8 +133,14 @@ export default function App() {
     return null;
   });
   const [isSuperProfileModalOpen, setIsSuperProfileModalOpen] = useState<boolean>(false);
-  const [chatUsers, setChatUsers] = useState<ChatUserProfile[]>([]);
+  const [firestoreChatUsers, setFirestoreChatUsers] = useState<ChatUserProfile[]>([]);
+  const [serverChatUsers, setServerChatUsers] = useState<ChatUserProfile[]>([]);
   const [myChatStatus, setMyChatStatus] = useState<ChatUserProfile | null>(null);
+
+  const chatUsers = useMemo(
+    () => mergeChatUserLists(firestoreChatUsers, serverChatUsers),
+    [firestoreChatUsers, serverChatUsers]
+  );
 
   // Glass & 120 FPS Performance state (120 FPS toggle always ON by default for ultra-fast smooth performance)
   const [glassSettings, setGlassSettings] = useState<GlassSettings>(() => {
@@ -208,16 +218,18 @@ export default function App() {
     }
   };
 
-  // Floating 3D Parallax Controller (On-demand desktop mouse only, zero mobile touch/scroll overhead)
+  const isChatOpen = Boolean(activeChatModule);
+
+  // Floating 3D Parallax Controller (On-demand desktop mouse only, zero mobile touch/scroll overhead, paused while Chat is open)
   useEffect(() => {
     const root = document.documentElement;
-    // Bypass continuous root variable mutations on low-end mode or touch-primary mobile devices for 120fps scrolling
+    // Bypass continuous root variable mutations on low-end mode, active chat, or touch-primary mobile devices for 120fps scrolling
     const isCoarsePointer =
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(pointer: coarse)').matches;
 
-    if (glassSettings.lowEndPerformanceMode || isCoarsePointer) {
+    if (isChatOpen || glassSettings.lowEndPerformanceMode || isCoarsePointer) {
       root.style.setProperty('--tilt-x', '0');
       root.style.setProperty('--tilt-y', '0');
       releaseGpuLayers();
@@ -294,7 +306,7 @@ export default function App() {
       window.removeEventListener('mouseleave', handlePointerLeave);
       releaseGpuLayers();
     };
-  }, [glassSettings.lowEndPerformanceMode]);
+  }, [glassSettings.lowEndPerformanceMode, isChatOpen]);
 
   // Pre-mount all tabs in memory so switching to Settings/Owner never shows messy skeleton loaders while scrolling
   const handleTabChange = (newTab: 'home' | 'owner' | 'profile') => {
@@ -379,8 +391,9 @@ export default function App() {
     return normalizeModulesForDirectChat(INITIAL_MODULES);
   });
 
-  // Fetch global config from Firestore on mount for live multi-user sync (Primary source of truth)
+  // Fetch global config from Firestore on mount for live multi-user sync (unsubscribes while isolated Direct Chat is open)
   useEffect(() => {
+    if (isChatOpen) return;
     const unsubscribe = subscribeToGlobalConfig(
       (data) => {
         if (!data) return;
@@ -425,7 +438,7 @@ export default function App() {
     );
 
     return () => unsubscribe();
-  }, []);
+  }, [isChatOpen]);
 
   // Sync with Backend API to get live configuration on mount (Secondary fallback)
   useEffect(() => {
@@ -463,36 +476,118 @@ export default function App() {
       });
   }, []);
 
-  // Validate Firestore connection on startup & sync signed-up user profile for Direct Chat inbox
+  // Validate Firestore connection on startup & push member profile on first login, boot, update push, or reconnect
   useEffect(() => {
     testFirestoreConnection();
   }, []);
 
+  const latestUserRef = useRef<UserConfig>(user);
+  const lastProfileSyncAtRef = useRef<number>(0);
+  const lastSyncedKeyRef = useRef<string>('');
+
   useEffect(() => {
-    const uid = getOrCreateDeviceUserId(user.userId);
-    const effectiveName = (user.name || '').trim();
-    if (!effectiveName && user.isFirstTime) return;
+    latestUserRef.current = user;
+  }, [user]);
+
+  const pushMemberProfile = (target: UserConfig, force = false) => {
+    const uid = getOrCreateDeviceUserId(target.userId);
+    const effectiveName = (target.name || '').trim();
+    if (!effectiveName && target.isFirstTime) return;
+
+    const finalName = effectiveName || `Member ${uid.slice(-4)}`;
+    const key = `${uid}|${finalName}|${target.avatarUrl || ''}|${lastUpdatedAtRef.current}`;
+    const now = Date.now();
+    if (!force && key === lastSyncedKeyRef.current && now - lastProfileSyncAtRef.current < 60_000) {
+      return;
+    }
+
+    lastSyncedKeyRef.current = key;
+    lastProfileSyncAtRef.current = now;
     syncChatUserProfile({
-      ...user,
+      ...target,
       userId: uid,
-      name: effectiveName || `Member ${uid.slice(-4)}`,
+      name: finalName,
     }).catch((err) => {
       console.warn('Chat user profile sync deferred:', err);
     });
-  }, [user.userId, user.name, user.avatarUrl, user.isFirstTime]);
+  };
 
-  // Real-time chat subscription: Super Profile sees ALL users; Regular user only sees own unread status
+  // Trigger profile registration on initial mount, name/avatar change, AND whenever a new update push arrives (lastUpdatedAt)
+  useEffect(() => {
+    pushMemberProfile(user, lastUpdatedAt > 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user.userId, user.name, user.avatarUrl, user.isFirstTime, lastUpdatedAt]);
+
+  // Also re-sync active member when returning to tab or coming back online so older/offline sessions push automatically
+  useEffect(() => {
+    const handleOnline = () => pushMemberProfile(latestUserRef.current, true);
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      pushMemberProfile(latestUserRef.current, false);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, []);
+
+  // Trace visitor arrival & leave telemetry into Super Profile / Direct Chat
+  useEffect(() => {
+    if (isAdminView) return;
+    trackVisitorEvent('enter', latestUserRef.current, 'Entered Site');
+
+    const handleLeave = () => {
+      trackVisitorEvent('leave', latestUserRef.current, 'Left Site');
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        trackVisitorEvent('leave', latestUserRef.current, 'Left Site');
+      } else {
+        trackVisitorEvent('enter', latestUserRef.current, 'Returned to Site');
+      }
+    };
+
+    window.addEventListener('pagehide', handleLeave);
+    window.addEventListener('beforeunload', handleLeave);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('pagehide', handleLeave);
+      window.removeEventListener('beforeunload', handleLeave);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [isAdminView]);
+
+  // Real-time chat subscription: Super Profile sees ALL users (Firestore + Server backup); Regular user sees own unread status
   useEffect(() => {
     if (superProfile?.activated) {
-      const unsub = subscribeToAllChatUsers(setChatUsers);
+      const unsub = subscribeToAllChatUsers(setFirestoreChatUsers);
       setMyChatStatus(null);
+      if (superProfile.token) {
+        fetchChatUsersFromServerApi(superProfile.token).then(({ users: srvUsers }) => {
+          if (srvUsers.length > 0) {
+            setServerChatUsers(srvUsers);
+          }
+        });
+      }
       return () => unsub();
     }
-    setChatUsers([]);
+    setFirestoreChatUsers([]);
+    setServerChatUsers([]);
     const uid = user.userId || getOrCreateDeviceUserId();
     const unsub = subscribeToUserChatStatus(uid, setMyChatStatus);
     return () => unsub();
-  }, [superProfile?.activated, user.userId]);
+  }, [superProfile?.activated, superProfile?.token, user.userId]);
+
+  // Lazily ensure any server-registered member also exists in Firestore /chat_users
+  useEffect(() => {
+    if (!superProfile?.activated || serverChatUsers.length === 0) return;
+    const existingIds = new Set(firestoreChatUsers.map((u) => u.userId));
+    backfillMissingUsersToFirestore(serverChatUsers, existingIds);
+  }, [superProfile?.activated, serverChatUsers, firestoreChatUsers]);
 
   const unreadChatCount = superProfile?.activated
     ? chatUsers.reduce((sum, u) => sum + (u.unreadByAdmin || 0), 0)
@@ -567,16 +662,15 @@ export default function App() {
     const uid = getOrCreateDeviceUserId(user.userId);
     const updatedUser: UserConfig = {
       userId: uid,
-      name: newName,
+      name: newName.trim(),
       avatarUrl: newAvatarUrl,
       isFirstTime: false,
       createdAt: user.createdAt || Date.now(),
     };
     setUser(updatedUser);
     setIsNameModalOpen(false);
-    syncChatUserProfile(updatedUser).catch((err) => {
-      console.warn('Failed to sync user profile for Direct Chat:', err);
-    });
+    pushMemberProfile(updatedUser, true);
+    trackVisitorEvent('action', updatedUser, 'Set Name');
   };
 
   const handleActivateSuperProfile = (next: SuperProfileState) => {
@@ -769,6 +863,56 @@ export default function App() {
     );
   }
 
+  // Dedicated Isolated Direct Chat Workspace: completely unmounts StudyVerse background UI & animations
+  if (activeChatModule) {
+    return (
+      <>
+        <DirectChatModal
+          isOpen={true}
+          module={activeChatModule}
+          user={{ ...user, userId: getOrCreateDeviceUserId(user.userId) }}
+          ownerConfig={ownerConfig}
+          isSuperProfile={Boolean(superProfile?.activated)}
+          superProfileToken={superProfile?.token}
+          chatUsers={chatUsers}
+          glassSettings={glassSettings}
+          onUsersSynced={(syncedFirestore, syncedServer) => {
+            if (syncedFirestore) {
+              setFirestoreChatUsers((prev) => mergeChatUserLists(prev, syncedFirestore));
+            }
+            if (syncedServer) {
+              setServerChatUsers((prev) => mergeChatUserLists(prev, syncedServer));
+            }
+          }}
+          isDark={isDark}
+          onClose={() => setActiveChatModule(null)}
+          onOpenNameModal={() => setIsNameModalOpen(true)}
+          onOpenSuperProfile={() => setIsSuperProfileModalOpen(true)}
+        />
+
+        <NameSetupModal
+          isOpen={isNameModalOpen}
+          currentName={user.name}
+          currentAvatar={user.avatarUrl}
+          isFirstTime={user.isFirstTime}
+          onSave={handleSaveName}
+          onClose={() => setIsNameModalOpen(false)}
+        />
+
+        <SuperProfileModal
+          isOpen={isSuperProfileModalOpen}
+          ownerConfig={ownerConfig}
+          superProfile={superProfile}
+          isDark={isDark}
+          onClose={() => setIsSuperProfileModalOpen(false)}
+          onActivate={handleActivateSuperProfile}
+          onDeactivate={handleDeactivateSuperProfile}
+          onOpenAdminInbox={() => setIsSuperProfileModalOpen(false)}
+        />
+      </>
+    );
+  }
+
   const getThemeBgClass = () => {
     switch (themeId) {
       case 'liquid-light':
@@ -845,7 +989,11 @@ export default function App() {
               isDark={isDark}
               themeId={themeId}
               isUltraLite={Boolean(glassSettings.lowEndPerformanceMode)}
-              onOpenDirectChat={(mod) => setActiveChatModule(mod)}
+              onOpenDirectChat={(mod) => {
+                releaseGpuLayers();
+                setActiveChatModule(mod);
+              }}
+              onTrackAction={(label) => trackVisitorEvent('action', latestUserRef.current, label)}
               unreadChatCount={unreadChatCount}
             />
           </div>
@@ -870,7 +1018,6 @@ export default function App() {
               onOpenNameModal={() => setIsNameModalOpen(true)}
               onOpenGlassSettings={() => setIsGlassDrawerOpen(true)}
               onToggleUltraLite={handleToggleUltraLite}
-              onOpenAdminPanel={() => setIsAdminView(true)}
               superProfile={superProfile}
               onOpenSuperProfile={() => setIsSuperProfileModalOpen(true)}
               unreadChatCount={unreadChatCount}
@@ -906,26 +1053,9 @@ export default function App() {
         ownerConfig={ownerConfig}
         isDark={isDark}
         themeId={themeId}
-        isHidden={!!activeChatModule || isSuperProfileModalOpen}
+        isHidden={isSuperProfileModalOpen}
         glassSettings={glassSettings}
         onPressChange={setIsDockPressed}
-      />
-
-      {/* Real-Time Direct Chat Overlay (Admin <-> All Registered Users / User <-> Owner Only) */}
-      <DirectChatModal
-        isOpen={!!activeChatModule}
-        module={activeChatModule}
-        user={{ ...user, userId: getOrCreateDeviceUserId(user.userId) }}
-        ownerConfig={ownerConfig}
-        isSuperProfile={Boolean(superProfile?.activated)}
-        chatUsers={chatUsers}
-        onUsersSynced={setChatUsers}
-        isDark={isDark}
-        onClose={() => setActiveChatModule(null)}
-        onOpenNameModal={() => {
-          setActiveChatModule(null);
-          setIsNameModalOpen(true);
-        }}
       />
 
       {/* One-Time Device Super Profile Verification Modal */}
@@ -947,6 +1077,7 @@ export default function App() {
                 m.name.toLowerCase().includes('direct chat')
             ) || modules[0];
           if (chatMod) {
+            releaseGpuLayers();
             setActiveTab('home');
             setActiveChatModule(chatMod);
           }

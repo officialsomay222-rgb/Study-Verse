@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import {
-  User as UserIcon, Shield, ShieldCheck, LogOut, ChevronRight, Edit3, Sparkles, Palette, Check, Sliders, Zap, RotateCw, Smartphone, Lock, Copy
+  User as UserIcon, Shield, ShieldCheck, LogOut, ChevronRight, Edit3, Sparkles, Palette, Check, Sliders, Zap, RotateCw, Smartphone, Copy
 } from 'lucide-react';
 import { UserConfig, ThemeId, GlassSettings, NavBarMode, SuperProfileState } from '../types';
 import { THEME_OPTIONS } from '../themes';
@@ -17,7 +17,6 @@ interface ProfileTabProps {
   onOpenNameModal: () => void;
   onOpenGlassSettings: () => void;
   onToggleUltraLite?: () => void;
-  onOpenAdminPanel?: () => void;
   superProfile?: SuperProfileState | null;
   onOpenSuperProfile?: () => void;
   unreadChatCount?: number;
@@ -35,7 +34,6 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   onOpenNameModal,
   onOpenGlassSettings,
   onToggleUltraLite,
-  onOpenAdminPanel,
   superProfile,
   onOpenSuperProfile,
   unreadChatCount = 0,
@@ -488,31 +486,6 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
             </>
           )}
 
-          {onOpenAdminPanel && (
-            <>
-              <div className={`h-[1px] w-full ${isDark ? 'bg-white/5' : 'bg-gray-100'}`}></div>
-              <button
-                type="button"
-                onClick={onOpenAdminPanel}
-                className="w-full flex items-center justify-between p-4.5 hover:bg-black/5 dark:hover:bg-white/5 transition-colors group text-left cursor-pointer"
-              >
-                <div className="flex items-center gap-3.5">
-                  <div className={`w-10 h-10 rounded-2xl flex items-center justify-center transition-transform group-hover:scale-110 shadow-sm ${
-                    isDark ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/20' : 'bg-indigo-50 text-indigo-600'
-                  }`}>
-                    <Lock size={18} />
-                  </div>
-                  <div>
-                    <span className={`font-bold text-sm block ${isDark ? 'text-white' : 'text-gray-900'}`}>
-                      Owner & Team Admin Workspace
-                    </span>
-                    <span className="text-xs text-gray-400">Sign in with Owner or Team ID & Password</span>
-                  </div>
-                </div>
-                <ChevronRight size={18} className="text-gray-500 group-hover:text-indigo-400 transition-colors" />
-              </button>
-            </>
-          )}
         </div>
       </div>
       

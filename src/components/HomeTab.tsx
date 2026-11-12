@@ -17,6 +17,7 @@ interface HomeTabProps {
   themeId?: ThemeId;
   isUltraLite?: boolean;
   onOpenDirectChat?: (module: AppModule) => void;
+  onTrackAction?: (label: string) => void;
   unreadChatCount?: number;
 }
 
@@ -46,6 +47,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   themeId,
   isUltraLite = false,
   onOpenDirectChat,
+  onTrackAction,
   unreadChatCount = 0,
 }) => {
   // Guaranteed GPU Layer release on unmount to prevent VRAM memory leaks on low-end devices
@@ -233,7 +235,10 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                 <button
                   key={mod.id}
                   type="button"
-                  onClick={() => setSelectedModuleId(mod.id)}
+                  onClick={() => {
+                    onTrackAction?.(`Opened ${mod.name.replace(/\n/g, ' ')}`);
+                    setSelectedModuleId(mod.id);
+                  }}
                   style={{ animationDelay: staggerDelay }}
                   className={cardClassName}
                 >
@@ -248,7 +253,10 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                 <button
                   key={mod.id}
                   type="button"
-                  onClick={() => onOpenDirectChat?.(mod)}
+                  onClick={() => {
+                    onTrackAction?.('Opened Direct Chat');
+                    onOpenDirectChat?.(mod);
+                  }}
                   style={{ animationDelay: staggerDelay }}
                   className={cardClassName}
                 >
@@ -265,7 +273,13 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                 href={safeHref || '#'}
                 target={safeHref ? '_blank' : undefined}
                 rel={safeHref ? 'noopener noreferrer' : undefined}
-                onClick={!safeHref ? (e) => e.preventDefault() : undefined}
+                onClick={(e) => {
+                  if (!safeHref) {
+                    e.preventDefault();
+                  } else {
+                    onTrackAction?.(`Visited ${mod.name.replace(/\n/g, ' ')}`);
+                  }
+                }}
                 style={{ animationDelay: staggerDelay }}
                 className={cardClassName}
               >

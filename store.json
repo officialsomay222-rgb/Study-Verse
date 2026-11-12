@@ -1,14 +1,15 @@
 {
   "updatedAt": 1791887113713,
   "ownerConfig": {
-    "title": "Platform Administrator & Creator",
-    "quoteAuthor": "Dan Gable",
-    "quote": "Gold medals aren't really made of gold. They're made of sweat, determination, and a hard-to-find alloy called guts.",
     "name": "Owner_Official",
     "avatarUrl": "https://i.ibb.co/ns3LTFwp/Picsart-26-02-28-11-29-26-443.jpg",
+    "title": "Platform Administrator & Creator",
     "bio": "Creator and maintainer of this platform. Dedicated to providing the best learning experience for students.",
+    "quote": "Gold medals aren't really made of gold. They're made of sweat, determination, and a hard-to-find alloy called guts.",
+    "quoteAuthor": "Dan Gable",
     "ownerId": "owner",
-    "ownerPasswordHash": "31dec9bebe328a6d72977033bd8d00a85d85c8d53e29018357b0a073f7d4a1ba"
+    "ownerPasswordHash": "31dec9bebe328a6d72977033bd8d00a85d85c8d53e29018357b0a073f7d4a1ba",
+    "teamMembers": []
   },
   "modules": [
     {
@@ -62,6 +63,36 @@
       "name": "Pushpa",
       "tagBg": "bg-[#5B63E6]",
       "desc": "New Study Module"
+    }
+  ],
+  "chatUsers": [
+    {
+      "userId": "u_mwe5li5h_gwqcfe",
+      "name": "Hu",
+      "avatarUrl": "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80",
+      "createdAt": 1794524572709,
+      "updatedAt": 1794526876269,
+      "isOnline": true,
+      "lastSeenAt": 1794526876269,
+      "visitCount": 1,
+      "totalTimeSpentSec": 0,
+      "hasSetName": true
+    },
+    {
+      "userId": "u_smoke_telemetry_1794526868379",
+      "name": "Visitor 8379",
+      "avatarUrl": "",
+      "createdAt": 1794526868519,
+      "updatedAt": 1794526868526,
+      "isOnline": true,
+      "lastSeenAt": 1794526868526,
+      "visitCount": 2,
+      "totalTimeSpentSec": 92,
+      "deviceLabel": "Android · Chrome",
+      "timezone": "Asia/Kolkata",
+      "screenSize": "390x844",
+      "lastAction": "Left Site",
+      "hasSetName": false
     }
   ]
 }

@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useMemo } from 'react';
 import { OwnerConfig, ThemeId, GlassSettings } from '../types';
 import { LiquidNavbar, NimbusIcons, LiquidNavItem } from './liquid-glass-navbar';
 import { ImageWithFallback } from './ImageWithFallback';
+import { useSafeAreaOffsets } from '../utils/safeArea';
 
 interface LiquidCapsuleNavbarProps {
   activeTab: 'home' | 'owner' | 'profile';
@@ -25,76 +26,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
   glassSettings,
   onPressChange,
 }) => {
-  // Determine if running inside the Android App (full screen) vs regular Web browser
-  const [isAndroidApp] = useState<boolean>(() => {
-    if (typeof window !== 'undefined') {
-      const hasBridge = Boolean((window as any).AndroidApp);
-      const isWv = typeof navigator !== 'undefined' && /;\s*wv\b/i.test(navigator.userAgent);
-      const isStandalone =
-        typeof window.matchMedia === 'function' &&
-        (window.matchMedia('(display-mode: standalone)').matches ||
-          window.matchMedia('(display-mode: fullscreen)').matches);
-      const hasClass =
-        typeof document !== 'undefined' && document.documentElement.classList.contains('android-app');
-      return hasBridge || isWv || isStandalone || hasClass;
-    }
-    return false;
-  });
-
-  // Dynamic measurement of system safe-area-inset-bottom
-  const [safeAreaBottom, setSafeAreaBottom] = useState<number>(0);
-
-  useEffect(() => {
-    const measureInset = () => {
-      if (typeof window === 'undefined' || typeof document === 'undefined') return;
-      const testEl = document.createElement('div');
-      testEl.style.cssText =
-        'position:fixed;bottom:0;left:0;height:env(safe-area-inset-bottom, 0px);visibility:hidden;pointer-events:none;z-index:-999;';
-      document.documentElement.appendChild(testEl);
-      const measured =
-        testEl.offsetHeight || parseFloat(window.getComputedStyle(testEl).height) || 0;
-      document.documentElement.removeChild(testEl);
-      setSafeAreaBottom(measured);
-    };
-
-    measureInset();
-    window.addEventListener('resize', measureInset, { passive: true });
-    window.addEventListener('orientationchange', measureInset, { passive: true });
-    return () => {
-      window.removeEventListener('resize', measureInset);
-      window.removeEventListener('orientationchange', measureInset);
-    };
-  }, []);
-
-  // Compute exact bottom positioning based on Web vs Android Island Swipe vs 3-Button Nav
-  const getBottomOffset = useCallback(() => {
-    if (!isAndroidApp) {
-      return 'calc(env(safe-area-inset-bottom, 0px) + 10px)';
-    }
-
-    const mode = glassSettings?.navBarMode || 'auto';
-
-    if (mode === 'island-swipe') {
-      return 'calc(max(env(safe-area-inset-bottom, 0px), 14px) + 6px)';
-    }
-
-    if (mode === 'three-button') {
-      return 'calc(max(env(safe-area-inset-bottom, 0px), 48px) + 8px)';
-    }
-
-    if (safeAreaBottom >= 36) {
-      return 'calc(env(safe-area-inset-bottom, 48px) + 8px)';
-    }
-
-    if (typeof window !== 'undefined') {
-      const availDiff = window.screen.height - window.screen.availHeight;
-      if (availDiff >= 40 && availDiff <= 72) {
-        return 'calc(max(env(safe-area-inset-bottom, 0px), 48px) + 8px)';
-      }
-    }
-
-    return 'calc(max(env(safe-area-inset-bottom, 0px), 14px) + 6px)';
-  }, [isAndroidApp, glassSettings?.navBarMode, safeAreaBottom]);
+  const { bottomSafeOffset } = useSafeAreaOffsets(glassSettings?.navBarMode || 'auto');
 
   const activeIndex = activeTab === 'home' ? 0 : activeTab === 'owner' ? 1 : 2;
 
@@ -137,7 +69,7 @@ export const LiquidCapsuleNavbar: React.FC<LiquidCapsuleNavbarProps> = ({
         isHidden ? 'translate-y-32 opacity-0 pointer-events-none' : 'translate-y-0 opacity-100'
       }`}
       style={{
-        bottom: getBottomOffset(),
+        bottom: bottomSafeOffset,
         transition: 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 280ms ease',
       }}
     >

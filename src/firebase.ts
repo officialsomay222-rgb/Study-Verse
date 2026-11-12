@@ -15,7 +15,10 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import { ChatMessage, ChatUserProfile, UserConfig } from './types';
-import { sanitizeOwnerConfigForPublicSync } from './utils/security';
+import {
+  sanitizeDisplayText,
+  sanitizeOwnerConfigForPublicSync,
+} from './utils/security';
 
 // Initialize Firebase App safely (singleton)
 export const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
@@ -173,45 +176,233 @@ export async function checkFirestoreConnection(): Promise<boolean> {
   }
 }
 
+const pendingSyncByUserId = new Map<string, Promise<boolean>>();
+
+function sanitizeAvatarForChat(raw?: string): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 340000) return '';
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  return '';
+}
+
+async function postUserToServerRegistry(payload: {
+  userId: string;
+  name: string;
+  avatarUrl: string;
+  createdAt: number;
+  updatedAt: number;
+}): Promise<boolean> {
+  try {
+    const res = await fetch('/api/chat-users/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify(payload),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Registers or updates a user's profile in /chat_users/{userId} whenever they sign up or edit their name/avatar
+ * Registers or updates a user's profile in BOTH /chat_users/{userId} and /api/chat-users/register
+ * Deduplicates concurrent calls per userId and retries transient Firestore failures once.
  */
 export async function syncChatUserProfile(user: UserConfig): Promise<boolean> {
-  const cleanName = (user.name || '').trim().slice(0, 60);
+  const cleanName = sanitizeDisplayText(user.name || '', 60);
   if (!cleanName) return false;
 
   const userId = getOrCreateDeviceUserId(user.userId);
-  const path = `chat_users/${userId}`;
+  const existingInFlight = pendingSyncByUserId.get(userId);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const runSync = async (): Promise<boolean> => {
+    const path = `chat_users/${userId}`;
+    const now = Date.now();
+    const safeAvatar = sanitizeAvatarForChat(user.avatarUrl);
+    const localCreatedAt =
+      typeof user.createdAt === 'number' && user.createdAt > 0
+        ? user.createdAt
+        : now;
+
+    // 1. Always push to server backup registry in parallel (keepalive handles immediate tab close)
+    const serverPromise = postUserToServerRegistry({
+      userId,
+      name: cleanName,
+      avatarUrl: safeAvatar,
+      createdAt: localCreatedAt,
+      updatedAt: now,
+    });
+
+    // 2. Write to Cloud Firestore with 1 automatic retry if transient failure occurs
+    let firestoreOk = false;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const userRef = doc(db, 'chat_users', userId);
+        const existing = await getDoc(userRef);
+        const createdAt =
+          existing.exists() &&
+          typeof existing.data().createdAt === 'number' &&
+          existing.data().createdAt > 0
+            ? existing.data().createdAt
+            : localCreatedAt;
+
+        await setDoc(
+          userRef,
+          {
+            userId,
+            name: cleanName,
+            avatarUrl: safeAvatar,
+            createdAt,
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+        firestoreOk = true;
+        break;
+      } catch (err) {
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 800));
+        } else {
+          handleFirestoreError(err, OperationType.WRITE, path);
+        }
+      }
+    }
+
+    const serverOk = await serverPromise;
+    return firestoreOk || serverOk;
+  };
+
+  const promise = runSync().finally(() => {
+    pendingSyncByUserId.delete(userId);
+  });
+  pendingSyncByUserId.set(userId, promise);
+  return promise;
+}
+
+/**
+ * Updates live arrival / departure / session telemetry on /chat_users/{userId}
+ * Preserves existing createdAt and any user-configured display name.
+ */
+export async function syncVisitorTelemetryToFirestore(params: {
+  userId: string;
+  fallbackName: string;
+  avatarUrl?: string;
+  hasSetName: boolean;
+  isOnline: boolean;
+  lastSeenAt: number;
+  lastLeftAt?: number;
+  visitCount: number;
+  totalTimeSpentSec: number;
+  lastSessionDurationSec?: number;
+  deviceLabel: string;
+  timezone: string;
+  screenSize: string;
+  lastAction: string;
+  createdAt?: number;
+}): Promise<boolean> {
+  const cleanId = getOrCreateDeviceUserId(params.userId);
+  const path = `chat_users/${cleanId}`;
   const now = Date.now();
-  const safeAvatar =
-    typeof user.avatarUrl === 'string' && user.avatarUrl.length <= 340000
-      ? user.avatarUrl
-      : '';
+  const safeFallbackName = sanitizeDisplayText(params.fallbackName, 60) || `Visitor ${cleanId.slice(-4)}`;
+  const safeAvatar = sanitizeAvatarForChat(params.avatarUrl);
 
   try {
-    const userRef = doc(db, 'chat_users', userId);
+    const userRef = doc(db, 'chat_users', cleanId);
     const existing = await getDoc(userRef);
+    const prevData = existing.exists() ? (existing.data() as Partial<ChatUserProfile>) : null;
     const createdAt =
-      existing.exists() && typeof existing.data().createdAt === 'number'
-        ? existing.data().createdAt
-        : user.createdAt || now;
+      prevData && typeof prevData.createdAt === 'number' && prevData.createdAt > 0
+        ? prevData.createdAt
+        : params.createdAt && params.createdAt > 0
+        ? params.createdAt
+        : now;
 
-    await setDoc(
-      userRef,
-      {
-        userId,
-        name: cleanName,
-        avatarUrl: safeAvatar,
-        createdAt,
-        updatedAt: now,
-      },
-      { merge: true }
-    );
+    const resolvedName =
+      prevData?.hasSetName && prevData.name && !params.hasSetName
+        ? prevData.name
+        : params.hasSetName
+        ? safeFallbackName
+        : prevData?.name || safeFallbackName;
+
+    const payload: Record<string, any> = {
+      userId: cleanId,
+      name: resolvedName,
+      avatarUrl: safeAvatar || prevData?.avatarUrl || '',
+      createdAt,
+      updatedAt: now,
+      isOnline: params.isOnline,
+      lastSeenAt: params.lastSeenAt,
+      visitCount: Math.max(prevData?.visitCount || 0, params.visitCount || 1),
+      totalTimeSpentSec: Math.max(
+        prevData?.totalTimeSpentSec || 0,
+        params.totalTimeSpentSec || 0
+      ),
+      deviceLabel: sanitizeDisplayText(params.deviceLabel, 80),
+      timezone: sanitizeDisplayText(params.timezone, 80),
+      screenSize: sanitizeDisplayText(params.screenSize, 32),
+      lastAction: sanitizeDisplayText(params.lastAction, 120),
+      hasSetName: Boolean(prevData?.hasSetName || params.hasSetName),
+    };
+
+    if (typeof params.lastLeftAt === 'number' && params.lastLeftAt > 0) {
+      payload.lastLeftAt = params.lastLeftAt;
+    } else if (typeof prevData?.lastLeftAt === 'number' && prevData.lastLeftAt > 0) {
+      payload.lastLeftAt = prevData.lastLeftAt;
+    }
+
+    if (
+      typeof params.lastSessionDurationSec === 'number' &&
+      params.lastSessionDurationSec >= 0
+    ) {
+      payload.lastSessionDurationSec = params.lastSessionDurationSec;
+    }
+
+    await setDoc(userRef, payload, { merge: true });
     return true;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
     return false;
   }
+}
+
+function mapDocToChatUserProfile(uid: string, data: Partial<ChatUserProfile>): ChatUserProfile {
+  return {
+    userId: uid,
+    name: (data?.name || `Visitor ${uid.slice(-4)}`).trim(),
+    avatarUrl: data?.avatarUrl || '',
+    createdAt: data?.createdAt || Date.now(),
+    updatedAt: data?.updatedAt || data?.createdAt || Date.now(),
+    lastMessageText: data?.lastMessageText,
+    lastMessageAt: data?.lastMessageAt,
+    lastMessageSenderRole: data?.lastMessageSenderRole,
+    unreadByAdmin: data?.unreadByAdmin || 0,
+    unreadByUser: data?.unreadByUser || 0,
+    isOnline: typeof data?.isOnline === 'boolean' ? data.isOnline : undefined,
+    lastSeenAt: typeof data?.lastSeenAt === 'number' ? data.lastSeenAt : undefined,
+    lastLeftAt: typeof data?.lastLeftAt === 'number' ? data.lastLeftAt : undefined,
+    visitCount: typeof data?.visitCount === 'number' ? data.visitCount : undefined,
+    totalTimeSpentSec:
+      typeof data?.totalTimeSpentSec === 'number' ? data.totalTimeSpentSec : undefined,
+    lastSessionDurationSec:
+      typeof data?.lastSessionDurationSec === 'number'
+        ? data.lastSessionDurationSec
+        : undefined,
+    deviceLabel: data?.deviceLabel,
+    timezone: data?.timezone,
+    screenSize: data?.screenSize,
+    lastAction: data?.lastAction,
+    hasSetName: typeof data?.hasSetName === 'boolean' ? data.hasSetName : undefined,
+  };
 }
 
 /**
@@ -233,24 +424,13 @@ export function subscribeToAllChatUsers(
           const data = docSnap.data() as Partial<ChatUserProfile>;
           const uid = data?.userId || docSnap.id;
           if (uid) {
-            list.push({
-              userId: uid,
-              name: (data?.name || `User ${uid.slice(-4)}`).trim(),
-              avatarUrl: data?.avatarUrl || '',
-              createdAt: data?.createdAt || Date.now(),
-              updatedAt: data?.updatedAt || data?.createdAt || Date.now(),
-              lastMessageText: data?.lastMessageText,
-              lastMessageAt: data?.lastMessageAt,
-              lastMessageSenderRole: data?.lastMessageSenderRole,
-              unreadByAdmin: data?.unreadByAdmin || 0,
-              unreadByUser: data?.unreadByUser || 0,
-            });
+            list.push(mapDocToChatUserProfile(uid, data));
           }
         });
         list.sort(
           (a, b) =>
-            (b.lastMessageAt || b.updatedAt || b.createdAt || 0) -
-            (a.lastMessageAt || a.updatedAt || a.createdAt || 0)
+            (b.lastMessageAt || b.lastSeenAt || b.updatedAt || b.createdAt || 0) -
+            (a.lastMessageAt || a.lastSeenAt || a.updatedAt || a.createdAt || 0)
         );
         onData(list);
       },
@@ -278,29 +458,174 @@ export async function fetchAllChatUsersFromServer(): Promise<ChatUserProfile[]> 
       const data = docSnap.data() as Partial<ChatUserProfile>;
       const uid = data?.userId || docSnap.id;
       if (uid) {
-        list.push({
-          userId: uid,
-          name: (data?.name || `User ${uid.slice(-4)}`).trim(),
-          avatarUrl: data?.avatarUrl || '',
-          createdAt: data?.createdAt || Date.now(),
-          updatedAt: data?.updatedAt || data?.createdAt || Date.now(),
-          lastMessageText: data?.lastMessageText,
-          lastMessageAt: data?.lastMessageAt,
-          lastMessageSenderRole: data?.lastMessageSenderRole,
-          unreadByAdmin: data?.unreadByAdmin || 0,
-          unreadByUser: data?.unreadByUser || 0,
-        });
+        list.push(mapDocToChatUserProfile(uid, data));
       }
     });
     list.sort(
       (a, b) =>
-        (b.lastMessageAt || b.updatedAt || b.createdAt || 0) -
-        (a.lastMessageAt || a.updatedAt || a.createdAt || 0)
+        (b.lastMessageAt || b.lastSeenAt || b.updatedAt || b.createdAt || 0) -
+        (a.lastMessageAt || a.lastSeenAt || a.updatedAt || a.createdAt || 0)
     );
     return list;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
     return [];
+  }
+}
+
+/**
+ * Fetches server-side backup user registry (Owner Super Profile Bearer token required)
+ */
+export async function fetchChatUsersFromServerApi(
+  token?: string
+): Promise<{ users: ChatUserProfile[]; authExpired: boolean }> {
+  if (!token) {
+    return { users: [], authExpired: true };
+  }
+  try {
+    const res = await fetch('/api/chat-users', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.status === 401 || res.status === 403) {
+      return { users: [], authExpired: true };
+    }
+    if (!res.ok) {
+      return { users: [], authExpired: false };
+    }
+    const data = await res.json();
+    const rawList = Array.isArray(data?.users) ? data.users : [];
+    const users: ChatUserProfile[] = rawList
+      .filter((u: any) => u && typeof u.userId === 'string' && typeof u.name === 'string')
+      .map((u: any) => ({
+        userId: u.userId,
+        name: sanitizeDisplayText(u.name, 60) || `Visitor ${u.userId.slice(-4)}`,
+        avatarUrl: sanitizeAvatarForChat(u.avatarUrl),
+        createdAt: typeof u.createdAt === 'number' && u.createdAt > 0 ? u.createdAt : Date.now(),
+        updatedAt: typeof u.updatedAt === 'number' && u.updatedAt > 0 ? u.updatedAt : Date.now(),
+        isOnline: typeof u.isOnline === 'boolean' ? u.isOnline : undefined,
+        lastSeenAt: typeof u.lastSeenAt === 'number' ? u.lastSeenAt : undefined,
+        lastLeftAt: typeof u.lastLeftAt === 'number' ? u.lastLeftAt : undefined,
+        visitCount: typeof u.visitCount === 'number' ? u.visitCount : undefined,
+        totalTimeSpentSec:
+          typeof u.totalTimeSpentSec === 'number' ? u.totalTimeSpentSec : undefined,
+        lastSessionDurationSec:
+          typeof u.lastSessionDurationSec === 'number'
+            ? u.lastSessionDurationSec
+            : undefined,
+        deviceLabel: u.deviceLabel,
+        timezone: u.timezone,
+        screenSize: u.screenSize,
+        lastAction: u.lastAction,
+        hasSetName: typeof u.hasSetName === 'boolean' ? u.hasSetName : undefined,
+      }));
+    return { users, authExpired: false };
+  } catch {
+    return { users: [], authExpired: false };
+  }
+}
+
+/**
+ * Merges Firestore live directory + server backup directory cleanly without losing unread/message/telemetry metadata
+ */
+export function mergeChatUserLists(
+  firestoreUsers: ChatUserProfile[],
+  serverUsers: ChatUserProfile[]
+): ChatUserProfile[] {
+  const byId = new Map<string, ChatUserProfile>();
+
+  const upsert = (u: ChatUserProfile) => {
+    if (!u || !u.userId) return;
+    const prev = byId.get(u.userId);
+    if (!prev) {
+      byId.set(u.userId, { ...u });
+      return;
+    }
+    const incomingNewer = (u.updatedAt || 0) >= (prev.updatedAt || 0);
+    const resolvedHasSetName = Boolean(prev.hasSetName || u.hasSetName);
+    let resolvedName = prev.name || u.name;
+    if (incomingNewer && u.name && (u.hasSetName || !prev.hasSetName)) {
+      resolvedName = u.name;
+    }
+
+    const latestSeen = Math.max(prev.lastSeenAt || 0, u.lastSeenAt || 0);
+    const latestLeft = Math.max(prev.lastLeftAt || 0, u.lastLeftAt || 0);
+
+    byId.set(u.userId, {
+      userId: u.userId,
+      name: resolvedName,
+      avatarUrl: incomingNewer
+        ? u.avatarUrl || prev.avatarUrl
+        : prev.avatarUrl || u.avatarUrl,
+      createdAt: Math.min(prev.createdAt || u.createdAt, u.createdAt || prev.createdAt),
+      updatedAt: Math.max(prev.updatedAt || 0, u.updatedAt || 0),
+      lastMessageText: prev.lastMessageText || u.lastMessageText,
+      lastMessageAt: prev.lastMessageAt || u.lastMessageAt,
+      lastMessageSenderRole: prev.lastMessageSenderRole || u.lastMessageSenderRole,
+      unreadByAdmin:
+        typeof prev.unreadByAdmin === 'number' ? prev.unreadByAdmin : u.unreadByAdmin,
+      unreadByUser:
+        typeof prev.unreadByUser === 'number' ? prev.unreadByUser : u.unreadByUser,
+      isOnline: incomingNewer
+        ? typeof u.isOnline === 'boolean'
+          ? u.isOnline
+          : prev.isOnline
+        : typeof prev.isOnline === 'boolean'
+        ? prev.isOnline
+        : u.isOnline,
+      lastSeenAt: latestSeen > 0 ? latestSeen : undefined,
+      lastLeftAt: latestLeft > 0 ? latestLeft : undefined,
+      visitCount: Math.max(prev.visitCount || 0, u.visitCount || 0) || undefined,
+      totalTimeSpentSec:
+        Math.max(prev.totalTimeSpentSec || 0, u.totalTimeSpentSec || 0) || undefined,
+      lastSessionDurationSec: incomingNewer
+        ? u.lastSessionDurationSec ?? prev.lastSessionDurationSec
+        : prev.lastSessionDurationSec ?? u.lastSessionDurationSec,
+      deviceLabel: (incomingNewer ? u.deviceLabel : prev.deviceLabel) || prev.deviceLabel || u.deviceLabel,
+      timezone: (incomingNewer ? u.timezone : prev.timezone) || prev.timezone || u.timezone,
+      screenSize: (incomingNewer ? u.screenSize : prev.screenSize) || prev.screenSize || u.screenSize,
+      lastAction: (incomingNewer ? u.lastAction : prev.lastAction) || prev.lastAction || u.lastAction,
+      hasSetName: resolvedHasSetName,
+    });
+  };
+
+  firestoreUsers.forEach(upsert);
+  serverUsers.forEach(upsert);
+
+  return Array.from(byId.values()).sort(
+    (a, b) =>
+      (b.lastMessageAt || b.lastSeenAt || b.updatedAt || b.createdAt || 0) -
+      (a.lastMessageAt || a.lastSeenAt || a.updatedAt || a.createdAt || 0)
+  );
+}
+
+/**
+ * Lazily backfills any server-registered members missing in Firestore so all Admin sessions see them
+ */
+export async function backfillMissingUsersToFirestore(
+  serverUsers: ChatUserProfile[],
+  existingFirestoreIds: Set<string>
+): Promise<void> {
+  const missing = serverUsers
+    .filter((u) => u.userId && !existingFirestoreIds.has(u.userId))
+    .slice(0, 20);
+  if (missing.length === 0) return;
+
+  for (const u of missing) {
+    try {
+      const ref = doc(db, 'chat_users', u.userId);
+      const snap = await getDoc(ref);
+      if (snap.exists()) continue;
+      const now = Date.now();
+      await setDoc(ref, {
+        userId: u.userId,
+        name: sanitizeDisplayText(u.name, 60) || `User ${u.userId.slice(-4)}`,
+        avatarUrl: sanitizeAvatarForChat(u.avatarUrl),
+        createdAt: u.createdAt > 0 ? u.createdAt : now,
+        updatedAt: u.updatedAt > 0 ? u.updatedAt : now,
+      });
+    } catch {
+      // ignore individual backfill error cleanly
+    }
   }
 }
 
