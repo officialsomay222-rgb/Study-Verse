@@ -24,6 +24,11 @@ import {
   PinOff,
   Trash2,
   ArrowDown,
+  ImagePlus,
+  Database,
+  FileText,
+  Film,
+  Music,
 } from 'lucide-react';
 import {
   AppModule,
@@ -46,8 +51,15 @@ import {
   togglePinChatUser,
 } from '../firebase';
 import { ImageWithFallback } from './ImageWithFallback';
+import { ChatMediaAttachment } from './ChatMediaAttachment';
 import { sanitizeDisplayText } from '../utils/security';
 import { useSafeAreaOffsets } from '../utils/safeArea';
+import {
+  formatFileSize,
+  isMediaEnabledForUser,
+  prepareAndStoreChatMedia,
+  StoredChatMedia,
+} from '../utils/chatMediaStorage';
 
 interface DirectChatModalProps {
   isOpen: boolean;
@@ -173,17 +185,23 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   const [isDeletingChat, setIsDeletingChat] = useState(false);
   const [pinBusyId, setPinBusyId] = useState<string | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [stagedMedia, setStagedMedia] = useState<StoredChatMedia | null>(null);
+  const [isPreparingMedia, setIsPreparingMedia] = useState(false);
 
   const messagesScrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const mediaInputRef = useRef<HTMLInputElement>(null);
+  const composerBoxRef = useRef<HTMLDivElement>(null);
   const bottomSpacerRef = useRef<HTMLDivElement>(null);
+  const lastBottomPaddingRef = useRef<number>(100);
 
   const { topSafePadding, bottomSafeOffset } = useSafeAreaOffsets(
     glassSettings?.navBarMode || 'auto'
   );
 
-  // Keep EVERY component 100% static (header, background, messages, telemetry) inside fixed inset-0,
-  // and move ONLY chatinput via GPU translate3d to sit 8px above the soft keyboard.
+  // Keep EVERY component 100% static (header, background, messages container, telemetry) inside fixed inset-0,
+  // move ONLY chatinput via GPU translate3d to sit 8px above the soft keyboard,
+  // AND dynamically adjust messagesScrollRef bottom clearance + scroll position so latest messages NEVER hide behind the keyboard.
   const baseViewportHeightRef = useRef<number>(
     typeof window !== 'undefined' ? window.innerHeight : 0
   );
@@ -191,9 +209,11 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   const [viewportMetrics, setViewportMetrics] = useState<{
     composerTranslateY: number;
     isKeyboardOpen: boolean;
+    messagesBottomPaddingPx: number;
   }>({
     composerTranslateY: 0,
     isKeyboardOpen: false,
+    messagesBottomPaddingPx: 100,
   });
 
   const clearRecoveryTimers = useCallback(() => {
@@ -227,8 +247,12 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     const activeInputFocused = document.activeElement === inputRef.current;
 
     const spacerH = bottomSpacerRef.current?.offsetHeight || 16;
+    const composerH = composerBoxRef.current?.offsetHeight || 58;
     const kbOverlapFromBottom = Math.max(0, Math.round(layoutH - vvH - vvOffsetTop));
-    const kbOpen = activeInputFocused && (totalShrink > 70 || kbOverlapFromBottom > 24);
+    const kbOpen =
+      kbOverlapFromBottom > 85 ||
+      totalShrink > 115 ||
+      (activeInputFocused && (totalShrink > 60 || kbOverlapFromBottom > 24));
 
     let composerTranslateY = 0;
     if (kbOpen) {
@@ -243,16 +267,39 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
       baseViewportHeightRef.current = Math.max(vvH, layoutH);
     }
 
+    // Exact distance from bottom of messagesScrollRef to 10px above the top edge of chatinput
+    const composerBottomFromContainer = Math.max(8, spacerH - composerTranslateY);
+    const messagesBottomPaddingPx = Math.round(
+      composerBottomFromContainer + composerH + 12
+    );
+
+    const scrollEl = messagesScrollRef.current;
+    if (scrollEl) {
+      const prevPadding = lastBottomPaddingRef.current;
+      const distFromBottomBefore =
+        scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
+      const wasNearBottom = distFromBottomBefore <= 180 || activeInputFocused;
+
+      scrollEl.style.paddingBottom = `${messagesBottomPaddingPx}px`;
+      lastBottomPaddingRef.current = messagesBottomPaddingPx;
+
+      if (messagesBottomPaddingPx > prevPadding && wasNearBottom) {
+        scrollEl.scrollTop = scrollEl.scrollHeight;
+      }
+    }
+
     setViewportMetrics((prev) => {
       if (
         prev.composerTranslateY === composerTranslateY &&
-        prev.isKeyboardOpen === kbOpen
+        prev.isKeyboardOpen === kbOpen &&
+        prev.messagesBottomPaddingPx === messagesBottomPaddingPx
       ) {
         return prev;
       }
       return {
         composerTranslateY,
         isKeyboardOpen: kbOpen,
+        messagesBottomPaddingPx,
       };
     });
   }, []);
@@ -332,6 +379,12 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   // Regular users are strictly locked to their own private room (myUserId <-> Owner)
   // Super Profile Owner opens whichever visitor/member they selected
   const activeChatId = isSuperProfile ? selectedUserId : myUserId;
+
+  // Enable IndexedDB Send Media option for u_mwezhuoi_khdot8 (both for that user and in their chat thread)
+  const isMediaEnabled = useMemo(
+    () => isMediaEnabledForUser({ myUserId, activeChatId }),
+    [myUserId, activeChatId]
+  );
 
   const selectedChatUser = useMemo(() => {
     if (!isSuperProfile || !selectedUserId) return null;
@@ -590,8 +643,14 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
       setSendError('');
       setShowThreadTelemetry(false);
       setConfirmDeleteChatId(null);
+      setStagedMedia(null);
     }
   }, [isOpen]);
+
+  useEffect(() => {
+    setStagedMedia(null);
+    setSendError('');
+  }, [activeChatId]);
 
   const latestMessagesRef = useRef<ChatMessage[]>([]);
   useEffect(() => {
@@ -655,31 +714,85 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     };
   }, [isOpen, activeChatId, isSuperProfile, effectiveViewMode]);
 
-  // Scroll ONLY the internal message container to bottom when new messages arrive (never pan window!)
-  const scrollMessagesToBottom = useCallback((smooth = true) => {
-    const el = messagesScrollRef.current;
-    if (!el) return;
-    el.scrollTo({
-      top: el.scrollHeight,
-      behavior: smooth ? 'smooth' : 'auto',
-    });
-  }, []);
+  // Scroll ONLY the internal message container to bottom when new messages arrive or keyboard opens (never pan window!)
+  const scrollMessagesToBottom = useCallback(
+    (smooth = true) => {
+      syncVisualViewport();
+      const el = messagesScrollRef.current;
+      if (!el) return;
+      if (smooth) {
+        el.scrollTo({
+          top: el.scrollHeight,
+          behavior: 'smooth',
+        });
+      } else {
+        el.scrollTop = el.scrollHeight;
+      }
+    },
+    [syncVisualViewport]
+  );
+
+  const lastMessageId = messages.length > 0 ? messages[messages.length - 1].id : '';
 
   useEffect(() => {
     if (!isOpen || !activeChatId || effectiveViewMode !== 'chats') return;
+    syncVisualViewport();
     const id = requestAnimationFrame(() => {
-      scrollMessagesToBottom(messages.length > 1);
+      scrollMessagesToBottom(false);
     });
-    return () => cancelAnimationFrame(id);
-  }, [messages.length, isOpen, activeChatId, effectiveViewMode, scrollMessagesToBottom]);
+    const timer = window.setTimeout(() => {
+      scrollMessagesToBottom(false);
+    }, 65);
+    return () => {
+      cancelAnimationFrame(id);
+      window.clearTimeout(timer);
+    };
+  }, [
+    messages.length,
+    lastMessageId,
+    isOpen,
+    activeChatId,
+    effectiveViewMode,
+    viewportMetrics.isKeyboardOpen,
+    stagedMedia,
+    scrollMessagesToBottom,
+    syncVisualViewport,
+  ]);
 
   if (!isOpen) return null;
 
   const hasUserName = Boolean(user.name && user.name.trim().length > 0);
 
+  const handleSelectMediaFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !isMediaEnabled) return;
+
+    const targetChatId = isSuperProfile ? activeChatId : myUserId;
+    if (!targetChatId) return;
+
+    if (file.size > 20 * 1024 * 1024) {
+      setSendError('Media file must be under 20MB for IndexedDB storage.');
+      return;
+    }
+
+    setSendError('');
+    setIsPreparingMedia(true);
+    try {
+      const prepared = await prepareAndStoreChatMedia(file, targetChatId);
+      setStagedMedia(prepared);
+      scheduleViewportSyncBurst();
+    } catch (err) {
+      console.error('Failed to store media in IndexedDB:', err);
+      setSendError('Could not process media file. Please try another file.');
+    } finally {
+      setIsPreparingMedia(false);
+    }
+  };
+
   const handleSend = async (e?: React.FormEvent, presetText?: string) => {
     e?.preventDefault();
-    if (!activeChatId || isSending) return;
+    if (!activeChatId || isSending || isPreparingMedia) return;
 
     if (!isSuperProfile && !hasUserName) {
       onOpenNameModal();
@@ -687,14 +800,19 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     }
 
     const cleanText = sanitizeDisplayText(presetText ?? inputText, 2000);
-    if (!cleanText) return;
+    const mediaToSend = presetText ? null : stagedMedia;
+    if (!cleanText && !mediaToSend) return;
 
     const targetChatId = isSuperProfile ? activeChatId : myUserId;
     if (!targetChatId) return;
 
     setSendError('');
-    if (!presetText) setInputText('');
+    if (!presetText) {
+      setInputText('');
+      setStagedMedia(null);
+    }
     setIsSending(true);
+    scheduleViewportSyncBurst();
 
     const ok = await sendDirectChatMessage({
       chatId: targetChatId,
@@ -704,6 +822,16 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
         60
       ),
       text: cleanText,
+      mediaAttachment: mediaToSend
+        ? {
+            mediaId: mediaToSend.mediaId,
+            mediaType: mediaToSend.mediaType,
+            mediaName: mediaToSend.fileName,
+            mediaMimeType: mediaToSend.mimeType,
+            mediaSize: mediaToSend.fileSize,
+            mediaUrl: mediaToSend.previewDataUrl,
+          }
+        : undefined,
       userFallbackProfile: isSuperProfile
         ? selectedChatUser
           ? {
@@ -720,9 +848,17 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     });
 
     setIsSending(false);
+    scheduleViewportSyncBurst();
+    requestAnimationFrame(() => {
+      scrollMessagesToBottom(false);
+    });
+
     if (!ok) {
       setSendError('Message could not be sent. Please check your connection.');
-      if (!presetText) setInputText(cleanText);
+      if (!presetText) {
+        if (cleanText) setInputText(cleanText);
+        if (mediaToSend) setStagedMedia(mediaToSend);
+      }
     }
   };
 
@@ -1984,7 +2120,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
           </div>
         )}
 
-        {/* Messages Scroll Area (stays independent, clears floating input + 8px gap) */}
+        {/* Messages Scroll Area (stays independent, dynamically clears lifted chatinput + keyboard + 8px gap so latest messages are never hidden) */}
         <div
           ref={messagesScrollRef}
           onClick={() => {
@@ -2001,7 +2137,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
           className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-3.5 sm:px-6 pt-4"
           style={{
             WebkitOverflowScrolling: 'touch',
-            paddingBottom: `calc(${bottomSafeOffset} + 84px)`,
+            paddingBottom: `${viewportMetrics.messagesBottomPaddingPx}px`,
           }}
         >
           <div className="max-w-3xl mx-auto">
@@ -2167,7 +2303,27 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                           : 'bg-white text-gray-900 border border-gray-200/90 shadow-sm'
                       }`}
                     >
-                      <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+                      {(msg.mediaId || msg.mediaUrl) && (
+                        <ChatMediaAttachment
+                          msg={msg}
+                          chatId={activeChatId || myUserId}
+                          isMine={isMine}
+                          isDark={isDark}
+                          onMediaLoaded={() => {
+                            if (!showScrollBottom) {
+                              scrollMessagesToBottom(false);
+                            }
+                          }}
+                        />
+                      )}
+                      {(!msg.mediaId && !msg.mediaUrl) ||
+                      (msg.text &&
+                        msg.text !== '📷 Photo' &&
+                        msg.text !== '🎬 Video' &&
+                        msg.text !== '🎵 Audio' &&
+                        !msg.text.startsWith('📎 ')) ? (
+                        <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+                      ) : null}
                     </div>
 
                     {isLastInGroup && (
@@ -2218,6 +2374,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
         {/* Floating Composer: Static anchor + GPU-only translate3d on chatinput so NO other component bounces */}
         <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-3 sm:px-6 pt-2 bg-transparent">
           <div
+            ref={composerBoxRef}
             style={{
               transform: `translate3d(0, ${viewportMetrics.composerTranslateY}px, 0)`,
               transition: 'transform 110ms cubic-bezier(0.2, 0, 0, 1)',
@@ -2230,21 +2387,119 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
               </div>
             )}
 
+            {/* Staged Media Preview Pill (IndexedDB Storage for u_mwezhuoi_khdot8) */}
+            {isMediaEnabled && (stagedMedia || isPreparingMedia) && (
+              <div
+                className={`pointer-events-auto max-w-3xl mx-auto mb-2 p-2.5 rounded-2xl border backdrop-blur-2xl flex items-center justify-between gap-3 shadow-lg ${
+                  isDark
+                    ? 'bg-[#0F172F]/90 border-indigo-400/35 text-white'
+                    : 'bg-white/95 border-indigo-200 text-gray-900'
+                }`}
+              >
+                {isPreparingMedia ? (
+                  <div className="flex items-center gap-2.5 text-xs font-semibold text-indigo-400 px-1">
+                    <Database size={15} className="animate-pulse shrink-0" />
+                    <span>Saving media to IndexedDB...</span>
+                  </div>
+                ) : stagedMedia ? (
+                  <>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {stagedMedia.mediaType === 'image' ? (
+                        <img
+                          src={stagedMedia.dataUrl}
+                          alt={stagedMedia.fileName}
+                          className="w-11 h-11 rounded-xl object-cover border border-indigo-400/40 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-11 h-11 rounded-xl bg-indigo-500/20 text-indigo-400 flex items-center justify-center shrink-0">
+                          {stagedMedia.mediaType === 'video' ? (
+                            <Film size={18} />
+                          ) : stagedMedia.mediaType === 'audio' ? (
+                            <Music size={18} />
+                          ) : (
+                            <FileText size={18} />
+                          )}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold truncate">{stagedMedia.fileName}</p>
+                        <p className="text-[10.5px] text-emerald-400 font-semibold flex items-center gap-1 mt-0.5">
+                          <Database size={11} />
+                          <span>
+                            IndexedDB Stored · {formatFileSize(stagedMedia.fileSize)}
+                          </span>
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStagedMedia(null);
+                        scheduleViewportSyncBurst();
+                      }}
+                      aria-label="Remove attached media"
+                      className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 cursor-pointer ${
+                        isDark
+                          ? 'bg-white/10 hover:bg-white/20 text-gray-300'
+                          : 'bg-gray-100 hover:bg-gray-200 text-gray-600'
+                      }`}
+                    >
+                      <X size={15} />
+                    </button>
+                  </>
+                ) : null}
+              </div>
+            )}
+
             <form
               onSubmit={(e) => handleSend(e)}
-              className={`pointer-events-auto max-w-3xl mx-auto flex items-center gap-2 p-1.5 pl-4 rounded-[28px] backdrop-blur-2xl border ${
+              className={`pointer-events-auto max-w-3xl mx-auto flex items-center gap-2 p-1.5 ${
+                isMediaEnabled ? 'pl-2' : 'pl-4'
+              } rounded-[28px] backdrop-blur-2xl border ${
                 isDark
                   ? 'bg-[#0F172F]/82 border-white/16 shadow-[0_16px_42px_rgba(0,0,0,0.56),inset_0_1px_1px_rgba(255,255,255,0.14)] focus-within:border-indigo-400/60'
                   : 'bg-white/90 border-gray-200/95 shadow-[0_14px_34px_rgba(15,23,42,0.16),inset_0_1px_1px_rgba(255,255,255,0.95)] focus-within:border-indigo-400'
               }`}
             >
+              {isMediaEnabled && (
+                <>
+                  <input
+                    ref={mediaInputRef}
+                    type="file"
+                    accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.txt,.zip"
+                    onChange={handleSelectMediaFile}
+                    className="hidden"
+                    tabIndex={-1}
+                  />
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => mediaInputRef.current?.click()}
+                    disabled={isSending || isPreparingMedia || (!isSuperProfile && !hasUserName)}
+                    title="Send Media (Stored in IndexedDB)"
+                    aria-label="Send Media"
+                    className={`min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                      stagedMedia
+                        ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-400/40'
+                        : isDark
+                        ? 'bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-400/30'
+                        : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-600 border border-indigo-200'
+                    }`}
+                  >
+                    <ImagePlus size={18} />
+                  </button>
+                </>
+              )}
+
               <input
                 ref={inputRef}
                 type="text"
                 enterKeyHint="send"
                 maxLength={2000}
                 placeholder={
-                  isSuperProfile
+                  stagedMedia
+                    ? 'Add a caption or tap send...'
+                    : isSuperProfile
                     ? `Message ${peerName}...`
                     : hasUserName
                     ? `Message ${peerName} privately...`
@@ -2253,6 +2508,9 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                 value={inputText}
                 onFocus={() => {
                   scheduleViewportSyncBurst();
+                  window.setTimeout(() => {
+                    scrollMessagesToBottom(false);
+                  }, 80);
                 }}
                 onBlur={() => {
                   scheduleViewportSyncBurst();
@@ -2267,10 +2525,12 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
               />
               <button
                 type="submit"
+                onMouseDown={(e) => e.preventDefault()}
                 disabled={
                   isSending ||
+                  isPreparingMedia ||
                   (!isSuperProfile && !hasUserName) ||
-                  !inputText.trim()
+                  (!inputText.trim() && !stagedMedia)
                 }
                 aria-label="Send message"
                 className="min-w-[44px] min-h-[44px] rounded-full bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-[0_6px_18px_rgba(99,102,241,0.38)] active:scale-95 transition-transform cursor-pointer"

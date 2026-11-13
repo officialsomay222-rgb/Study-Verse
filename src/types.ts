@@ -73,6 +73,12 @@ export interface ChatMessage {
   senderName: string;
   text: string;
   createdAt: number;
+  mediaId?: string;
+  mediaType?: 'image' | 'video' | 'audio' | 'file';
+  mediaName?: string;
+  mediaMimeType?: string;
+  mediaSize?: number;
+  mediaUrl?: string;
 }
 
 export type ThemeId =

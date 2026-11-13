@@ -83,12 +83,21 @@ service cloud.firestore {
 
     function isValidChatMessage(data, messageId) {
       return data.keys().hasAll(['id', 'senderRole', 'senderName', 'text', 'createdAt'])
-        && data.keys().hasOnly(['id', 'senderRole', 'senderName', 'text', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'senderRole', 'senderName', 'text', 'createdAt',
+          'mediaId', 'mediaType', 'mediaName', 'mediaMimeType', 'mediaSize', 'mediaUrl'
+        ])
         && data.id == messageId
         && data.senderRole in ['user', 'admin']
         && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60
         && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000
-        && data.createdAt is number && data.createdAt > 0;
+        && data.createdAt is number && data.createdAt > 0
+        && (!('mediaId' in data) || (data.mediaId is string && data.mediaId.size() >= 3 && data.mediaId.size() <= 128))
+        && (!('mediaType' in data) || data.mediaType in ['image', 'video', 'audio', 'file'])
+        && (!('mediaName' in data) || (data.mediaName is string && data.mediaName.size() <= 160))
+        && (!('mediaMimeType' in data) || (data.mediaMimeType is string && data.mediaMimeType.size() <= 100))
+        && (!('mediaSize' in data) || (data.mediaSize is number && data.mediaSize >= 0 && data.mediaSize <= 25000000))
+        && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 380000));
     }
 
     // ===============================================================

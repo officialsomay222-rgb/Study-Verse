@@ -802,6 +802,87 @@ app.post("/api/chat-users/purge-unnamed", (req, res) => {
 });
 
 // =========================================================================
+// Chat Media Relay for IndexedDB Media Storage (u_mwezhuoi_khdot8)
+// =========================================================================
+interface RelayMediaItem {
+  mediaId: string;
+  chatId: string;
+  mediaType: "image" | "video" | "audio" | "file";
+  mimeType: string;
+  fileName: string;
+  fileSize: number;
+  dataUrl: string;
+  createdAt: number;
+}
+
+const chatMediaRelayMap = new Map<string, RelayMediaItem>();
+
+app.post("/api/chat-media", (req, res) => {
+  const { mediaId, chatId, mediaType, mimeType, fileName, fileSize, dataUrl, createdAt } =
+    req.body || {};
+  const cleanMediaId = typeof mediaId === "string" ? mediaId.trim() : "";
+  const cleanChatId = typeof chatId === "string" ? chatId.trim() : "";
+  if (
+    !/^[a-zA-Z0-9_-]{3,128}$/.test(cleanMediaId) ||
+    !/^[a-zA-Z0-9_-]{3,128}$/.test(cleanChatId)
+  ) {
+    return res.status(400).json({ success: false, error: "Invalid mediaId or chatId" });
+  }
+  if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:") || dataUrl.length > 28_000_000) {
+    return res.status(400).json({ success: false, error: "Invalid media payload" });
+  }
+
+  const validType =
+    mediaType === "image" || mediaType === "video" || mediaType === "audio" || mediaType === "file"
+      ? mediaType
+      : "file";
+
+  // Cap relay memory at 60 recent media items
+  if (chatMediaRelayMap.size >= 60 && !chatMediaRelayMap.has(cleanMediaId)) {
+    const oldestKey = chatMediaRelayMap.keys().next().value;
+    if (oldestKey) chatMediaRelayMap.delete(oldestKey);
+  }
+
+  chatMediaRelayMap.set(cleanMediaId, {
+    mediaId: cleanMediaId,
+    chatId: cleanChatId,
+    mediaType: validType,
+    mimeType: sanitizeShortText(mimeType, 100) || "application/octet-stream",
+    fileName: sanitizeShortText(fileName, 160) || "attachment",
+    fileSize: clampSafeInt(fileSize, 25_000_000) || 0,
+    dataUrl,
+    createdAt: typeof createdAt === "number" && createdAt > 0 ? createdAt : Date.now(),
+  });
+
+  return res.json({ success: true, mediaId: cleanMediaId });
+});
+
+app.get("/api/chat-media/:mediaId", (req, res) => {
+  const rawId = typeof req.params.mediaId === "string" ? req.params.mediaId.trim() : "";
+  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(rawId)) {
+    return res.status(400).json({ success: false, error: "Invalid mediaId" });
+  }
+  const item = chatMediaRelayMap.get(rawId);
+  if (!item) {
+    return res.status(404).json({ success: false, error: "Media not found in relay" });
+  }
+  return res.json({ success: true, media: item });
+});
+
+app.delete("/api/chat-media/by-chat/:chatId", (req, res) => {
+  const rawChatId = typeof req.params.chatId === "string" ? req.params.chatId.trim() : "";
+  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(rawChatId)) {
+    return res.status(400).json({ success: false, error: "Invalid chatId" });
+  }
+  for (const [k, v] of chatMediaRelayMap.entries()) {
+    if (v.chatId === rawChatId) {
+      chatMediaRelayMap.delete(k);
+    }
+  }
+  return res.json({ success: true });
+});
+
+// =========================================================================
 // Hardened Authentication Endpoints
 // =========================================================================
 app.post("/api/auth/login", (req, res) => {

@@ -23,6 +23,7 @@ import {
   sanitizeDisplayText,
   sanitizeOwnerConfigForPublicSync,
 } from './utils/security';
+import { deleteChatMediaFromIndexedDB } from './utils/chatMediaStorage';
 
 // Initialize Firebase App safely (singleton)
 export const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
@@ -837,7 +838,7 @@ export function subscribeToChatMessages(
         const msgs: ChatMessage[] = [];
         snapshot.forEach((docSnap) => {
           const data = docSnap.data() as ChatMessage;
-          if (data && data.id && data.text) {
+          if (data && data.id && (data.text || data.mediaId)) {
             msgs.push(data);
           }
         });
@@ -856,16 +857,35 @@ export function subscribeToChatMessages(
 }
 
 /**
- * Sends a real-time message in /chats/{chatId}/messages and updates /chat_users/{chatId}
+ * Sends a real-time message (including optional IndexedDB-backed media for u_mwezhuoi_khdot8)
+ * in /chats/{chatId}/messages and updates /chat_users/{chatId}
  */
 export async function sendDirectChatMessage(params: {
   chatId: string;
   senderRole: 'user' | 'admin';
   senderName: string;
   text: string;
+  mediaAttachment?: {
+    mediaId: string;
+    mediaType: 'image' | 'video' | 'audio' | 'file';
+    mediaName: string;
+    mediaMimeType: string;
+    mediaSize: number;
+    mediaUrl?: string;
+  };
   userFallbackProfile?: { name: string; avatarUrl: string; createdAt?: number };
 }): Promise<boolean> {
-  const cleanText = params.text.trim().slice(0, 2000);
+  const media = params.mediaAttachment;
+  const defaultMediaLabel = media
+    ? media.mediaType === 'image'
+      ? '📷 Photo'
+      : media.mediaType === 'video'
+      ? '🎬 Video'
+      : media.mediaType === 'audio'
+      ? '🎵 Audio'
+      : `📎 ${media.mediaName || 'File'}`
+    : '';
+  const cleanText = (params.text.trim() || defaultMediaLabel).slice(0, 2000);
   if (!cleanText) return false;
 
   const now = Date.now();
@@ -879,16 +899,23 @@ export async function sendDirectChatMessage(params: {
     const userRef = doc(db, 'chat_users', params.chatId);
     const existingUserSnap = await getDoc(userRef);
 
+    const previewSummary =
+      media && params.text.trim()
+        ? `${defaultMediaLabel} · ${params.text.trim()}`.slice(0, 2000)
+        : cleanText;
+
     const userUpdatePayload: Record<string, any> = {
       userId: params.chatId,
       updatedAt: now,
-      lastMessageText: cleanText,
+      lastMessageText: previewSummary,
       lastMessageAt: now,
       lastMessageSenderRole: params.senderRole,
     };
 
     if (!existingUserSnap.exists()) {
-      userUpdatePayload.name = (params.userFallbackProfile?.name || safeSenderName).slice(0, 60);
+      const rawFallbackName = (params.userFallbackProfile?.name || safeSenderName).trim().slice(0, 60);
+      userUpdatePayload.name =
+        rawFallbackName.length >= 3 ? rawFallbackName : `Account ${params.chatId.slice(-5)}`;
       userUpdatePayload.avatarUrl =
         typeof params.userFallbackProfile?.avatarUrl === 'string' &&
         params.userFallbackProfile.avatarUrl.length <= 340000
@@ -918,13 +945,26 @@ export async function sendDirectChatMessage(params: {
     await setDoc(userRef, userUpdatePayload, { merge: true });
 
     // 2. Write the message document
-    await setDoc(doc(db, 'chats', params.chatId, 'messages', messageId), {
+    const msgPayload: Record<string, any> = {
       id: messageId,
       senderRole: params.senderRole,
       senderName: safeSenderName,
       text: cleanText,
       createdAt: now,
-    });
+    };
+
+    if (media && media.mediaId) {
+      msgPayload.mediaId = media.mediaId.slice(0, 128);
+      msgPayload.mediaType = media.mediaType;
+      msgPayload.mediaName = (media.mediaName || 'attachment').slice(0, 160);
+      msgPayload.mediaMimeType = (media.mediaMimeType || 'application/octet-stream').slice(0, 100);
+      msgPayload.mediaSize = Math.max(0, Math.min(25_000_000, Math.round(media.mediaSize || 0)));
+      if (typeof media.mediaUrl === 'string' && media.mediaUrl.length > 0 && media.mediaUrl.length <= 360_000) {
+        msgPayload.mediaUrl = media.mediaUrl;
+      }
+    }
+
+    await setDoc(doc(db, 'chats', params.chatId, 'messages', messageId), msgPayload);
 
     return true;
   } catch (err) {
@@ -1066,6 +1106,13 @@ export async function deleteChatHistory(params: {
         });
       }
     }
+
+    await Promise.all([
+      deleteChatMediaFromIndexedDB(chatId),
+      fetch(`/api/chat-media/by-chat/${encodeURIComponent(chatId)}`, {
+        method: 'DELETE',
+      }).catch(() => {}),
+    ]);
 
     return true;
   } catch (err) {

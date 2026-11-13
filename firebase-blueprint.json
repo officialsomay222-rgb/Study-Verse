@@ -159,6 +159,31 @@
         "createdAt": {
           "type": "number",
           "description": "Epoch timestamp in milliseconds"
+        },
+        "mediaId": {
+          "type": "string",
+          "description": "Unique identifier for IndexedDB media attachment"
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["image", "video", "audio", "file"],
+          "description": "Category of the attached media"
+        },
+        "mediaName": {
+          "type": "string",
+          "description": "Original filename of the media attachment"
+        },
+        "mediaMimeType": {
+          "type": "string",
+          "description": "MIME type of the attached media"
+        },
+        "mediaSize": {
+          "type": "number",
+          "description": "File size in bytes"
+        },
+        "mediaUrl": {
+          "type": "string",
+          "description": "Inline compressed preview data URL or media reference"
         }
       },
       "required": ["id", "senderRole", "senderName", "text", "createdAt"]

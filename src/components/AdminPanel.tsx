@@ -9,6 +9,7 @@ import {
   TeamMemberAccount,
   AdminRole,
 } from '../types';
+import { ChatMediaAttachment } from './ChatMediaAttachment';
 import {
   Plus,
   Trash2,
@@ -2488,7 +2489,17 @@ export const DEFAULT_USER: UserConfig = {
                                     : 'bg-slate-100 text-slate-900'
                                 }`}
                               >
-                                <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+                                {(msg.mediaId || msg.mediaUrl) && (
+                                  <ChatMediaAttachment
+                                    msg={msg}
+                                    chatId={activeAdminChatUser.userId}
+                                    isMine={isOwnerMsg}
+                                    isDark={isDark}
+                                  />
+                                )}
+                                {msg.text && (
+                                  <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+                                )}
                               </div>
                               <div
                                 className={`flex items-center gap-1 mt-0.5 px-1 text-[10px] tabular-nums ${
