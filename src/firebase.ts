@@ -1,6 +1,8 @@
 import { initializeApp, getApps } from 'firebase/app';
 import {
+  initializeFirestore,
   getFirestore,
+  enableNetwork,
   doc,
   collection,
   query,
@@ -12,10 +14,13 @@ import {
   deleteDoc,
   deleteField,
   getDoc,
+  getDocFromCache,
   getDocs,
   getDocFromServer,
   getDocsFromServer,
-  increment,
+  DocumentReference,
+  DocumentSnapshot,
+  DocumentData,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import { ChatMessage, ChatUserProfile, UserConfig } from './types';
@@ -28,8 +33,24 @@ import { deleteChatMediaFromIndexedDB } from './utils/chatMediaStorage';
 // Initialize Firebase App safely (singleton)
 export const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
 
-// Initialize Firestore targeting the configured multi-database ID
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId || undefined);
+// Initialize Firestore targeting the configured multi-database ID.
+// Force HTTPS long-polling to prevent 10-second WebChannel stream stalls inside iframes & Android WebViews.
+function createFirestoreDb() {
+  const databaseId = firebaseConfig.firestoreDatabaseId || undefined;
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+      },
+      databaseId
+    );
+  } catch {
+    return getFirestore(app, databaseId);
+  }
+}
+
+export const db = createFirestoreDb();
 
 export const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
 
@@ -48,6 +69,20 @@ export interface FirestoreErrorInfo {
   path: string | null;
 }
 
+export function isTransientOfflineError(err: unknown): boolean {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    code === 'unavailable' ||
+    msg.includes('client is offline') ||
+    msg.includes('could not reach cloud firestore') ||
+    msg.includes('failed to get document because the client is offline')
+  );
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
@@ -58,8 +93,31 @@ export function handleFirestoreError(
     operationType,
     path,
   };
+  if (isTransientOfflineError(error)) {
+    console.warn('Firestore transient offline state:', JSON.stringify(errInfo));
+    return errInfo;
+  }
   console.error('Firestore Error:', JSON.stringify(errInfo));
   return errInfo;
+}
+
+async function safeGetDoc(
+  ref: DocumentReference<DocumentData>
+): Promise<DocumentSnapshot<DocumentData> | null> {
+  try {
+    const cached = await getDocFromCache(ref);
+    if (cached.exists()) return cached;
+  } catch {
+    // Cache miss — fetch from network
+  }
+  try {
+    return await getDoc(ref);
+  } catch (err) {
+    if (isTransientOfflineError(err)) {
+      return null;
+    }
+    throw err;
+  }
 }
 
 /**
@@ -67,11 +125,24 @@ export function handleFirestoreError(
  */
 export async function testFirestoreConnection(): Promise<boolean> {
   try {
+    await enableNetwork(db).catch(() => {});
     await getDocFromServer(doc(db, 'config', 'global'));
     return true;
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration: client is offline.');
+    if (isTransientOfflineError(error)) {
+      await new Promise((r) => setTimeout(r, 1200));
+      try {
+        await getDocFromServer(doc(db, 'config', 'global'));
+        return true;
+      } catch (retryErr) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          return false;
+        }
+        if (isTransientOfflineError(retryErr)) {
+          console.warn('Firestore connection deferred (network unreachable).');
+          return false;
+        }
+      }
     }
     return false;
   }
@@ -309,8 +380,9 @@ export async function syncChatUserProfile(user: UserConfig): Promise<boolean> {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const userRef = doc(db, 'chat_users', userId);
-        const existing = await getDoc(userRef);
+        const existing = await safeGetDoc(userRef);
         const createdAt =
+          existing &&
           existing.exists() &&
           typeof existing.data().createdAt === 'number' &&
           existing.data().createdAt > 0
@@ -413,8 +485,11 @@ export async function syncVisitorTelemetryToFirestore(params: {
 
   try {
     const userRef = doc(db, 'chat_users', cleanId);
-    const existing = await getDoc(userRef);
-    const prevData = existing.exists() ? (existing.data() as Partial<ChatUserProfile>) : null;
+    const existing = await safeGetDoc(userRef);
+    const prevData =
+      existing && existing.exists()
+        ? (existing.data() as Partial<ChatUserProfile>)
+        : null;
     const createdAt =
       prevData && typeof prevData.createdAt === 'number' && prevData.createdAt > 0
         ? prevData.createdAt
@@ -897,7 +972,7 @@ export async function sendDirectChatMessage(params: {
   try {
     // 1. Ensure /chat_users/{chatId} exists with required schema before or alongside message write
     const userRef = doc(db, 'chat_users', params.chatId);
-    const existingUserSnap = await getDoc(userRef);
+    const existingUserSnap = await safeGetDoc(userRef);
 
     const previewSummary =
       media && params.text.trim()
@@ -912,7 +987,7 @@ export async function sendDirectChatMessage(params: {
       lastMessageSenderRole: params.senderRole,
     };
 
-    if (!existingUserSnap.exists()) {
+    if (!existingUserSnap || !existingUserSnap.exists()) {
       const rawFallbackName = (params.userFallbackProfile?.name || safeSenderName).trim().slice(0, 60);
       userUpdatePayload.name =
         isValidRealDisplayName(rawFallbackName)
@@ -1007,8 +1082,8 @@ export async function markDirectChatAsRead(
   const path = `chat_users/${chatId}`;
   try {
     const userRef = doc(db, 'chat_users', chatId);
-    const snap = await getDoc(userRef);
-    if (!snap.exists()) return;
+    const snap = await safeGetDoc(userRef);
+    if (!snap || !snap.exists()) return;
 
     const data = snap.data() as Partial<ChatUserProfile>;
     const watermark = Math.max(Date.now(), latestPeerMessageAt || 0);
