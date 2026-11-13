@@ -10,6 +10,7 @@ import {
   AdminRole,
 } from '../types';
 import { ChatMediaAttachment } from './ChatMediaAttachment';
+import { downloadBlobForAndroidAndWeb } from '../utils/downloadHelper';
 import {
   Plus,
   Trash2,
@@ -1404,14 +1405,7 @@ export const DEFAULT_USER: UserConfig = {
       modules,
     };
     const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `Portal_Backup_${Date.now()}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    void downloadBlobForAndroidAndWeb(blob, `Portal_Backup_${Date.now()}.json`);
   };
 
   const handleImportBackup = (e: React.ChangeEvent<HTMLInputElement>) => {

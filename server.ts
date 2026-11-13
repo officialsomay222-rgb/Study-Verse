@@ -920,6 +920,247 @@ app.delete("/api/chat-media/by-chat/:chatId", (req, res) => {
 });
 
 // =========================================================================
+// Temporary Download Relay (/api/download-relay) for Android WebView DownloadManager
+// =========================================================================
+interface DownloadRelayEntry {
+  buffer: Buffer;
+  mimeType: string;
+  fileName: string;
+  createdAt: number;
+}
+
+declare global {
+  // eslint-disable-next-line no-var
+  var __downloadRelayCache: Map<string, DownloadRelayEntry> | undefined;
+}
+
+const DOWNLOAD_RELAY_TTL_MS = 2 * 60 * 1000; // 2 minutes
+
+const downloadRelayCache: Map<string, DownloadRelayEntry> =
+  globalThis.__downloadRelayCache ??
+  (globalThis.__downloadRelayCache = new Map<string, DownloadRelayEntry>());
+
+function cleanupDownloadRelayCache(): void {
+  const now = Date.now();
+  for (const [key, entry] of downloadRelayCache.entries()) {
+    if (!entry || now - entry.createdAt > DOWNLOAD_RELAY_TTL_MS) {
+      downloadRelayCache.delete(key);
+    }
+  }
+}
+
+setInterval(cleanupDownloadRelayCache, 60_000).unref?.();
+
+function sanitizeDownloadFileName(raw: unknown): string {
+  const str = typeof raw === "string" ? raw : "";
+  const cleaned = str
+    .replace(/[\u0000-\u001F\u007F"\\/:*?<>|]/g, "_")
+    .trim()
+    .slice(0, 160);
+  return cleaned || "download";
+}
+
+function parseMultipartFormDataBuffer(
+  bodyBuffer: Buffer,
+  contentTypeHeader: string
+): {
+  fileBuffer?: Buffer;
+  fileName?: string;
+  mimeType?: string;
+} {
+  const boundaryMatch = contentTypeHeader.match(/boundary=(?:"([^"]+)"|([^;\s]+))/i);
+  if (!boundaryMatch) return {};
+  const boundary = boundaryMatch[1] || boundaryMatch[2];
+  if (!boundary) return {};
+
+  const delimiter = Buffer.from(`--${boundary}`);
+  const headerSep = Buffer.from("\r\n\r\n");
+
+  let fileBuffer: Buffer | undefined;
+  let fileName: string | undefined;
+  let mimeType: string | undefined;
+  let fieldFileName: string | undefined;
+  let fieldMimeType: string | undefined;
+
+  let pos = bodyBuffer.indexOf(delimiter);
+  while (pos !== -1) {
+    const partStart = pos + delimiter.length;
+    // Closing boundary "--"
+    if (bodyBuffer[partStart] === 0x2d && bodyBuffer[partStart + 1] === 0x2d) {
+      break;
+    }
+
+    const headerOffset =
+      bodyBuffer[partStart] === 0x0d && bodyBuffer[partStart + 1] === 0x0a
+        ? partStart + 2
+        : partStart;
+
+    const nextDelimiterPos = bodyBuffer.indexOf(delimiter, headerOffset);
+    if (nextDelimiterPos === -1) break;
+
+    const headerEnd = bodyBuffer.indexOf(headerSep, headerOffset);
+    if (headerEnd !== -1 && headerEnd < nextDelimiterPos) {
+      const headersRaw = bodyBuffer.subarray(headerOffset, headerEnd).toString("utf8");
+      const contentStart = headerEnd + headerSep.length;
+      let contentEnd = nextDelimiterPos;
+      if (
+        contentEnd >= 2 &&
+        bodyBuffer[contentEnd - 2] === 0x0d &&
+        bodyBuffer[contentEnd - 1] === 0x0a
+      ) {
+        contentEnd -= 2;
+      }
+
+      const partData = bodyBuffer.subarray(contentStart, contentEnd);
+      const nameMatch = headersRaw.match(/name="([^"]+)"/i);
+      const dispFilenameMatch = headersRaw.match(/filename="([^"]*)"/i);
+      const partContentTypeMatch = headersRaw.match(/Content-Type:\s*([^\r\n;]+)/i);
+      const fieldName = nameMatch ? nameMatch[1] : "";
+
+      if (fieldName === "file" || dispFilenameMatch) {
+        fileBuffer = Buffer.from(partData);
+        if (dispFilenameMatch && dispFilenameMatch[1]) {
+          fileName = dispFilenameMatch[1];
+        }
+        if (partContentTypeMatch && partContentTypeMatch[1]) {
+          mimeType = partContentTypeMatch[1].trim();
+        }
+      } else if (fieldName === "fileName") {
+        fieldFileName = partData.toString("utf8").trim();
+      } else if (fieldName === "mimeType") {
+        fieldMimeType = partData.toString("utf8").trim();
+      }
+    }
+
+    pos = nextDelimiterPos;
+  }
+
+  return {
+    fileBuffer,
+    fileName: fieldFileName || fileName,
+    mimeType: fieldMimeType || mimeType,
+  };
+}
+
+app.post(
+  "/api/download-relay",
+  express.raw({
+    type: (req) =>
+      Boolean(req.headers["content-type"]?.toLowerCase().includes("multipart/form-data")),
+    limit: "35mb",
+  }),
+  (req, res) => {
+    cleanupDownloadRelayCache();
+
+    let fileBuffer: Buffer | null = null;
+    let fileName = "download";
+    let mimeType = "application/octet-stream";
+
+    const contentType = String(req.headers["content-type"] || "").toLowerCase();
+
+    if (contentType.includes("multipart/form-data") && Buffer.isBuffer(req.body)) {
+      const parsed = parseMultipartFormDataBuffer(
+        req.body,
+        String(req.headers["content-type"] || "")
+      );
+      if (parsed.fileBuffer && parsed.fileBuffer.length > 0) {
+        fileBuffer = parsed.fileBuffer;
+      }
+      if (parsed.fileName) {
+        fileName = sanitizeDownloadFileName(parsed.fileName);
+      }
+      if (parsed.mimeType) {
+        mimeType = sanitizeShortText(parsed.mimeType, 120) || mimeType;
+      }
+    } else if (req.body && typeof req.body === "object") {
+      const bodyObj = req.body as {
+        base64?: string;
+        fileName?: string;
+        mimeType?: string;
+      };
+      if (typeof bodyObj.base64 === "string" && bodyObj.base64.trim().length > 0) {
+        let rawBase64 = bodyObj.base64.trim();
+        const dataUrlMatch = rawBase64.match(/^data:([^;]+);base64,(.*)$/is);
+        if (dataUrlMatch) {
+          if (!bodyObj.mimeType && dataUrlMatch[1]) {
+            mimeType = sanitizeShortText(dataUrlMatch[1], 120) || mimeType;
+          }
+          rawBase64 = dataUrlMatch[2];
+        }
+        try {
+          const decoded = Buffer.from(rawBase64, "base64");
+          if (decoded.length > 0) {
+            fileBuffer = decoded;
+          }
+        } catch {
+          fileBuffer = null;
+        }
+      }
+      if (bodyObj.fileName) {
+        fileName = sanitizeDownloadFileName(bodyObj.fileName);
+      }
+      if (bodyObj.mimeType) {
+        mimeType = sanitizeShortText(bodyObj.mimeType, 120) || mimeType;
+      }
+    }
+
+    if (!fileBuffer || fileBuffer.length === 0) {
+      return res.status(400).json({ error: "Missing or empty file payload" });
+    }
+    if (fileBuffer.length > 32 * 1024 * 1024) {
+      return res.status(413).json({ error: "File exceeds 32MB relay limit" });
+    }
+
+    if (mimeType === "application/octet-stream" && fileName.toLowerCase().endsWith(".pdf")) {
+      mimeType = "application/pdf";
+    }
+
+    const id = crypto.randomBytes(8).toString("hex");
+    downloadRelayCache.set(id, {
+      buffer: fileBuffer,
+      mimeType,
+      fileName,
+      createdAt: Date.now(),
+    });
+
+    return res.json({
+      id,
+      url: `/api/download-relay?id=${id}&name=${encodeURIComponent(fileName)}`,
+    });
+  }
+);
+
+app.get("/api/download-relay", (req, res) => {
+  cleanupDownloadRelayCache();
+
+  const id = typeof req.query.id === "string" ? req.query.id.trim() : "";
+  if (!/^[a-zA-Z0-9_-]{4,64}$/.test(id)) {
+    return res.status(400).json({ error: "Invalid download relay id" });
+  }
+
+  const entry = downloadRelayCache.get(id);
+  if (!entry) {
+    return res.status(404).json({ error: "Download link expired or not found" });
+  }
+
+  const requestedName =
+    typeof req.query.name === "string" && req.query.name.trim()
+      ? sanitizeDownloadFileName(req.query.name)
+      : sanitizeDownloadFileName(entry.fileName);
+
+  res.status(200);
+  res.setHeader("Content-Type", entry.mimeType || "application/octet-stream");
+  res.setHeader(
+    "Content-Disposition",
+    `attachment; filename="${requestedName}"; filename*=UTF-8''${encodeURIComponent(requestedName)}`
+  );
+  res.setHeader("Content-Length", String(entry.buffer.length));
+  res.setHeader("Cache-Control", "no-store");
+
+  return res.send(entry.buffer);
+});
+
+// =========================================================================
 // Hardened Authentication Endpoints
 // =========================================================================
 app.post("/api/auth/login", (req, res) => {

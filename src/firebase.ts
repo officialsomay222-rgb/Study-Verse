@@ -982,7 +982,7 @@ export async function sendDirectChatMessage(params: {
       msgPayload.mediaName = (media.mediaName || 'attachment').slice(0, 160);
       msgPayload.mediaMimeType = (media.mediaMimeType || 'application/octet-stream').slice(0, 100);
       msgPayload.mediaSize = Math.max(0, Math.min(25_000_000, Math.round(media.mediaSize || 0)));
-      if (typeof media.mediaUrl === 'string' && media.mediaUrl.length > 0 && media.mediaUrl.length <= 360_000) {
+      if (typeof media.mediaUrl === 'string' && media.mediaUrl.length > 0 && media.mediaUrl.length <= 700_000) {
         msgPayload.mediaUrl = media.mediaUrl;
       }
     }
@@ -1090,14 +1090,18 @@ export async function deleteChatHistory(params: {
   const userPath = `chat_users/${chatId}`;
 
   try {
-    // 1. Delete all message documents in /chats/{chatId}/messages
-    const snap = await getDocs(collection(db, 'chats', chatId, 'messages'));
-    if (!snap.empty) {
-      const docs = snap.docs;
-      for (let i = 0; i < docs.length; i += 25) {
-        const chunk = docs.slice(i, i + 25);
-        await Promise.all(chunk.map((d) => deleteDoc(d.ref)));
-      }
+    // 1. Delete all message documents in /chats/{chatId}/messages and media_chunks
+    const [snap, chunksSnap] = await Promise.all([
+      getDocs(collection(db, 'chats', chatId, 'messages')),
+      getDocs(collection(db, 'chats', chatId, 'media_chunks')).catch(() => null),
+    ]);
+    const allRefsToDelete = [
+      ...(snap && !snap.empty ? snap.docs.map((d) => d.ref) : []),
+      ...(chunksSnap && !chunksSnap.empty ? chunksSnap.docs.map((d) => d.ref) : []),
+    ];
+    for (let i = 0; i < allRefsToDelete.length; i += 25) {
+      const chunk = allRefsToDelete.slice(i, i + 25);
+      await Promise.all(chunk.map((ref) => deleteDoc(ref).catch(() => {})));
     }
 
     // 2. Update or delete /chat_users/{chatId}

@@ -187,6 +187,38 @@
         }
       },
       "required": ["id", "senderRole", "senderName", "text", "createdAt"]
+    },
+    "ChatMediaChunk": {
+      "title": "ChatMediaChunk",
+      "description": "Chunked payload for cross-device delivery of larger PDFs, documents, and high-res media",
+      "type": "object",
+      "properties": {
+        "mediaId": {
+          "type": "string",
+          "description": "Media attachment identifier"
+        },
+        "chatId": {
+          "type": "string",
+          "description": "Chat room identifier"
+        },
+        "chunkIndex": {
+          "type": "number",
+          "description": "Zero-based index of this chunk"
+        },
+        "totalChunks": {
+          "type": "number",
+          "description": "Total number of chunks for this mediaId"
+        },
+        "data": {
+          "type": "string",
+          "description": "Slice of the base64 dataUrl"
+        },
+        "createdAt": {
+          "type": "number",
+          "description": "Epoch timestamp in milliseconds"
+        }
+      },
+      "required": ["mediaId", "chatId", "chunkIndex", "totalChunks", "data", "createdAt"]
     }
   },
   "firestore": {
@@ -201,6 +233,10 @@
     "/chats/{chatId}/messages/{messageId}": {
       "schema": "ChatMessage",
       "description": "Private messages in a user-to-admin chat room"
+    },
+    "/chats/{chatId}/media_chunks/{chunkId}": {
+      "schema": "ChatMediaChunk",
+      "description": "Chunked media and PDF payloads for cross-device delivery"
     }
   }
 }

@@ -1,3 +1,11 @@
+import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { db } from '../firebase';
+import {
+  dataUrlToBlob,
+  downloadBlobForAndroidAndWeb,
+  mediaSourceToBlob,
+} from './downloadHelper';
+
 export type ChatMediaType = 'image' | 'video' | 'audio' | 'file';
 
 export interface StoredChatMedia {
@@ -9,10 +17,21 @@ export interface StoredChatMedia {
   fileSize: number;
   dataUrl: string;
   previewDataUrl?: string;
+  totalChunks?: number;
   createdAt: number;
 }
 
+export interface ChatStorageQuotaInfo {
+  perFileMaxMB: number;
+  indexedDbUsedBytes: number;
+  indexedDbItemCount: number;
+  deviceQuotaBytes: number;
+  deviceUsageBytes: number;
+}
+
 export const SPECIAL_MEDIA_USER_ID = 'u_mwezhuoi_khdot8';
+const CHUNK_CHAR_SIZE = 640_000; // ~640KB per Firestore chunk document (safely under 1MiB limit)
+const MAX_FIRESTORE_CHUNKS = 24; // Up to ~15.3MB base64 (~11.5MB binary) in Firestore chunks + 20MB in Server Relay
 
 export function isMediaEnabledForUser(params: {
   myUserId?: string | null;
@@ -54,7 +73,6 @@ function saveToLocalStorageCache(record: StoredChatMedia): void {
   if (!record || !record.mediaId || !record.dataUrl) return;
   try {
     const existing = readLocalStorageMediaMap();
-    // Store full dataUrl in localStorage if <= 1.2MB, or previewDataUrl if available
     const payloadToStore: StoredChatMedia =
       record.dataUrl.length <= 1_250_000
         ? record
@@ -62,12 +80,10 @@ function saveToLocalStorageCache(record: StoredChatMedia): void {
         ? { ...record, dataUrl: record.previewDataUrl }
         : record;
 
-    // Only attempt localStorage write if payload is <= 1.6MB
     if (payloadToStore.dataUrl.length > 1_650_000) return;
 
     existing[record.mediaId] = payloadToStore;
 
-    // Keep most recent 12 items sorted by createdAt
     const entries = Object.values(existing).sort(
       (a, b) => (b.createdAt || 0) - (a.createdAt || 0)
     );
@@ -119,9 +135,9 @@ function openMediaDatabase(): Promise<IDBDatabase | null> {
       const request = window.indexedDB.open(DB_NAME, DB_VERSION);
 
       request.onupgradeneeded = () => {
-        const db = request.result;
-        if (!db.objectStoreNames.contains(STORE_NAME)) {
-          const store = db.createObjectStore(STORE_NAME, { keyPath: 'mediaId' });
+        const dbInstance = request.result;
+        if (!dbInstance.objectStoreNames.contains(STORE_NAME)) {
+          const store = dbInstance.createObjectStore(STORE_NAME, { keyPath: 'mediaId' });
           store.createIndex('by_chatId', 'chatId', { unique: false });
           store.createIndex('by_createdAt', 'createdAt', { unique: false });
         }
@@ -142,29 +158,85 @@ function openMediaDatabase(): Promise<IDBDatabase | null> {
   });
 }
 
+export async function getChatStorageQuotaInfo(): Promise<ChatStorageQuotaInfo> {
+  let indexedDbUsedBytes = 0;
+  let indexedDbItemCount = 0;
+  let deviceQuotaBytes = 0;
+  let deviceUsageBytes = 0;
+
+  if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+    try {
+      const est = await navigator.storage.estimate();
+      deviceQuotaBytes = est.quota || 0;
+      deviceUsageBytes = est.usage || 0;
+    } catch {
+      // ignore
+    }
+  }
+
+  const idb = await openMediaDatabase();
+  if (idb) {
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = idb.transaction(STORE_NAME, 'readonly');
+        const store = tx.objectStore(STORE_NAME);
+        const req = store.openCursor();
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (cursor) {
+            const val = cursor.value as StoredChatMedia;
+            indexedDbItemCount += 1;
+            indexedDbUsedBytes += Number(val?.fileSize || 0);
+            cursor.continue();
+          }
+        };
+        tx.oncomplete = () => {
+          idb.close();
+          resolve();
+        };
+        tx.onerror = () => {
+          idb.close();
+          resolve();
+        };
+      } catch {
+        idb.close();
+        resolve();
+      }
+    });
+  }
+
+  return {
+    perFileMaxMB: 20,
+    indexedDbUsedBytes,
+    indexedDbItemCount,
+    deviceQuotaBytes,
+    deviceUsageBytes,
+  };
+}
+
 export async function saveMediaToIndexedDB(record: StoredChatMedia): Promise<boolean> {
   if (!record || !record.mediaId || !record.dataUrl) return false;
   memoryMediaCache.set(record.mediaId, record);
   saveToLocalStorageCache(record);
 
-  const db = await openMediaDatabase();
-  if (!db) return true;
+  const idb = await openMediaDatabase();
+  if (!idb) return true;
 
   return new Promise((resolve) => {
     try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const tx = idb.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
       store.put(record);
       tx.oncomplete = () => {
-        db.close();
+        idb.close();
         resolve(true);
       };
       tx.onerror = () => {
-        db.close();
+        idb.close();
         resolve(false);
       };
     } catch {
-      db.close();
+      idb.close();
       resolve(false);
     }
   });
@@ -191,11 +263,11 @@ export async function getMediaFromIndexedDB(
   const cached = memoryMediaCache.get(mediaId);
   if (cached) return cached;
 
-  const db = await openMediaDatabase();
-  if (db) {
+  const idb = await openMediaDatabase();
+  if (idb) {
     const idbResult = await new Promise<StoredChatMedia | null>((resolve) => {
       try {
-        const tx = db.transaction(STORE_NAME, 'readonly');
+        const tx = idb.transaction(STORE_NAME, 'readonly');
         const store = tx.objectStore(STORE_NAME);
         const req = store.get(mediaId);
         req.onsuccess = () => {
@@ -203,15 +275,15 @@ export async function getMediaFromIndexedDB(
           if (res) {
             memoryMediaCache.set(mediaId, res);
           }
-          db.close();
+          idb.close();
           resolve(res);
         };
         req.onerror = () => {
-          db.close();
+          idb.close();
           resolve(null);
         };
       } catch {
-        db.close();
+        idb.close();
         resolve(null);
       }
     });
@@ -220,7 +292,6 @@ export async function getMediaFromIndexedDB(
     }
   }
 
-  // Fallback to localStorage cache
   const lsMap = readLocalStorageMediaMap();
   const lsItem = lsMap[mediaId] || null;
   if (lsItem) {
@@ -238,12 +309,12 @@ export async function deleteChatMediaFromIndexedDB(chatId: string): Promise<void
   }
   removeChatFromLocalStorageCache(chatId);
 
-  const db = await openMediaDatabase();
-  if (!db) return;
+  const idb = await openMediaDatabase();
+  if (!idb) return;
 
   await new Promise<void>((resolve) => {
     try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const tx = idb.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
       const index = store.index('by_chatId');
       const req = index.openCursor(IDBKeyRange.only(chatId));
@@ -255,15 +326,15 @@ export async function deleteChatMediaFromIndexedDB(chatId: string): Promise<void
         }
       };
       tx.oncomplete = () => {
-        db.close();
+        idb.close();
         resolve();
       };
       tx.onerror = () => {
-        db.close();
+        idb.close();
         resolve();
       };
     } catch {
-      db.close();
+      idb.close();
       resolve();
     }
   });
@@ -309,53 +380,40 @@ export function formatFileSize(bytes?: number): string {
   const b = Math.max(0, Number(bytes || 0));
   if (b < 1024) return `${b} B`;
   if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
-  return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+  if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(b / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
-export function downloadChatMedia(
+export function createBlobUrlFromDataUrl(
+  dataUrl: string,
+  fallbackMimeType = 'application/octet-stream'
+): string | null {
+  if (!dataUrl || typeof window === 'undefined') return null;
+  const blob = dataUrlToBlob(dataUrl, fallbackMimeType);
+  if (blob) {
+    return URL.createObjectURL(blob);
+  }
+  return dataUrl;
+}
+
+export async function downloadChatMedia(
   dataUrl: string,
   fileName: string,
   fallbackMimeType = 'application/octet-stream'
-): void {
+): Promise<void> {
   if (!dataUrl || typeof window === 'undefined') return;
-  try {
-    if (dataUrl.startsWith('data:')) {
-      const commaIdx = dataUrl.indexOf(',');
-      if (commaIdx !== -1) {
-        const header = dataUrl.slice(0, commaIdx);
-        const base64 = dataUrl.slice(commaIdx + 1);
-        const mimeMatch = header.match(/data:([^;]+)/i);
-        const mime = mimeMatch ? mimeMatch[1] : fallbackMimeType;
-        const binary = window.atob(base64);
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) {
-          bytes[i] = binary.charCodeAt(i);
-        }
-        const blob = new Blob([bytes], { type: mime });
-        const blobUrl = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = blobUrl;
-        link.download = fileName || 'download';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        window.setTimeout(() => URL.revokeObjectURL(blobUrl), 15_000);
-        return;
-      }
-    }
-    const link = document.createElement('a');
-    link.href = dataUrl;
-    link.download = fileName || 'download';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  } catch {
-    // Fallback direct anchor
-    const link = document.createElement('a');
-    link.href = dataUrl;
-    link.download = fileName || 'download';
-    link.click();
+  const blob = await mediaSourceToBlob(dataUrl, fallbackMimeType);
+  if (blob) {
+    await downloadBlobForAndroidAndWeb(blob, fileName || 'download');
+    return;
   }
+  const link = document.createElement('a');
+  link.href = dataUrl;
+  link.download = fileName || 'download';
+  link.setAttribute('data-bypass-android-relay', 'true');
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
 }
 
 function readFileAsDataUrl(file: File): Promise<string> {
@@ -367,7 +425,7 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-function createCompressedImagePreview(dataUrl: string, maxDim = 960): Promise<string> {
+function createCompressedImagePreview(dataUrl: string, maxDim = 1080): Promise<string> {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
@@ -388,15 +446,15 @@ function createCompressedImagePreview(dataUrl: string, maxDim = 960): Promise<st
         canvas.height = height;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          resolve(dataUrl.length <= 340_000 ? dataUrl : '');
+          resolve(dataUrl.length <= 680_000 ? dataUrl : '');
           return;
         }
         ctx.drawImage(img, 0, 0, width, height);
-        let compressed = canvas.toDataURL('image/jpeg', 0.68);
-        if (compressed.length > 340_000) {
-          compressed = canvas.toDataURL('image/jpeg', 0.48);
+        let compressed = canvas.toDataURL('image/jpeg', 0.76);
+        if (compressed.length > 680_000) {
+          compressed = canvas.toDataURL('image/jpeg', 0.54);
         }
-        resolve(compressed.length <= 360_000 ? compressed : '');
+        resolve(compressed.length <= 700_000 ? compressed : '');
       } catch {
         resolve('');
       }
@@ -406,9 +464,80 @@ function createCompressedImagePreview(dataUrl: string, maxDim = 960): Promise<st
   });
 }
 
+async function uploadFirestoreMediaChunks(
+  chatId: string,
+  mediaId: string,
+  dataUrl: string,
+  createdAt: number
+): Promise<number> {
+  if (!chatId || !mediaId || !dataUrl) return 0;
+  const totalChunks = Math.ceil(dataUrl.length / CHUNK_CHAR_SIZE);
+  if (totalChunks < 1 || totalChunks > MAX_FIRESTORE_CHUNKS) {
+    return 0;
+  }
+
+  try {
+    const promises: Promise<void>[] = [];
+    for (let i = 0; i < totalChunks; i++) {
+      const slice = dataUrl.slice(i * CHUNK_CHAR_SIZE, (i + 1) * CHUNK_CHAR_SIZE);
+      const chunkId = `${mediaId}_${i}`;
+      promises.push(
+        setDoc(doc(db, 'chats', chatId, 'media_chunks', chunkId), {
+          mediaId,
+          chatId,
+          chunkIndex: i,
+          totalChunks,
+          data: slice,
+          createdAt,
+        })
+      );
+    }
+    await Promise.all(promises);
+    return totalChunks;
+  } catch (err) {
+    console.warn('Firestore chunk upload fallback:', err);
+    return 0;
+  }
+}
+
+async function downloadFirestoreMediaChunks(
+  chatId: string,
+  mediaId: string
+): Promise<string | null> {
+  if (!chatId || !mediaId) return null;
+  try {
+    const firstSnap = await getDoc(doc(db, 'chats', chatId, 'media_chunks', `${mediaId}_0`));
+    if (!firstSnap.exists()) return null;
+    const firstData = firstSnap.data();
+    const totalChunks = Number(firstData?.totalChunks || 1);
+    if (totalChunks <= 1) {
+      return typeof firstData?.data === 'string' ? firstData.data : null;
+    }
+    const parts: string[] = new Array(totalChunks);
+    parts[0] = String(firstData?.data || '');
+
+    const remainingPromises: Promise<void>[] = [];
+    for (let i = 1; i < totalChunks; i++) {
+      remainingPromises.push(
+        getDoc(doc(db, 'chats', chatId, 'media_chunks', `${mediaId}_${i}`)).then((snap) => {
+          if (snap.exists()) {
+            parts[i] = String(snap.data()?.data || '');
+          }
+        })
+      );
+    }
+    await Promise.all(remainingPromises);
+    if (parts.some((p) => !p)) return null;
+    return parts.join('');
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Reads a selected media or document file, saves the full file in IndexedDB + localStorage cache,
- * and uploads a backup copy to `/api/chat-media` so both sender & receiver can load + cache it locally.
+ * syncs to Firestore media_chunks (for guaranteed cross-device delivery of PDFs & images),
+ * and uploads to `/api/chat-media`.
  */
 export async function prepareAndStoreChatMedia(
   file: File,
@@ -420,18 +549,18 @@ export async function prepareAndStoreChatMedia(
   const mediaId = `med_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
   let previewDataUrl: string | undefined;
-  if (mediaType === 'image') {
-    previewDataUrl = await createCompressedImagePreview(dataUrl);
-  } else if (dataUrl.length <= 350_000) {
-    // Small documents, PDFs, TXT, audio, or clips <= ~260KB binary also inline into Firestore mediaUrl for instant zero-latency sync
+  if (dataUrl.length <= 680_000) {
+    // Any image, PDF, document, or audio <= ~500KB binary fits directly inside the Firestore message doc for 0ms delivery!
     previewDataUrl = dataUrl;
+  } else if (mediaType === 'image') {
+    previewDataUrl = await createCompressedImagePreview(dataUrl);
   }
 
   const record: StoredChatMedia = {
     mediaId,
     chatId,
     mediaType,
-    mimeType: file.type || 'application/octet-stream',
+    mimeType: file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream'),
     fileName: (file.name || `${mediaType}_${now}`).slice(0, 140),
     fileSize: file.size || 0,
     dataUrl,
@@ -442,9 +571,9 @@ export async function prepareAndStoreChatMedia(
   // 1. Persist full media/document in browser IndexedDB + localStorage cache
   await saveMediaToIndexedDB(record);
 
-  // 2. Also upload to server media relay so the other chat participant caches it into their IndexedDB + localStorage
-  try {
-    await fetch('/api/chat-media', {
+  // 2. Upload to BOTH Server Relay AND Firestore Media Chunks (if > 680KB) in parallel so recipient ALWAYS receives it
+  const syncTasks: Promise<unknown>[] = [
+    fetch('/api/chat-media', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -457,18 +586,29 @@ export async function prepareAndStoreChatMedia(
         dataUrl: record.dataUrl,
         createdAt: record.createdAt,
       }),
-    });
-  } catch {
-    // Offline or local-only fallback still works via IndexedDB + localStorage + previewDataUrl
+    }).catch(() => {}),
+  ];
+
+  if (dataUrl.length > 680_000 && dataUrl.length <= MAX_FIRESTORE_CHUNKS * CHUNK_CHAR_SIZE) {
+    syncTasks.push(
+      uploadFirestoreMediaChunks(chatId, mediaId, dataUrl, now).then((chunks) => {
+        record.totalChunks = chunks;
+      })
+    );
   }
+
+  await Promise.all(syncTasks);
 
   return record;
 }
 
 /**
- * Resolves a message's media/document attachment from IndexedDB / localStorage first;
- * if not yet cached locally, fetches from `/api/chat-media/:mediaId` or inline `mediaUrl`
- * and saves it into IndexedDB + localStorage.
+ * Resolves a message's media/document attachment from:
+ * 1. Local IndexedDB / localStorage cache (instant)
+ * 2. Server Relay `/api/chat-media/:mediaId`
+ * 3. Firestore `/chats/{chatId}/media_chunks/{mediaId}_{i}` (guaranteed cross-device PDF & high-res media sync)
+ * 4. Inline `mediaUrl` on the message document
+ * Automatically caches the resolved file into the recipient's IndexedDB.
  */
 export async function resolveMediaFromIndexedDB(params: {
   mediaId?: string;
@@ -493,12 +633,13 @@ export async function resolveMediaFromIndexedDB(params: {
   if (!mediaId && !mediaUrl) return null;
 
   if (mediaId) {
+    // 1. Check local IndexedDB / localStorage first
     const local = await getMediaFromIndexedDB(mediaId);
     if (local && local.dataUrl) {
       return local;
     }
 
-    // Try fetching full media/document from server relay and caching into IndexedDB + localStorage
+    // 2. Try fetching full media/PDF from server relay
     try {
       const res = await fetch(`/api/chat-media/${encodeURIComponent(mediaId)}`);
       if (res.ok) {
@@ -520,10 +661,29 @@ export async function resolveMediaFromIndexedDB(params: {
         }
       }
     } catch {
-      // Fall back to inline mediaUrl below
+      // Continue to Firestore chunks
+    }
+
+    // 3. Reassemble full media/PDF from Firestore media_chunks (cross-device guarantee)
+    const chunkedDataUrl = await downloadFirestoreMediaChunks(chatId, mediaId);
+    if (chunkedDataUrl) {
+      const chunkRecord: StoredChatMedia = {
+        mediaId,
+        chatId,
+        mediaType,
+        mimeType: mediaMimeType || 'application/octet-stream',
+        fileName: mediaName || 'attachment',
+        fileSize: mediaSize || 0,
+        dataUrl: chunkedDataUrl,
+        previewDataUrl: mediaUrl,
+        createdAt: createdAt || Date.now(),
+      };
+      await saveMediaToIndexedDB(chunkRecord);
+      return chunkRecord;
     }
   }
 
+  // 4. Direct inline mediaUrl fallback (covers all files <= 500KB and compressed image previews)
   if (mediaUrl) {
     const fallbackRecord: StoredChatMedia = {
       mediaId: mediaId || `inline_${createdAt || Date.now()}`,
