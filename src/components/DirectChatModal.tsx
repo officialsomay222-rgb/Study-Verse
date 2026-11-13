@@ -24,7 +24,7 @@ import {
   PinOff,
   Trash2,
   ArrowDown,
-  ImagePlus,
+  Plus,
   Database,
   FileText,
   Film,
@@ -56,6 +56,7 @@ import { sanitizeDisplayText } from '../utils/security';
 import { useSafeAreaOffsets } from '../utils/safeArea';
 import {
   formatFileSize,
+  getFileExtensionBadge,
   isMediaEnabledForUser,
   prepareAndStoreChatMedia,
   StoredChatMedia,
@@ -189,7 +190,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   const [isPreparingMedia, setIsPreparingMedia] = useState(false);
 
   const messagesScrollRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const composerBoxRef = useRef<HTMLDivElement>(null);
   const bottomSpacerRef = useRef<HTMLDivElement>(null);
@@ -758,6 +759,15 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     scrollMessagesToBottom,
     syncVisualViewport,
   ]);
+
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextH = inputText ? Math.min(Math.max(el.scrollHeight, 38), 108) : 38;
+    el.style.height = `${nextH}px`;
+    syncVisualViewport();
+  }, [inputText, stagedMedia, isPreparingMedia, syncVisualViewport]);
 
   if (!isOpen) return null;
 
@@ -2387,157 +2397,206 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
               </div>
             )}
 
-            {/* Staged Media Preview Pill (IndexedDB Storage for u_mwezhuoi_khdot8) */}
-            {isMediaEnabled && (stagedMedia || isPreparingMedia) && (
-              <div
-                className={`pointer-events-auto max-w-3xl mx-auto mb-2 p-2.5 rounded-2xl border backdrop-blur-2xl flex items-center justify-between gap-3 shadow-lg ${
-                  isDark
-                    ? 'bg-[#0F172F]/90 border-indigo-400/35 text-white'
-                    : 'bg-white/95 border-indigo-200 text-gray-900'
-                }`}
-              >
-                {isPreparingMedia ? (
-                  <div className="flex items-center gap-2.5 text-xs font-semibold text-indigo-400 px-1">
-                    <Database size={15} className="animate-pulse shrink-0" />
-                    <span>Saving media to IndexedDB...</span>
-                  </div>
-                ) : stagedMedia ? (
-                  <>
-                    <div className="flex items-center gap-2.5 min-w-0">
+            {/* Unified ChatInput: Expands into a square-like box when media/document is attached */}
+            <div
+              data-chatinput-box="true"
+              className={`pointer-events-auto mx-auto transition-all duration-200 backdrop-blur-2xl border ${
+                stagedMedia || isPreparingMedia
+                  ? 'max-w-[360px] sm:max-w-[396px] rounded-[28px] p-2.5 flex flex-col gap-2.5'
+                  : 'max-w-3xl rounded-[28px] p-1.5 pl-2 flex items-end gap-2'
+              } ${
+                isDark
+                  ? 'bg-[#0F172F]/88 border-white/16 shadow-[0_16px_42px_rgba(0,0,0,0.58),inset_0_1px_1px_rgba(255,255,255,0.14)] focus-within:border-indigo-400/65'
+                  : 'bg-white/94 border-gray-200/95 shadow-[0_14px_34px_rgba(15,23,42,0.16),inset_0_1px_1px_rgba(255,255,255,0.95)] focus-within:border-indigo-400'
+              }`}
+            >
+              {/* Hidden file input for Media & Documents */}
+              {isMediaEnabled && (
+                <input
+                  ref={mediaInputRef}
+                  type="file"
+                  accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar,.7z,.json,.xml,application/*,text/*"
+                  onChange={handleSelectMediaFile}
+                  className="hidden"
+                  tabIndex={-1}
+                />
+              )}
+
+              {/* Upper Square Preview Section inside expanded chatinput when media/document is attached */}
+              {isMediaEnabled && (stagedMedia || isPreparingMedia) && (
+                <div
+                  className={`relative w-full h-[196px] sm:h-[216px] rounded-[20px] overflow-hidden border flex flex-col items-center justify-center ${
+                    isDark
+                      ? 'bg-[#080D1D]/90 border-indigo-400/30 text-white'
+                      : 'bg-slate-50 border-indigo-200/80 text-gray-900'
+                  }`}
+                >
+                  {isPreparingMedia ? (
+                    <div className="flex flex-col items-center justify-center gap-2.5 p-4 text-center">
+                      <div className="w-12 h-12 rounded-2xl bg-indigo-500/20 text-indigo-400 flex items-center justify-center">
+                        <Database size={22} className="animate-pulse" />
+                      </div>
+                      <p className="text-xs font-bold text-indigo-400">
+                        Attaching to Local &amp; IndexedDB...
+                      </p>
+                    </div>
+                  ) : stagedMedia ? (
+                    <>
                       {stagedMedia.mediaType === 'image' ? (
                         <img
                           src={stagedMedia.dataUrl}
                           alt={stagedMedia.fileName}
-                          className="w-11 h-11 rounded-xl object-cover border border-indigo-400/40 shrink-0"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : stagedMedia.mediaType === 'video' ? (
+                        <video
+                          src={stagedMedia.dataUrl}
+                          className="w-full h-full object-cover bg-black"
+                          muted
+                          playsInline
+                          controls
                         />
                       ) : (
-                        <div className="w-11 h-11 rounded-xl bg-indigo-500/20 text-indigo-400 flex items-center justify-center shrink-0">
-                          {stagedMedia.mediaType === 'video' ? (
-                            <Film size={18} />
-                          ) : stagedMedia.mediaType === 'audio' ? (
-                            <Music size={18} />
-                          ) : (
-                            <FileText size={18} />
+                        <div className="flex flex-col items-center justify-center gap-2.5 p-4 text-center max-w-[90%]">
+                          <div className="w-16 h-16 rounded-2xl bg-indigo-500/20 border border-indigo-400/35 text-indigo-400 flex flex-col items-center justify-center shadow-inner">
+                            {stagedMedia.mediaType === 'audio' ? (
+                              <Music size={24} />
+                            ) : (
+                              <>
+                                <FileText size={22} />
+                                <span className="text-[10px] font-black tracking-wider mt-0.5 leading-none">
+                                  {getFileExtensionBadge(
+                                    stagedMedia.fileName,
+                                    stagedMedia.mimeType
+                                  )}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          <p className="text-xs font-extrabold truncate max-w-[260px]">
+                            {stagedMedia.fileName}
+                          </p>
+                          {stagedMedia.mediaType === 'audio' && (
+                            <audio
+                              src={stagedMedia.dataUrl}
+                              controls
+                              className="w-56 h-8 mt-0.5"
+                            />
                           )}
                         </div>
                       )}
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold truncate">{stagedMedia.fileName}</p>
-                        <p className="text-[10.5px] text-emerald-400 font-semibold flex items-center gap-1 mt-0.5">
-                          <Database size={11} />
-                          <span>
-                            IndexedDB Stored · {formatFileSize(stagedMedia.fileSize)}
-                          </span>
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStagedMedia(null);
-                        scheduleViewportSyncBurst();
-                      }}
-                      aria-label="Remove attached media"
-                      className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 cursor-pointer ${
-                        isDark
-                          ? 'bg-white/10 hover:bg-white/20 text-gray-300'
-                          : 'bg-gray-100 hover:bg-gray-200 text-gray-600'
-                      }`}
-                    >
-                      <X size={15} />
-                    </button>
-                  </>
-                ) : null}
-              </div>
-            )}
 
-            <form
-              onSubmit={(e) => handleSend(e)}
-              className={`pointer-events-auto max-w-3xl mx-auto flex items-center gap-2 p-1.5 ${
-                isMediaEnabled ? 'pl-2' : 'pl-4'
-              } rounded-[28px] backdrop-blur-2xl border ${
-                isDark
-                  ? 'bg-[#0F172F]/82 border-white/16 shadow-[0_16px_42px_rgba(0,0,0,0.56),inset_0_1px_1px_rgba(255,255,255,0.14)] focus-within:border-indigo-400/60'
-                  : 'bg-white/90 border-gray-200/95 shadow-[0_14px_34px_rgba(15,23,42,0.16),inset_0_1px_1px_rgba(255,255,255,0.95)] focus-within:border-indigo-400'
-              }`}
-            >
-              {isMediaEnabled && (
-                <>
-                  <input
-                    ref={mediaInputRef}
-                    type="file"
-                    accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.txt,.zip"
-                    onChange={handleSelectMediaFile}
-                    className="hidden"
-                    tabIndex={-1}
-                  />
+                      {/* Top-left storage & size badge */}
+                      <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-xl bg-black/70 backdrop-blur-md text-[10.5px] font-bold text-emerald-300 flex items-center gap-1.5 border border-white/10">
+                        <Database size={11} />
+                        <span>
+                          IndexedDB · {formatFileSize(stagedMedia.fileSize)}
+                        </span>
+                      </div>
+
+                      {/* Bottom filename bar for images/videos */}
+                      {(stagedMedia.mediaType === 'image' ||
+                        stagedMedia.mediaType === 'video') && (
+                        <div className="absolute inset-x-0 bottom-0 px-3 py-1.5 bg-gradient-to-t from-black/80 via-black/45 to-transparent text-white">
+                          <p className="text-[11px] font-bold truncate">
+                            {stagedMedia.fileName}
+                          </p>
+                        </div>
+                      )}
+
+                      {/* Top-right remove button */}
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          setStagedMedia(null);
+                          scheduleViewportSyncBurst();
+                        }}
+                        title="Remove attachment"
+                        aria-label="Remove attachment"
+                        className="absolute top-2.5 right-2.5 w-8 h-8 rounded-xl bg-black/70 hover:bg-rose-600 text-white flex items-center justify-center backdrop-blur-md border border-white/15 transition-colors cursor-pointer"
+                      >
+                        <X size={15} />
+                      </button>
+                    </>
+                  ) : null}
+                </div>
+              )}
+
+              {/* Input Controls Row: Left Plus (+) Button + Multi-line Textarea (Next Line in Keyboard) + Right Plane Send Button */}
+              <div className="w-full flex items-end gap-2">
+                {isMediaEnabled && (
                   <button
                     type="button"
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => mediaInputRef.current?.click()}
                     disabled={isSending || isPreparingMedia || (!isSuperProfile && !hasUserName)}
-                    title="Send Media (Stored in IndexedDB)"
-                    aria-label="Send Media"
-                    className={`min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                    title="Attach Media or Document (+)"
+                    aria-label="Attach Media or Document"
+                    className={`w-[42px] h-[42px] rounded-full flex items-center justify-center shrink-0 transition-all active:scale-95 cursor-pointer ${
                       stagedMedia
-                        ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-400/40'
+                        ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-400/45'
                         : isDark
-                        ? 'bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-400/30'
+                        ? 'bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-400/35'
                         : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-600 border border-indigo-200'
                     }`}
                   >
-                    <ImagePlus size={18} />
+                    <Plus size={20} strokeWidth={2.5} />
                   </button>
-                </>
-              )}
+                )}
 
-              <input
-                ref={inputRef}
-                type="text"
-                enterKeyHint="send"
-                maxLength={2000}
-                placeholder={
-                  stagedMedia
-                    ? 'Add a caption or tap send...'
-                    : isSuperProfile
-                    ? `Message ${peerName}...`
-                    : hasUserName
-                    ? `Message ${peerName} privately...`
-                    : 'Set your name first to send a message...'
-                }
-                value={inputText}
-                onFocus={() => {
-                  scheduleViewportSyncBurst();
-                  window.setTimeout(() => {
-                    scrollMessagesToBottom(false);
-                  }, 80);
-                }}
-                onBlur={() => {
-                  scheduleViewportSyncBurst();
-                }}
-                onChange={(e) => setInputText(e.target.value)}
-                disabled={!isSuperProfile && !hasUserName}
-                className={`flex-1 bg-transparent py-2.5 text-sm focus:outline-none ${
-                  isDark
-                    ? 'text-white placeholder-gray-400'
-                    : 'text-gray-900 placeholder-gray-500'
-                }`}
-              />
-              <button
-                type="submit"
-                onMouseDown={(e) => e.preventDefault()}
-                disabled={
-                  isSending ||
-                  isPreparingMedia ||
-                  (!isSuperProfile && !hasUserName) ||
-                  (!inputText.trim() && !stagedMedia)
-                }
-                aria-label="Send message"
-                className="min-w-[44px] min-h-[44px] rounded-full bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-[0_6px_18px_rgba(99,102,241,0.38)] active:scale-95 transition-transform cursor-pointer"
-              >
-                <Send size={17} />
-              </button>
-            </form>
+                <textarea
+                  ref={inputRef}
+                  rows={1}
+                  enterKeyHint="enter"
+                  maxLength={2000}
+                  placeholder={
+                    stagedMedia
+                      ? 'Add a caption or tap plane icon to send...'
+                      : isSuperProfile
+                      ? `Message ${peerName}...`
+                      : hasUserName
+                      ? `Message ${peerName} privately...`
+                      : 'Set your name first to send a message...'
+                  }
+                  value={inputText}
+                  onFocus={() => {
+                    scheduleViewportSyncBurst();
+                    window.setTimeout(() => {
+                      scrollMessagesToBottom(false);
+                    }, 80);
+                  }}
+                  onBlur={() => {
+                    scheduleViewportSyncBurst();
+                  }}
+                  onChange={(e) => setInputText(e.target.value)}
+                  disabled={!isSuperProfile && !hasUserName}
+                  style={{ height: '38px' }}
+                  className={`flex-1 bg-transparent py-2 px-1 text-sm leading-5 resize-none overflow-y-auto max-h-[108px] focus:outline-none ${
+                    isDark
+                      ? 'text-white placeholder-gray-400'
+                      : 'text-gray-900 placeholder-gray-500'
+                  }`}
+                />
+
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => handleSend()}
+                  disabled={
+                    isSending ||
+                    isPreparingMedia ||
+                    (!isSuperProfile && !hasUserName) ||
+                    (!inputText.trim() && !stagedMedia)
+                  }
+                  title="Send message"
+                  aria-label="Send message"
+                  className="min-w-[44px] min-h-[44px] rounded-full bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-[0_6px_18px_rgba(99,102,241,0.38)] active:scale-95 transition-transform cursor-pointer"
+                >
+                  <Send size={17} />
+                </button>
+              </div>
+            </div>
           </div>
           <div
             ref={bottomSpacerRef}
@@ -2557,7 +2616,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
           inputRef.current &&
           document.activeElement === inputRef.current &&
           target !== inputRef.current &&
-          !target?.closest('form')
+          !target?.closest('[data-chatinput-box="true"]')
         ) {
           inputRef.current.blur();
           scheduleViewportSyncBurst();

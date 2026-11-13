@@ -34,12 +34,16 @@ app.use((_req, res, next) => {
   next();
 });
 
-// Enable JSON body limit for gallery image uploads
-app.use(express.json({ limit: "20mb" }));
+// Enable JSON body limit for gallery & chat media/document uploads (up to 20MB binary -> ~28MB base64)
+app.use(express.json({ limit: "35mb" }));
 
 const STORE_PATH = process.env.VERCEL
   ? path.join("/tmp", "store.json")
   : path.join(process.cwd(), "store.json");
+
+const CHAT_MEDIA_STORE_PATH = process.env.VERCEL
+  ? path.join("/tmp", "chat_media_store.json")
+  : path.join(process.cwd(), "chat_media_store.json");
 
 interface StoredChatUser {
   userId: string;
@@ -817,6 +821,37 @@ interface RelayMediaItem {
 
 const chatMediaRelayMap = new Map<string, RelayMediaItem>();
 
+function loadPersistedChatMedia(): void {
+  try {
+    if (!fs.existsSync(CHAT_MEDIA_STORE_PATH)) return;
+    const raw = fs.readFileSync(CHAT_MEDIA_STORE_PATH, "utf8");
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (item && typeof item.mediaId === "string" && typeof item.dataUrl === "string") {
+          chatMediaRelayMap.set(item.mediaId, item);
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt cache file
+  }
+}
+
+function savePersistedChatMedia(): void {
+  try {
+    // Persist recent items whose dataUrl is <= 8MB each so disk stays fast
+    const serializable = Array.from(chatMediaRelayMap.values())
+      .filter((item) => item.dataUrl.length <= 8_500_000)
+      .slice(-30);
+    fs.writeFileSync(CHAT_MEDIA_STORE_PATH, JSON.stringify(serializable), "utf8");
+  } catch {
+    // ignore disk write errors
+  }
+}
+
+loadPersistedChatMedia();
+
 app.post("/api/chat-media", (req, res) => {
   const { mediaId, chatId, mediaType, mimeType, fileName, fileSize, dataUrl, createdAt } =
     req.body || {};
@@ -828,7 +863,7 @@ app.post("/api/chat-media", (req, res) => {
   ) {
     return res.status(400).json({ success: false, error: "Invalid mediaId or chatId" });
   }
-  if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:") || dataUrl.length > 28_000_000) {
+  if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:") || dataUrl.length > 32_000_000) {
     return res.status(400).json({ success: false, error: "Invalid media payload" });
   }
 
@@ -853,6 +888,7 @@ app.post("/api/chat-media", (req, res) => {
     dataUrl,
     createdAt: typeof createdAt === "number" && createdAt > 0 ? createdAt : Date.now(),
   });
+  savePersistedChatMedia();
 
   return res.json({ success: true, mediaId: cleanMediaId });
 });
@@ -864,9 +900,9 @@ app.get("/api/chat-media/:mediaId", (req, res) => {
   }
   const item = chatMediaRelayMap.get(rawId);
   if (!item) {
-    return res.status(404).json({ success: false, error: "Media not found in relay" });
+    return res.status(404).json({ success: true, found: false });
   }
-  return res.json({ success: true, media: item });
+  return res.json({ success: true, found: true, media: item });
 });
 
 app.delete("/api/chat-media/by-chat/:chatId", (req, res) => {
@@ -879,6 +915,7 @@ app.delete("/api/chat-media/by-chat/:chatId", (req, res) => {
       chatMediaRelayMap.delete(k);
     }
   }
+  savePersistedChatMedia();
   return res.json({ success: true });
 });
 

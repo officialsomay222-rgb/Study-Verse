@@ -915,7 +915,9 @@ export async function sendDirectChatMessage(params: {
     if (!existingUserSnap.exists()) {
       const rawFallbackName = (params.userFallbackProfile?.name || safeSenderName).trim().slice(0, 60);
       userUpdatePayload.name =
-        rawFallbackName.length >= 3 ? rawFallbackName : `Account ${params.chatId.slice(-5)}`;
+        isValidRealDisplayName(rawFallbackName)
+          ? rawFallbackName
+          : `Account ${params.chatId.slice(-5)}`;
       userUpdatePayload.avatarUrl =
         typeof params.userFallbackProfile?.avatarUrl === 'string' &&
         params.userFallbackProfile.avatarUrl.length <= 340000
@@ -931,12 +933,33 @@ export async function sendDirectChatMessage(params: {
         userUpdatePayload.userLastReadAt = now;
       }
     } else {
+      const existingData = existingUserSnap.data() || {};
+      if (typeof existingData.createdAt !== 'number' || existingData.createdAt <= 0) {
+        userUpdatePayload.createdAt = params.userFallbackProfile?.createdAt || now;
+      }
+      if (typeof existingData.avatarUrl !== 'string') {
+        userUpdatePayload.avatarUrl = '';
+      }
+      if (!isValidRealDisplayName(String(existingData.name || ''))) {
+        const candidateName = (params.userFallbackProfile?.name || safeSenderName).trim().slice(0, 60);
+        userUpdatePayload.name = isValidRealDisplayName(candidateName)
+          ? candidateName
+          : `Account ${params.chatId.slice(-5)}`;
+      }
       if (params.senderRole === 'user') {
-        userUpdatePayload.unreadByAdmin = increment(1);
+        const prevAdminUnread =
+          typeof existingData.unreadByAdmin === 'number' && existingData.unreadByAdmin >= 0
+            ? existingData.unreadByAdmin
+            : 0;
+        userUpdatePayload.unreadByAdmin = Math.min(9999, prevAdminUnread + 1);
         userUpdatePayload.unreadByUser = 0;
         userUpdatePayload.userLastReadAt = now;
       } else {
-        userUpdatePayload.unreadByUser = increment(1);
+        const prevUserUnread =
+          typeof existingData.unreadByUser === 'number' && existingData.unreadByUser >= 0
+            ? existingData.unreadByUser
+            : 0;
+        userUpdatePayload.unreadByUser = Math.min(9999, prevUserUnread + 1);
         userUpdatePayload.unreadByAdmin = 0;
         userUpdatePayload.adminLastReadAt = now;
       }
