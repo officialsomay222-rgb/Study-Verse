@@ -82,6 +82,22 @@ function triggerAnchorDownload(href: string, fileName: string): void {
   document.body.removeChild(link);
 }
 
+function inferMimeFromFilename(fileName: string, blobType: string): string {
+  const cleanType = (blobType || '').trim();
+  if (cleanType && cleanType !== 'application/octet-stream') return cleanType;
+  const ext = (fileName.split('.').pop() || '').toLowerCase();
+  if (ext === 'pdf') return 'application/pdf';
+  if (ext === 'png') return 'image/png';
+  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+  if (ext === 'webp') return 'image/webp';
+  if (ext === 'gif') return 'image/gif';
+  if (ext === 'mp4') return 'video/mp4';
+  if (ext === 'mp3') return 'audio/mpeg';
+  if (ext === 'json') return 'application/json';
+  if (ext === 'txt') return 'text/plain';
+  return cleanType || 'application/octet-stream';
+}
+
 /**
  * Universal download helper for Android WebView & Web browsers:
  * - On Android WebView: POSTs the Blob to `/api/download-relay` to get an HTTP(S) URL
@@ -98,12 +114,11 @@ export async function downloadBlobForAndroidAndWeb(
   if (typeof window === 'undefined' || !blob) return;
 
   const safeName = (fileName || 'download').trim() || 'download';
+  const mimeType = inferMimeFromFilename(safeName, blob.type);
   const isPdf =
-    blob.type === 'application/pdf' ||
-    blob.type.toLowerCase().includes('pdf') ||
+    mimeType === 'application/pdf' ||
+    mimeType.toLowerCase().includes('pdf') ||
     safeName.toLowerCase().endsWith('.pdf');
-  const mimeType =
-    blob.type || (isPdf ? 'application/pdf' : 'application/octet-stream');
 
   if (isAndroidWebView()) {
     try {
@@ -112,21 +127,41 @@ export async function downloadBlobForAndroidAndWeb(
       formData.append('fileName', safeName);
       formData.append('mimeType', mimeType);
 
-      const response = await fetch('/api/download-relay', {
-        method: 'POST',
-        body: formData,
-      });
-
-      if (!response.ok) {
-        throw new Error(`Relay HTTP ${response.status}`);
+      let relayData: { id?: string; url?: string } | null = null;
+      try {
+        const response = await fetch('/api/download-relay', {
+          method: 'POST',
+          body: formData,
+        });
+        if (response.ok) {
+          relayData = (await response.json()) as { id?: string; url?: string };
+        }
+      } catch {
+        relayData = null;
       }
 
-      const data = (await response.json()) as { id?: string; url?: string };
-      if (!data?.url) {
+      // Secondary JSON base64 relay attempt if FormData upload was blocked in WebView
+      if (!relayData?.url && navigator.onLine !== false) {
+        const base64DataUrl = await blobToDataUrl(blob);
+        const jsonRes = await fetch('/api/download-relay', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            base64: base64DataUrl,
+            fileName: safeName,
+            mimeType,
+          }),
+        });
+        if (jsonRes.ok) {
+          relayData = (await jsonRes.json()) as { id?: string; url?: string };
+        }
+      }
+
+      if (!relayData?.url) {
         throw new Error('Relay returned empty download URL');
       }
 
-      const absoluteUrl = new URL(data.url, window.location.origin).href;
+      const absoluteUrl = new URL(relayData.url, window.location.origin).href;
       window.location.href = absoluteUrl;
       return;
     } catch {
@@ -192,8 +227,8 @@ export function installAndroidBlobDownloadInterceptor(): () => void {
         const res = await fetch(href);
         const blob = await res.blob();
         await downloadBlobForAndroidAndWeb(blob, fileName);
-      } catch (err) {
-        console.error('Failed to relay intercepted blob download:', err);
+      } catch {
+        // ignore expired blob link click
       }
     })();
   };

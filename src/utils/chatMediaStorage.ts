@@ -17,6 +17,7 @@ export interface StoredChatMedia {
   fileSize: number;
   dataUrl: string;
   previewDataUrl?: string;
+  isPreviewOnly?: boolean;
   totalChunks?: number;
   createdAt: number;
 }
@@ -77,7 +78,7 @@ function saveToLocalStorageCache(record: StoredChatMedia): void {
       record.dataUrl.length <= 1_250_000
         ? record
         : record.previewDataUrl
-        ? { ...record, dataUrl: record.previewDataUrl }
+        ? { ...record, dataUrl: record.previewDataUrl, isPreviewOnly: true }
         : record;
 
     if (payloadToStore.dataUrl.length > 1_650_000) return;

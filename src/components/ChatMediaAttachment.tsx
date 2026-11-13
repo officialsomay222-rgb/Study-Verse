@@ -56,13 +56,18 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
     }
 
     const syncItem = getCachedMediaSync(msg.mediaId);
-    if (syncItem) {
+    if (syncItem && !syncItem.isPreviewOnly) {
       setResolved(syncItem);
       setIsLoading(false);
       return;
     }
 
-    setIsLoading(true);
+    if (syncItem) {
+      setResolved(syncItem);
+      setIsLoading(false);
+    } else {
+      setIsLoading(true);
+    }
     resolveMediaFromIndexedDB({
       mediaId: msg.mediaId,
       chatId,

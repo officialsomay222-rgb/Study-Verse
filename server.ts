@@ -960,6 +960,42 @@ function sanitizeDownloadFileName(raw: unknown): string {
   return cleaned || "download";
 }
 
+function toAsciiHeaderFileName(name: string): string {
+  const ascii = name.replace(/[^\x20-\x7E]|["\\;]/g, "_").trim();
+  return ascii || "download";
+}
+
+function inferMimeTypeFromFileName(fileName: string, currentMime?: string): string {
+  const cleanMime = sanitizeShortText(currentMime, 120).split(";")[0].trim().toLowerCase();
+  if (
+    cleanMime &&
+    cleanMime !== "application/octet-stream" &&
+    /^[a-z0-9.+_-]+\/[a-z0-9.+_-]+$/i.test(cleanMime)
+  ) {
+    return cleanMime;
+  }
+  const ext = (fileName.split(".").pop() || "").toLowerCase();
+  if (ext === "pdf") return "application/pdf";
+  if (ext === "png") return "image/png";
+  if (ext === "jpg" || ext === "jpeg") return "image/jpeg";
+  if (ext === "webp") return "image/webp";
+  if (ext === "gif") return "image/gif";
+  if (ext === "svg") return "image/svg+xml";
+  if (ext === "mp4") return "video/mp4";
+  if (ext === "webm") return "video/webm";
+  if (ext === "mov") return "video/quicktime";
+  if (ext === "mp3") return "audio/mpeg";
+  if (ext === "wav") return "audio/wav";
+  if (ext === "m4a") return "audio/mp4";
+  if (ext === "ogg") return "audio/ogg";
+  if (ext === "json") return "application/json";
+  if (ext === "txt" || ext === "csv") return "text/plain; charset=utf-8";
+  if (ext === "zip") return "application/zip";
+  return cleanMime && /^[a-z0-9.+_-]+\/[a-z0-9.+_-]+$/i.test(cleanMime)
+    ? cleanMime
+    : "application/octet-stream";
+}
+
 function parseMultipartFormDataBuffer(
   bodyBuffer: Buffer,
   contentTypeHeader: string
@@ -1054,7 +1090,7 @@ app.post(
 
     let fileBuffer: Buffer | null = null;
     let fileName = "download";
-    let mimeType = "application/octet-stream";
+    let rawMimeType = "application/octet-stream";
 
     const contentType = String(req.headers["content-type"] || "").toLowerCase();
 
@@ -1070,7 +1106,7 @@ app.post(
         fileName = sanitizeDownloadFileName(parsed.fileName);
       }
       if (parsed.mimeType) {
-        mimeType = sanitizeShortText(parsed.mimeType, 120) || mimeType;
+        rawMimeType = parsed.mimeType;
       }
     } else if (req.body && typeof req.body === "object") {
       const bodyObj = req.body as {
@@ -1083,7 +1119,7 @@ app.post(
         const dataUrlMatch = rawBase64.match(/^data:([^;]+);base64,(.*)$/is);
         if (dataUrlMatch) {
           if (!bodyObj.mimeType && dataUrlMatch[1]) {
-            mimeType = sanitizeShortText(dataUrlMatch[1], 120) || mimeType;
+            rawMimeType = dataUrlMatch[1];
           }
           rawBase64 = dataUrlMatch[2];
         }
@@ -1100,7 +1136,7 @@ app.post(
         fileName = sanitizeDownloadFileName(bodyObj.fileName);
       }
       if (bodyObj.mimeType) {
-        mimeType = sanitizeShortText(bodyObj.mimeType, 120) || mimeType;
+        rawMimeType = bodyObj.mimeType;
       }
     }
 
@@ -1111,9 +1147,7 @@ app.post(
       return res.status(413).json({ error: "File exceeds 32MB relay limit" });
     }
 
-    if (mimeType === "application/octet-stream" && fileName.toLowerCase().endsWith(".pdf")) {
-      mimeType = "application/pdf";
-    }
+    const mimeType = inferMimeTypeFromFileName(fileName, rawMimeType);
 
     const id = crypto.randomBytes(8).toString("hex");
     downloadRelayCache.set(id, {
@@ -1147,12 +1181,13 @@ app.get("/api/download-relay", (req, res) => {
     typeof req.query.name === "string" && req.query.name.trim()
       ? sanitizeDownloadFileName(req.query.name)
       : sanitizeDownloadFileName(entry.fileName);
+  const asciiFileName = toAsciiHeaderFileName(requestedName);
 
   res.status(200);
-  res.setHeader("Content-Type", entry.mimeType || "application/octet-stream");
+  res.setHeader("Content-Type", inferMimeTypeFromFileName(requestedName, entry.mimeType));
   res.setHeader(
     "Content-Disposition",
-    `attachment; filename="${requestedName}"; filename*=UTF-8''${encodeURIComponent(requestedName)}`
+    `attachment; filename="${asciiFileName}"; filename*=UTF-8''${encodeURIComponent(requestedName)}`
   );
   res.setHeader("Content-Length", String(entry.buffer.length));
   res.setHeader("Cache-Control", "no-store");
