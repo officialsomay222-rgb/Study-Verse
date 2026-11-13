@@ -176,28 +176,25 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
 
   const messagesScrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const bottomSpacerRef = useRef<HTMLDivElement>(null);
 
   const { topSafePadding, bottomSafeOffset } = useSafeAreaOffsets(
     glassSettings?.navBarMode || 'auto'
   );
 
-  // Keep modal permanently pinned to fixed inset-0 (ZERO top/bottom white blanks when keyboard opens or cancels)
-  // while shifting ONLY the floating chatinput above the keyboard with an 8px gap.
+  // Keep EVERY component 100% static (header, background, messages, telemetry) inside fixed inset-0,
+  // and move ONLY chatinput via GPU translate3d to sit 8px above the soft keyboard.
   const baseViewportHeightRef = useRef<number>(
     typeof window !== 'undefined' ? window.innerHeight : 0
   );
   const recoveryTimersRef = useRef<number[]>([]);
   const [viewportMetrics, setViewportMetrics] = useState<{
-    vvOffsetTop: number;
-    keyboardOverlapPx: number;
-    vvHeight: number;
+    composerTranslateY: number;
     isKeyboardOpen: boolean;
-  }>(() => ({
-    vvOffsetTop: 0,
-    keyboardOverlapPx: 0,
-    vvHeight: typeof window !== 'undefined' ? window.innerHeight : 0,
+  }>({
+    composerTranslateY: 0,
     isKeyboardOpen: false,
-  }));
+  });
 
   const clearRecoveryTimers = useCallback(() => {
     recoveryTimersRef.current.forEach((id) => window.clearTimeout(id));
@@ -230,29 +227,31 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     const activeInputFocused = document.activeElement === inputRef.current;
     const kbOpen = totalShrink > 110 || (activeInputFocused && totalShrink > 70);
 
-    // If keyboard overlays the bottom without shrinking layoutH (iOS / WebView pan mode),
-    // compute exact overlap pixels; if resizes-content shrank layoutH, overlap is 0.
-    const rawOverlap = Math.max(0, Math.round(layoutH - vvH - vvOffsetTop));
-    const keyboardOverlapPx = kbOpen && rawOverlap > 24 ? rawOverlap : 0;
+    const spacerH = bottomSpacerRef.current?.offsetHeight || 16;
+    const kbOverlapFromBottom = Math.max(0, Math.round(layoutH - vvH - vvOffsetTop));
 
-    if (!kbOpen && vvH >= layoutH - 20) {
+    let composerTranslateY = 0;
+    if (kbOpen) {
+      if (kbOverlapFromBottom > 24) {
+        // overlays-content / pan mode: lift ONLY chatinput from its resting bottomSafeOffset to 8px above keyboard
+        composerTranslateY = -Math.max(0, kbOverlapFromBottom + 8 - spacerH);
+      } else {
+        // adjustResize fallback: layout bottom already sits at keyboard top; keep 8px gap instead of tall capsule offset
+        composerTranslateY = Math.max(0, spacerH - 8);
+      }
+    } else if (vvH >= layoutH - 20) {
       baseViewportHeightRef.current = Math.max(vvH, layoutH);
     }
 
     setViewportMetrics((prev) => {
-      const nextOffsetTop = kbOpen ? vvOffsetTop : 0;
       if (
-        prev.vvOffsetTop === nextOffsetTop &&
-        prev.keyboardOverlapPx === keyboardOverlapPx &&
-        prev.vvHeight === vvH &&
+        prev.composerTranslateY === composerTranslateY &&
         prev.isKeyboardOpen === kbOpen
       ) {
         return prev;
       }
       return {
-        vvOffsetTop: nextOffsetTop,
-        keyboardOverlapPx,
-        vvHeight: vvH,
+        composerTranslateY,
         isKeyboardOpen: kbOpen,
       };
     });
@@ -1699,7 +1698,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
 
     return (
       <div
-        className={`relative flex-1 flex flex-col h-full min-w-0 ${
+        className={`relative flex-1 flex flex-col h-full min-w-0 overflow-hidden ${
           isSuperProfile && !selectedUserId ? 'hidden md:flex' : 'flex'
         }`}
       >
@@ -1934,11 +1933,10 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
           </div>
         )}
 
-        {/* Owner-Only Collapsible Site Telemetry Strip (hidden when compact keyboard opens) */}
+        {/* Owner-Only Collapsible Site Telemetry Strip (stays static without bouncing when keyboard opens) */}
         {isSuperProfile &&
           selectedChatUser &&
-          showThreadTelemetry &&
-          (!viewportMetrics.isKeyboardOpen || viewportMetrics.vvHeight >= 520) && (
+          showThreadTelemetry && (
           <div
             className={`px-4 py-3 border-b grid grid-cols-2 sm:grid-cols-4 gap-3 text-[11px] shrink-0 ${
               isDark
@@ -2005,9 +2003,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
           className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-3.5 sm:px-6 pt-4"
           style={{
             WebkitOverflowScrolling: 'touch',
-            paddingBottom: viewportMetrics.isKeyboardOpen
-              ? `${viewportMetrics.keyboardOverlapPx + 80}px`
-              : `calc(${bottomSafeOffset} + 80px)`,
+            paddingBottom: `calc(${bottomSafeOffset} + 84px)`,
           }}
         >
           <div className="max-w-3xl mx-auto">
@@ -2202,18 +2198,16 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
           </div>
         </div>
 
-        {/* Jump to Latest Floating Button */}
-        {showScrollBottom && (
+        {/* Jump to Latest Floating Button (static when closed; hidden while keyboard lifts input) */}
+        {showScrollBottom && !viewportMetrics.isKeyboardOpen && (
           <button
             type="button"
             onClick={() => scrollMessagesToBottom(true)}
             aria-label="Scroll to latest message"
             style={{
-              bottom: viewportMetrics.isKeyboardOpen
-                ? `${viewportMetrics.keyboardOverlapPx + 76}px`
-                : `calc(${bottomSafeOffset} + 76px)`,
+              bottom: `calc(${bottomSafeOffset} + 76px)`,
             }}
-            className={`absolute right-4 z-20 w-10 h-10 rounded-full border flex items-center justify-center shadow-lg transition-transform active:scale-95 cursor-pointer ${
+            className={`absolute right-4 z-20 w-10 h-10 rounded-full border flex items-center justify-center shadow-lg active:scale-95 cursor-pointer ${
               isDark
                 ? 'bg-[#131C36]/95 border-white/15 text-white hover:bg-[#1B2749]'
                 : 'bg-white/95 border-gray-200 text-gray-800 hover:bg-gray-50'
@@ -2223,68 +2217,75 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
           </button>
         )}
 
-        {/* Floating Composer: ONLY chatinput moves up with 8px gap above keyboard & transparent outer wrapper */}
-        <div
-          className="pointer-events-none absolute inset-x-0 z-20 px-3 sm:px-6 pt-2 bg-transparent transition-[bottom] duration-150 ease-out"
-          style={{
-            bottom: `${viewportMetrics.keyboardOverlapPx}px`,
-            paddingBottom: viewportMetrics.isKeyboardOpen ? '8px' : bottomSafeOffset,
-          }}
-        >
-          {sendError && (
-            <div className="pointer-events-auto max-w-md mx-auto mb-2 px-3.5 py-2 rounded-2xl text-center text-xs font-semibold text-rose-300 bg-rose-950/90 border border-rose-500/35 backdrop-blur-md shadow-lg">
-              {sendError}
-            </div>
-          )}
-
-          <form
-            onSubmit={(e) => handleSend(e)}
-            className={`pointer-events-auto max-w-3xl mx-auto flex items-center gap-2 p-1.5 pl-4 rounded-[28px] backdrop-blur-2xl border transition-all ${
-              isDark
-                ? 'bg-[#0F172F]/82 border-white/16 shadow-[0_16px_42px_rgba(0,0,0,0.56),inset_0_1px_1px_rgba(255,255,255,0.14)] focus-within:border-indigo-400/60'
-                : 'bg-white/90 border-gray-200/95 shadow-[0_14px_34px_rgba(15,23,42,0.16),inset_0_1px_1px_rgba(255,255,255,0.95)] focus-within:border-indigo-400'
-            }`}
+        {/* Floating Composer: Static anchor + GPU-only translate3d on chatinput so NO other component bounces */}
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-3 sm:px-6 pt-2 bg-transparent">
+          <div
+            style={{
+              transform: `translate3d(0, ${viewportMetrics.composerTranslateY}px, 0)`,
+              transition: 'transform 110ms cubic-bezier(0.2, 0, 0, 1)',
+              willChange: 'transform',
+            }}
           >
-            <input
-              ref={inputRef}
-              type="text"
-              enterKeyHint="send"
-              maxLength={2000}
-              placeholder={
-                isSuperProfile
-                  ? `Message ${peerName}...`
-                  : hasUserName
-                  ? `Message ${peerName} privately...`
-                  : 'Set your name first to send a message...'
-              }
-              value={inputText}
-              onFocus={() => {
-                scheduleViewportSyncBurst();
-              }}
-              onBlur={() => {
-                scheduleViewportSyncBurst();
-              }}
-              onChange={(e) => setInputText(e.target.value)}
-              disabled={!isSuperProfile && !hasUserName}
-              className={`flex-1 bg-transparent py-2.5 text-sm focus:outline-none ${
+            {sendError && (
+              <div className="pointer-events-auto max-w-md mx-auto mb-2 px-3.5 py-2 rounded-2xl text-center text-xs font-semibold text-rose-300 bg-rose-950/90 border border-rose-500/35 backdrop-blur-md shadow-lg">
+                {sendError}
+              </div>
+            )}
+
+            <form
+              onSubmit={(e) => handleSend(e)}
+              className={`pointer-events-auto max-w-3xl mx-auto flex items-center gap-2 p-1.5 pl-4 rounded-[28px] backdrop-blur-2xl border ${
                 isDark
-                  ? 'text-white placeholder-gray-400'
-                  : 'text-gray-900 placeholder-gray-500'
+                  ? 'bg-[#0F172F]/82 border-white/16 shadow-[0_16px_42px_rgba(0,0,0,0.56),inset_0_1px_1px_rgba(255,255,255,0.14)] focus-within:border-indigo-400/60'
+                  : 'bg-white/90 border-gray-200/95 shadow-[0_14px_34px_rgba(15,23,42,0.16),inset_0_1px_1px_rgba(255,255,255,0.95)] focus-within:border-indigo-400'
               }`}
-            />
-            <button
-              type="submit"
-              disabled={
-                isSending ||
-                (!isSuperProfile && !hasUserName) ||
-                !inputText.trim()
-              }
-              aria-label="Send message"
-              className="min-w-[44px] min-h-[44px] rounded-full bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-[0_6px_18px_rgba(99,102,241,0.38)] active:scale-95 transition-all cursor-pointer"
             >
-              <Send size={17} />
-            </button>
-          </form>
+              <input
+                ref={inputRef}
+                type="text"
+                enterKeyHint="send"
+                maxLength={2000}
+                placeholder={
+                  isSuperProfile
+                    ? `Message ${peerName}...`
+                    : hasUserName
+                    ? `Message ${peerName} privately...`
+                    : 'Set your name first to send a message...'
+                }
+                value={inputText}
+                onFocus={() => {
+                  scheduleViewportSyncBurst();
+                }}
+                onBlur={() => {
+                  scheduleViewportSyncBurst();
+                }}
+                onChange={(e) => setInputText(e.target.value)}
+                disabled={!isSuperProfile && !hasUserName}
+                className={`flex-1 bg-transparent py-2.5 text-sm focus:outline-none ${
+                  isDark
+                    ? 'text-white placeholder-gray-400'
+                    : 'text-gray-900 placeholder-gray-500'
+                }`}
+              />
+              <button
+                type="submit"
+                disabled={
+                  isSending ||
+                  (!isSuperProfile && !hasUserName) ||
+                  !inputText.trim()
+                }
+                aria-label="Send message"
+                className="min-w-[44px] min-h-[44px] rounded-full bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-[0_6px_18px_rgba(99,102,241,0.38)] active:scale-95 transition-transform cursor-pointer"
+              >
+                <Send size={17} />
+              </button>
+            </form>
+          </div>
+          <div
+            ref={bottomSpacerRef}
+            style={{ height: bottomSafeOffset }}
+            aria-hidden="true"
+          />
         </div>
       </div>
     );
@@ -2303,9 +2304,6 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
           inputRef.current.blur();
           scheduleViewportSyncBurst();
         }
-      }}
-      style={{
-        paddingTop: viewportMetrics.vvOffsetTop > 0 ? `${viewportMetrics.vvOffsetTop}px` : undefined,
       }}
       className={`fixed inset-0 z-30 flex flex-col overflow-hidden overscroll-none ${bgSurface}`}
       role="dialog"
