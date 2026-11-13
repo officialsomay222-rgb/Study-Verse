@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { ChatMessage } from '../types';
 import {
-  createBlobUrlFromDataUrl,
+  createObjectUrlForMediaRecord,
   downloadChatMedia,
   formatFileSize,
   getCachedMediaSync,
@@ -20,7 +20,7 @@ import {
   resolveMediaFromIndexedDB,
   StoredChatMedia,
 } from '../utils/chatMediaStorage';
-import { isAndroidWebView } from '../utils/downloadHelper';
+import { isAndroidWebView, mediaSourceToBlob } from '../utils/downloadHelper';
 
 interface ChatMediaAttachmentProps {
   msg: ChatMessage;
@@ -40,6 +40,10 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
   const [resolved, setResolved] = useState<StoredChatMedia | null>(() =>
     getCachedMediaSync(msg.mediaId)
   );
+  const [displaySrc, setDisplaySrc] = useState<string>(() => {
+    const cached = getCachedMediaSync(msg.mediaId);
+    return cached?.previewDataUrl || cached?.dataUrl || msg.mediaUrl || '';
+  });
   const [isLoading, setIsLoading] = useState<boolean>(
     Boolean((msg.mediaId || msg.mediaUrl) && !getCachedMediaSync(msg.mediaId))
   );
@@ -56,7 +60,7 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
     }
 
     const syncItem = getCachedMediaSync(msg.mediaId);
-    if (syncItem && !syncItem.isPreviewOnly) {
+    if (syncItem && !syncItem.isPreviewOnly && (syncItem.blob || syncItem.dataUrl)) {
       setResolved(syncItem);
       setIsLoading(false);
       return;
@@ -68,6 +72,7 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
     } else {
       setIsLoading(true);
     }
+
     resolveMediaFromIndexedDB({
       mediaId: msg.mediaId,
       chatId,
@@ -100,6 +105,38 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
     onMediaLoaded,
   ]);
 
+  // Create lightweight object/stream URL only for renderable media (image/video/audio), and revoke cleanly
+  useEffect(() => {
+    let cancelled = false;
+    let createdObjectUrl: string | null = null;
+    const type = resolved?.mediaType || msg.mediaType || 'image';
+
+    if (type === 'file') {
+      setDisplaySrc('');
+      return;
+    }
+
+    void createObjectUrlForMediaRecord(resolved, msg.mediaUrl).then((res) => {
+      if (cancelled) {
+        if (res?.isObjectUrl && res.url) {
+          URL.revokeObjectURL(res.url);
+        }
+        return;
+      }
+      if (res?.isObjectUrl) {
+        createdObjectUrl = res.url;
+      }
+      setDisplaySrc(res?.url || resolved?.previewDataUrl || msg.mediaUrl || '');
+    });
+
+    return () => {
+      cancelled = true;
+      if (createdObjectUrl) {
+        URL.revokeObjectURL(createdObjectUrl);
+      }
+    };
+  }, [resolved, msg.mediaType, msg.mediaUrl]);
+
   useEffect(() => {
     return () => {
       if (pdfPreviewBlobUrl && pdfPreviewBlobUrl.startsWith('blob:')) {
@@ -111,7 +148,7 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
   if (!msg.mediaId && !msg.mediaUrl) return null;
 
   const effectiveType = resolved?.mediaType || msg.mediaType || 'image';
-  const effectiveSrc = resolved?.dataUrl || msg.mediaUrl || '';
+  const effectiveSrc = displaySrc || resolved?.previewDataUrl || msg.mediaUrl || '';
   const effectiveName = resolved?.fileName || msg.mediaName || 'attachment';
   const effectiveMime =
     resolved?.mimeType || msg.mediaMimeType || 'application/octet-stream';
@@ -121,6 +158,13 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
     extBadge === 'PDF' ||
     effectiveMime.toLowerCase().includes('pdf') ||
     effectiveName.toLowerCase().endsWith('.pdf');
+  const hasDownloadableSource = Boolean(
+    resolved?.blob ||
+      resolved?.serverFileUrl ||
+      resolved?.dataUrl ||
+      msg.mediaId ||
+      msg.mediaUrl
+  );
 
   const isDefaultCaption =
     !msg.text ||
@@ -132,24 +176,44 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
 
   const handleTriggerDownload = async (e?: React.MouseEvent) => {
     e?.stopPropagation();
-    if (!effectiveSrc || isDownloading) return;
+    if (!hasDownloadableSource || isDownloading) return;
     setIsDownloading(true);
     try {
-      await downloadChatMedia(effectiveSrc, effectiveName, effectiveMime);
+      await downloadChatMedia({
+        mediaId: msg.mediaId,
+        chatId,
+        blob: resolved?.blob,
+        dataUrl: resolved?.dataUrl || msg.mediaUrl,
+        fileName: effectiveName,
+        mimeType: effectiveMime,
+      });
     } finally {
       setIsDownloading(false);
     }
   };
 
-  const handleOpenPdfPreview = () => {
-    if (!effectiveSrc) return;
+  const handleOpenPdfPreview = async () => {
+    if (!hasDownloadableSource) return;
     if (isAndroidWebView()) {
       void handleTriggerDownload();
       return;
     }
-    const url = createBlobUrlFromDataUrl(effectiveSrc, 'application/pdf');
-    if (url) {
-      setPdfPreviewBlobUrl(url);
+    if (resolved?.blob instanceof Blob && resolved.blob.size > 0) {
+      setPdfPreviewBlobUrl(URL.createObjectURL(resolved.blob));
+      return;
+    }
+    if (resolved?.serverFileUrl) {
+      setPdfPreviewBlobUrl(resolved.serverFileUrl);
+      return;
+    }
+    const rawUrl = resolved?.dataUrl || msg.mediaUrl || '';
+    if (rawUrl) {
+      const blob = await mediaSourceToBlob(rawUrl, 'application/pdf');
+      if (blob) {
+        setPdfPreviewBlobUrl(URL.createObjectURL(blob));
+      } else {
+        setPdfPreviewBlobUrl(rawUrl);
+      }
     }
   };
 
@@ -294,12 +358,12 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
             </div>
           </div>
 
-          {effectiveSrc && (
+          {hasDownloadableSource && (
             <div className="flex items-center gap-1 shrink-0">
               {isPdf && (
                 <button
                   type="button"
-                  onClick={handleOpenPdfPreview}
+                  onClick={() => void handleOpenPdfPreview()}
                   title="Preview PDF"
                   className={`h-7 px-2.5 rounded-full text-[10.5px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
                     isMine

@@ -11,11 +11,17 @@ export function isAndroidWebView(): boolean {
   );
 }
 
+/**
+ * Lightweight synchronous converter ONLY for small data URLs (< 2MB).
+ * For anything larger, always use async `mediaSourceToBlob` / `fetch(dataUrl).blob()`
+ * so Chromium decodes in C++ off the JS main thread without freezing or OOM.
+ */
 export function dataUrlToBlob(
   dataUrl: string,
   fallbackMimeType = 'application/octet-stream'
 ): Blob | null {
   if (!dataUrl || typeof window === 'undefined') return null;
+  if (dataUrl.length > 3_000_000) return null;
   try {
     if (dataUrl.startsWith('data:')) {
       const commaIdx = dataUrl.indexOf(',');
@@ -41,14 +47,15 @@ export function dataUrlToBlob(
   }
 }
 
+/**
+ * Decodes any data:, blob:, or http(s): media URL into a native Blob asynchronously
+ * using the browser's C++ decoder (no UI freeze on 10MB–25MB files).
+ */
 export async function mediaSourceToBlob(
   src: string,
   fallbackMimeType = 'application/octet-stream'
 ): Promise<Blob | null> {
   if (!src) return null;
-  if (src.startsWith('data:')) {
-    return dataUrlToBlob(src, fallbackMimeType);
-  }
   try {
     const res = await fetch(src);
     if (!res.ok) return null;
@@ -58,6 +65,9 @@ export async function mediaSourceToBlob(
     }
     return blob;
   } catch {
+    if (src.startsWith('data:')) {
+      return dataUrlToBlob(src, fallbackMimeType);
+    }
     return null;
   }
 }
@@ -98,37 +108,105 @@ function inferMimeFromFilename(fileName: string, blobType: string): string {
   return cleanType || 'application/octet-stream';
 }
 
+function ensureFilenameExtension(fileName: string, mimeType: string): string {
+  const clean = (fileName || '').trim() || 'download';
+  const lastDot = clean.lastIndexOf('.');
+  if (lastDot > 0 && lastDot < clean.length - 1) {
+    return clean;
+  }
+  const m = mimeType.toLowerCase();
+  if (m.includes('pdf')) return `${clean}.pdf`;
+  if (m === 'image/png') return `${clean}.png`;
+  if (m === 'image/jpeg' || m === 'image/jpg') return `${clean}.jpg`;
+  if (m === 'image/webp') return `${clean}.webp`;
+  if (m === 'image/gif') return `${clean}.gif`;
+  if (m.startsWith('image/')) return `${clean}.png`;
+  if (m === 'video/mp4') return `${clean}.mp4`;
+  if (m.startsWith('video/')) return `${clean}.mp4`;
+  if (m === 'audio/mpeg') return `${clean}.mp3`;
+  if (m.startsWith('audio/')) return `${clean}.mp3`;
+  if (m === 'application/json') return `${clean}.json`;
+  if (m.startsWith('text/plain')) return `${clean}.txt`;
+  return clean;
+}
+
+export async function isServerUrlReachable(url: string): Promise<boolean> {
+  if (!url || typeof window === 'undefined') return false;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 1500);
+  try {
+    const res = await fetch(url, {
+      method: 'HEAD',
+      signal: controller.signal,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export async function triggerDirectServerDownload(
+  serverUrl: string,
+  fileName: string
+): Promise<boolean> {
+  if (!serverUrl || typeof window === 'undefined') return false;
+  const ok = await isServerUrlReachable(serverUrl);
+  if (!ok) return false;
+  const abs = new URL(serverUrl, window.location.origin).href;
+  if (isAndroidWebView()) {
+    window.location.href = abs;
+  } else {
+    triggerAnchorDownload(abs, fileName || 'download');
+  }
+  return true;
+}
+
 /**
  * Universal download helper for Android WebView & Web browsers:
- * - On Android WebView: POSTs the Blob to `/api/download-relay` to get an HTTP(S) URL
- *   with `Content-Disposition: attachment` so Android DownloadManager saves images/PDFs/files
- *   directly to Gallery / Downloads without leaving the current page.
- * - If relay fails while offline for PDFs: converts Blob via FileReader.readAsDataURL(blob)
- *   into a `data:application/pdf;base64,...` link so the Android built-in PDF viewer opens it.
- * - On standard browsers: creates a blob: URL and triggers `<a download>`.
+ * - On Android WebView:
+ *   1) If `directServerUrl` exists on server (verified via HEAD), navigates directly so zero MB enter JS RAM.
+ *   2) Otherwise POSTs raw binary (`FormData` or `application/octet-stream`) to `/api/download-relay`
+ *      and triggers Android DownloadManager with original filename + `Content-Disposition: attachment`.
+ *   3) Avoids base64 inflation on files > 3MB so WebView never OOM-crashes on 10MB–25MB PDFs.
+ * - On standard browsers: streams from `directServerUrl` or creates a zero-copy `blob:` URL `<a download>`.
  */
 export async function downloadBlobForAndroidAndWeb(
   blob: Blob,
-  fileName: string
+  fileName: string,
+  options?: { directServerUrl?: string }
 ): Promise<void> {
   if (typeof window === 'undefined' || !blob) return;
 
-  const safeName = (fileName || 'download').trim() || 'download';
-  const mimeType = inferMimeFromFilename(safeName, blob.type);
+  const rawName = (fileName || 'download').trim() || 'download';
+  const mimeType = inferMimeFromFilename(rawName, blob.type);
+  const safeName = ensureFilenameExtension(rawName, mimeType);
   const isPdf =
     mimeType === 'application/pdf' ||
     mimeType.toLowerCase().includes('pdf') ||
     safeName.toLowerCase().endsWith('.pdf');
 
   if (isAndroidWebView()) {
-    try {
-      const formData = new FormData();
-      formData.append('file', blob, safeName);
-      formData.append('fileName', safeName);
-      formData.append('mimeType', mimeType);
+    // 1. Zero-copy direct server download when binary file is already on /api/chat-media/file
+    if (options?.directServerUrl && navigator.onLine !== false) {
+      const triggered = await triggerDirectServerDownload(
+        options.directServerUrl,
+        safeName
+      );
+      if (triggered) return;
+    }
 
+    try {
       let relayData: { id?: string; url?: string } | null = null;
+
+      // 2. Multipart binary POST (zero base64 string allocation)
       try {
+        const formData = new FormData();
+        formData.append('file', blob, safeName);
+        formData.append('fileName', safeName);
+        formData.append('mimeType', mimeType);
+
         const response = await fetch('/api/download-relay', {
           method: 'POST',
           body: formData,
@@ -140,8 +218,29 @@ export async function downloadBlobForAndroidAndWeb(
         relayData = null;
       }
 
-      // Secondary JSON base64 relay attempt if FormData upload was blocked in WebView
+      // 3. Raw octet-stream binary POST fallback (still zero base64 allocation)
       if (!relayData?.url && navigator.onLine !== false) {
+        try {
+          const rawUrl = `/api/download-relay?name=${encodeURIComponent(safeName)}&mime=${encodeURIComponent(mimeType)}`;
+          const rawRes = await fetch(rawUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: blob,
+          });
+          if (rawRes.ok) {
+            relayData = (await rawRes.json()) as { id?: string; url?: string };
+          }
+        } catch {
+          relayData = null;
+        }
+      }
+
+      // 4. Tiny-file (<3MB) base64 JSON fallback only
+      if (
+        !relayData?.url &&
+        navigator.onLine !== false &&
+        blob.size <= 3 * 1024 * 1024
+      ) {
         const base64DataUrl = await blobToDataUrl(blob);
         const jsonRes = await fetch('/api/download-relay', {
           method: 'POST',
@@ -165,38 +264,40 @@ export async function downloadBlobForAndroidAndWeb(
       window.location.href = absoluteUrl;
       return;
     } catch {
-      // Relay failed (e.g. offline): PDF falls back to data:application/pdf;base64,...
-      if (isPdf) {
-        try {
-          let dataUrl = await blobToDataUrl(blob);
-          if (!dataUrl.startsWith('data:application/pdf')) {
-            const commaIdx = dataUrl.indexOf(',');
-            const payload = commaIdx !== -1 ? dataUrl.slice(commaIdx + 1) : '';
-            dataUrl = `data:application/pdf;base64,${payload}`;
-          }
-          triggerAnchorDownload(dataUrl, safeName);
-          return;
-        } catch {
-          // continue to blob fallback
-        }
-      } else {
-        try {
-          const dataUrl = await blobToDataUrl(blob);
-          if (dataUrl) {
+      // Offline / relay failed: use data:application/pdf ONLY for <= 6MB PDFs so WebView never OOMs
+      if (blob.size <= 6 * 1024 * 1024) {
+        if (isPdf) {
+          try {
+            let dataUrl = await blobToDataUrl(blob);
+            if (!dataUrl.startsWith('data:application/pdf')) {
+              const commaIdx = dataUrl.indexOf(',');
+              const payload = commaIdx !== -1 ? dataUrl.slice(commaIdx + 1) : '';
+              dataUrl = `data:application/pdf;base64,${payload}`;
+            }
             triggerAnchorDownload(dataUrl, safeName);
             return;
+          } catch {
+            // continue to blob fallback
           }
-        } catch {
-          // continue to blob fallback
+        } else if (blob.size <= 3 * 1024 * 1024) {
+          try {
+            const dataUrl = await blobToDataUrl(blob);
+            if (dataUrl) {
+              triggerAnchorDownload(dataUrl, safeName);
+              return;
+            }
+          } catch {
+            // continue to blob fallback
+          }
         }
       }
     }
   }
 
-  // Desktop / iOS / standard browser fallback
+  // Desktop / iOS / standard browser (zero-copy object URL)
   const blobUrl = URL.createObjectURL(blob);
   triggerAnchorDownload(blobUrl, safeName);
-  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 20_000);
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 25_000);
 }
 
 /**

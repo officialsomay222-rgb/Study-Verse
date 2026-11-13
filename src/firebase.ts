@@ -2,7 +2,6 @@ import { initializeApp, getApps } from 'firebase/app';
 import {
   initializeFirestore,
   getFirestore,
-  enableNetwork,
   doc,
   collection,
   query,
@@ -34,14 +33,14 @@ import { deleteChatMediaFromIndexedDB } from './utils/chatMediaStorage';
 export const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
 
 // Initialize Firestore targeting the configured multi-database ID.
-// Force HTTPS long-polling to prevent 10-second WebChannel stream stalls inside iframes & Android WebViews.
+// Use experimentalAutoDetectLongPolling (NOT forceLongPolling) to avoid Target ID collisions on Watch streams.
 function createFirestoreDb() {
   const databaseId = firebaseConfig.firestoreDatabaseId || undefined;
   try {
     return initializeFirestore(
       app,
       {
-        experimentalForceLongPolling: true,
+        experimentalAutoDetectLongPolling: true,
       },
       databaseId
     );
@@ -83,6 +82,15 @@ export function isTransientOfflineError(err: unknown): boolean {
   );
 }
 
+export function isTargetIdExistsError(err: unknown): boolean {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return code === 'already-exists' || msg.includes('target id already exists');
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
@@ -93,8 +101,8 @@ export function handleFirestoreError(
     operationType,
     path,
   };
-  if (isTransientOfflineError(error)) {
-    console.warn('Firestore transient offline state:', JSON.stringify(errInfo));
+  if (isTransientOfflineError(error) || isTargetIdExistsError(error)) {
+    console.warn('Firestore transient stream state:', JSON.stringify(errInfo));
     return errInfo;
   }
   console.error('Firestore Error:', JSON.stringify(errInfo));
@@ -110,42 +118,194 @@ async function safeGetDoc(
   } catch {
     // Cache miss — fetch from network
   }
-  try {
-    return await getDoc(ref);
-  } catch (err) {
-    if (isTransientOfflineError(err)) {
-      return null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await getDoc(ref);
+    } catch (err) {
+      if (isTargetIdExistsError(err) && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      if (isTransientOfflineError(err) || isTargetIdExistsError(err)) {
+        return null;
+      }
+      throw err;
     }
-    throw err;
   }
+  return null;
 }
 
 /**
- * Validates live Firestore connectivity from server on boot
+ * Reference-counted shared Firestore listener channel with teardown grace + self-healing recovery.
+ * Prevents React StrictMode / rapid view switches from tearing down & re-adding duplicate Target IDs.
+ */
+interface SharedChannelEntry<T> {
+  listeners: Set<{ onData: (data: T) => void; onError?: (err: unknown) => void }>;
+  hasValue: boolean;
+  lastValue: T | undefined;
+  teardownTimer: number | null;
+  retryTimer: number | null;
+  rawUnsub: (() => void) | null;
+}
+
+const sharedChannels = new Map<string, SharedChannelEntry<any>>();
+
+function subscribeSharedChannel<T>(
+  channelKey: string,
+  operationType: OperationType,
+  path: string,
+  attach: (
+    emitData: (val: T) => void,
+    emitError: (err: unknown) => void
+  ) => () => void,
+  onData: (val: T) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  let entry = sharedChannels.get(channelKey) as SharedChannelEntry<T> | undefined;
+
+  if (!entry) {
+    entry = {
+      listeners: new Set(),
+      hasValue: false,
+      lastValue: undefined,
+      teardownTimer: null,
+      retryTimer: null,
+      rawUnsub: null,
+    };
+    sharedChannels.set(channelKey, entry);
+  }
+
+  if (entry.teardownTimer !== null) {
+    window.clearTimeout(entry.teardownTimer);
+    entry.teardownTimer = null;
+  }
+
+  const sub = { onData, onError };
+  entry.listeners.add(sub);
+
+  if (entry.hasValue && entry.lastValue !== undefined) {
+    const cached = entry.lastValue;
+    queueMicrotask(() => {
+      if (entry?.listeners.has(sub)) {
+        sub.onData(cached);
+      }
+    });
+  }
+
+  const startUpstream = () => {
+    const current = sharedChannels.get(channelKey) as SharedChannelEntry<T> | undefined;
+    if (!current || current.listeners.size === 0 || current.rawUnsub) return;
+
+    const emitData = (val: T) => {
+      current.hasValue = true;
+      current.lastValue = val;
+      current.listeners.forEach((l) => {
+        try {
+          l.onData(val);
+        } catch {
+          // ignore subscriber callback exception
+        }
+      });
+    };
+
+    const emitError = (err: unknown) => {
+      handleFirestoreError(err, operationType, path);
+      if (isTargetIdExistsError(err) || isTransientOfflineError(err)) {
+        if (current.rawUnsub) {
+          try {
+            current.rawUnsub();
+          } catch {
+            // ignore
+          }
+          current.rawUnsub = null;
+        }
+        if (current.retryTimer === null && current.listeners.size > 0) {
+          current.retryTimer = window.setTimeout(() => {
+            current.retryTimer = null;
+            startUpstream();
+          }, 450);
+        }
+        return;
+      }
+      current.listeners.forEach((l) => l.onError?.(err));
+    };
+
+    try {
+      current.rawUnsub = attach(emitData, emitError);
+    } catch (err) {
+      emitError(err);
+    }
+  };
+
+  if (!entry.rawUnsub && entry.retryTimer === null) {
+    startUpstream();
+  }
+
+  return () => {
+    const current = sharedChannels.get(channelKey);
+    if (!current) return;
+    current.listeners.delete(sub);
+    if (current.listeners.size === 0 && current.teardownTimer === null) {
+      current.teardownTimer = window.setTimeout(() => {
+        const latest = sharedChannels.get(channelKey);
+        if (!latest || latest.listeners.size > 0) return;
+        if (latest.retryTimer !== null) {
+          window.clearTimeout(latest.retryTimer);
+          latest.retryTimer = null;
+        }
+        if (latest.rawUnsub) {
+          try {
+            latest.rawUnsub();
+          } catch {
+            // ignore
+          }
+          latest.rawUnsub = null;
+        }
+        sharedChannels.delete(channelKey);
+      }, 280);
+    }
+  };
+}
+
+let activeBootConnectionCheck: Promise<boolean> | null = null;
+
+/**
+ * Validates live Firestore connectivity from server on boot (deduplicated across StrictMode remounts)
  */
 export async function testFirestoreConnection(): Promise<boolean> {
-  try {
-    await enableNetwork(db).catch(() => {});
-    await getDocFromServer(doc(db, 'config', 'global'));
-    return true;
-  } catch (error) {
-    if (isTransientOfflineError(error)) {
-      await new Promise((r) => setTimeout(r, 1200));
-      try {
-        await getDocFromServer(doc(db, 'config', 'global'));
-        return true;
-      } catch (retryErr) {
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-          return false;
-        }
-        if (isTransientOfflineError(retryErr)) {
-          console.warn('Firestore connection deferred (network unreachable).');
-          return false;
+  if (activeBootConnectionCheck) {
+    return activeBootConnectionCheck;
+  }
+
+  activeBootConnectionCheck = (async () => {
+    try {
+      await getDocFromServer(doc(db, 'config', 'global'));
+      return true;
+    } catch (error) {
+      if (isTransientOfflineError(error) || isTargetIdExistsError(error)) {
+        await new Promise((r) => setTimeout(r, 1200));
+        try {
+          await getDocFromServer(doc(db, 'config', 'global'));
+          return true;
+        } catch (retryErr) {
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            return false;
+          }
+          if (isTransientOfflineError(retryErr) || isTargetIdExistsError(retryErr)) {
+            console.warn('Firestore connection deferred (network unreachable).');
+            return false;
+          }
         }
       }
+      return false;
+    } finally {
+      window.setTimeout(() => {
+        activeBootConnectionCheck = null;
+      }, 5000);
     }
-    return false;
-  }
+  })();
+
+  return activeBootConnectionCheck;
 }
 
 /**
@@ -188,27 +348,23 @@ export function subscribeToGlobalConfig(
   onData: (data: any) => void,
   onError?: (error: any) => void
 ) {
-  try {
-    const configRef = doc(db, 'config', 'global');
-    return onSnapshot(
-      configRef,
-      (snapshot) => {
-        if (snapshot.exists()) {
-          onData(snapshot.data());
-        } else {
-          onData(null);
-        }
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.GET, 'config/global');
-        onError?.(err);
-      }
-    );
-  } catch (err) {
-    handleFirestoreError(err, OperationType.GET, 'config/global');
-    onError?.(err);
-    return () => {};
-  }
+  return subscribeSharedChannel<any>(
+    'doc:config/global',
+    OperationType.GET,
+    'config/global',
+    (emitData, emitError) => {
+      const configRef = doc(db, 'config', 'global');
+      return onSnapshot(
+        configRef,
+        (snapshot) => {
+          emitData(snapshot.exists() ? snapshot.data() : null);
+        },
+        emitError
+      );
+    },
+    onData,
+    onError
+  );
 }
 
 /**
@@ -604,34 +760,34 @@ export function subscribeToAllChatUsers(
   onError?: (err: unknown) => void
 ) {
   const path = 'chat_users';
-  try {
-    const q = query(collection(db, 'chat_users'), limit(500));
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const list: ChatUserProfile[] = [];
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data() as Partial<ChatUserProfile>;
-          const uid = data?.userId || docSnap.id;
-          if (uid) {
-            const profile = mapDocToChatUserProfile(uid, data);
-            if (!isUnnamedOrBotVisitor(profile)) {
-              list.push(profile);
+  return subscribeSharedChannel<ChatUserProfile[]>(
+    'list:chat_users',
+    OperationType.LIST,
+    path,
+    (emitData, emitError) => {
+      const q = query(collection(db, 'chat_users'), limit(500));
+      return onSnapshot(
+        q,
+        (snapshot) => {
+          const list: ChatUserProfile[] = [];
+          snapshot.forEach((docSnap) => {
+            const data = docSnap.data() as Partial<ChatUserProfile>;
+            const uid = data?.userId || docSnap.id;
+            if (uid) {
+              const profile = mapDocToChatUserProfile(uid, data);
+              if (!isUnnamedOrBotVisitor(profile)) {
+                list.push(profile);
+              }
             }
-          }
-        });
-        onData(sortChatUsers(list));
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, path);
-        onError?.(err);
-      }
-    );
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, path);
-    onError?.(err);
-    return () => {};
-  }
+          });
+          emitData(sortChatUsers(list));
+        },
+        emitError
+      );
+    },
+    onData,
+    onError
+  );
 }
 
 /**
@@ -874,22 +1030,21 @@ export function subscribeToUserChatStatus(
   onError?: (err: unknown) => void
 ) {
   const path = `chat_users/${userId}`;
-  try {
-    return onSnapshot(
-      doc(db, 'chat_users', userId),
-      (snapshot) => {
-        onData(snapshot.exists() ? (snapshot.data() as ChatUserProfile) : null);
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.GET, path);
-        onError?.(err);
-      }
-    );
-  } catch (err) {
-    handleFirestoreError(err, OperationType.GET, path);
-    onError?.(err);
-    return () => {};
-  }
+  return subscribeSharedChannel<ChatUserProfile | null>(
+    `doc:${path}`,
+    OperationType.GET,
+    path,
+    (emitData, emitError) =>
+      onSnapshot(
+        doc(db, 'chat_users', userId),
+        (snapshot) => {
+          emitData(snapshot.exists() ? (snapshot.data() as ChatUserProfile) : null);
+        },
+        emitError
+      ),
+    onData,
+    onError
+  );
 }
 
 /**
@@ -901,34 +1056,34 @@ export function subscribeToChatMessages(
   onError?: (err: unknown) => void
 ) {
   const path = `chats/${chatId}/messages`;
-  try {
-    const q = query(
-      collection(db, 'chats', chatId, 'messages'),
-      orderBy('createdAt', 'asc'),
-      limit(150)
-    );
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const msgs: ChatMessage[] = [];
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data() as ChatMessage;
-          if (data && data.id && (data.text || data.mediaId)) {
-            msgs.push(data);
-          }
-        });
-        onData(msgs);
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, path);
-        onError?.(err);
-      }
-    );
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, path);
-    onError?.(err);
-    return () => {};
-  }
+  return subscribeSharedChannel<ChatMessage[]>(
+    `list:${path}`,
+    OperationType.LIST,
+    path,
+    (emitData, emitError) => {
+      const q = query(
+        collection(db, 'chats', chatId, 'messages'),
+        orderBy('createdAt', 'asc'),
+        limit(150)
+      );
+      return onSnapshot(
+        q,
+        (snapshot) => {
+          const msgs: ChatMessage[] = [];
+          snapshot.forEach((docSnap) => {
+            const data = docSnap.data() as ChatMessage;
+            if (data && data.id && (data.text || data.mediaId)) {
+              msgs.push(data);
+            }
+          });
+          emitData(msgs);
+        },
+        emitError
+      );
+    },
+    onData,
+    onError
+  );
 }
 
 /**

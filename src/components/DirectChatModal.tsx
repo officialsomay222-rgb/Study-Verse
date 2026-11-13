@@ -818,8 +818,8 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     const targetChatId = isSuperProfile ? activeChatId : myUserId;
     if (!targetChatId) return;
 
-    if (file.size > 20 * 1024 * 1024) {
-      setSendError('File must be under 20MB.');
+    if (file.size > 25 * 1024 * 1024) {
+      setSendError('File must be under 25MB.');
       return;
     }
 
@@ -2495,8 +2495,8 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                         <span>Attach File</span>
                         <span className="text-[10px] font-semibold opacity-85 tabular-nums">
                           {storageQuotaInfo && storageQuotaInfo.indexedDbUsedBytes > 0
-                            ? `${formatFileSize(storageQuotaInfo.indexedDbUsedBytes)} · Max 20 MB`
-                            : 'Max 20 MB'}
+                            ? `${formatFileSize(storageQuotaInfo.indexedDbUsedBytes)} · Max ${storageQuotaInfo.perFileMaxMB || 25} MB`
+                            : `Max ${storageQuotaInfo?.perFileMaxMB || 25} MB`}
                         </span>
                       </div>
 
@@ -2630,12 +2630,16 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                     </div>
                   ) : stagedMedia ? (
                     <div className="relative w-[40px] h-[40px] rounded-full shrink-0">
-                      {stagedMedia.mediaType === 'image' ? (
+                      {stagedMedia.mediaType === 'image' && (stagedMedia.previewDataUrl || stagedMedia.dataUrl || stagedMedia.serverFileUrl) ? (
                         <img
-                          src={stagedMedia.dataUrl}
+                          src={stagedMedia.previewDataUrl || stagedMedia.dataUrl || stagedMedia.serverFileUrl}
                           alt=""
                           className="w-[40px] h-[40px] rounded-full object-cover border-2 border-indigo-400/60 shadow-sm"
                         />
+                      ) : stagedMedia.mediaType === 'image' ? (
+                        <div className="w-[40px] h-[40px] rounded-full bg-indigo-500/20 border-2 border-indigo-400/50 text-indigo-300 flex items-center justify-center">
+                          <ImageIcon size={16} />
+                        </div>
                       ) : stagedMedia.mediaType === 'video' ? (
                         <div className="w-[40px] h-[40px] rounded-full bg-cyan-500/20 border-2 border-cyan-400/50 text-cyan-300 flex items-center justify-center">
                           <Film size={16} />

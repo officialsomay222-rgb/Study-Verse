@@ -806,7 +806,7 @@ app.post("/api/chat-users/purge-unnamed", (req, res) => {
 });
 
 // =========================================================================
-// Chat Media Relay for IndexedDB Media Storage (u_mwezhuoi_khdot8)
+// Chat Media Relay & Disk-Backed Binary Streaming (/api/chat-media)
 // =========================================================================
 interface RelayMediaItem {
   mediaId: string;
@@ -819,137 +819,123 @@ interface RelayMediaItem {
   createdAt: number;
 }
 
+interface BinaryMediaMeta {
+  mediaId: string;
+  chatId: string;
+  mediaType: "image" | "video" | "audio" | "file";
+  mimeType: string;
+  fileName: string;
+  fileSize: number;
+  filePath: string;
+  createdAt: number;
+}
+
+const CHAT_MEDIA_BINARY_DIR = path.join("/tmp", "studyverse_chat_media");
+const CHAT_MEDIA_BINARY_INDEX_PATH = path.join(
+  CHAT_MEDIA_BINARY_DIR,
+  "index.json"
+);
+const DOWNLOAD_RELAY_BINARY_DIR = path.join("/tmp", "studyverse_download_relay");
+
+try {
+  fs.mkdirSync(CHAT_MEDIA_BINARY_DIR, { recursive: true });
+} catch {
+  // ignore
+}
+
+try {
+  fs.mkdirSync(DOWNLOAD_RELAY_BINARY_DIR, { recursive: true });
+} catch {
+  // ignore
+}
+
 const chatMediaRelayMap = new Map<string, RelayMediaItem>();
+const chatMediaBinaryMap = new Map<string, BinaryMediaMeta>();
 
 function loadPersistedChatMedia(): void {
   try {
-    if (!fs.existsSync(CHAT_MEDIA_STORE_PATH)) return;
-    const raw = fs.readFileSync(CHAT_MEDIA_STORE_PATH, "utf8");
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) {
-      for (const item of parsed) {
-        if (item && typeof item.mediaId === "string" && typeof item.dataUrl === "string") {
-          chatMediaRelayMap.set(item.mediaId, item);
+    if (fs.existsSync(CHAT_MEDIA_STORE_PATH)) {
+      const raw = fs.readFileSync(CHAT_MEDIA_STORE_PATH, "utf8");
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (
+            item &&
+            typeof item.mediaId === "string" &&
+            typeof item.dataUrl === "string"
+          ) {
+            chatMediaRelayMap.set(item.mediaId, item);
+          }
         }
       }
     }
   } catch {
     // ignore corrupt cache file
   }
+
+  try {
+    if (fs.existsSync(CHAT_MEDIA_BINARY_INDEX_PATH)) {
+      const raw = fs.readFileSync(CHAT_MEDIA_BINARY_INDEX_PATH, "utf8");
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (
+            item &&
+            typeof item.mediaId === "string" &&
+            typeof item.filePath === "string" &&
+            fs.existsSync(item.filePath)
+          ) {
+            chatMediaBinaryMap.set(item.mediaId, item);
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt binary index file
+  }
 }
 
 function savePersistedChatMedia(): void {
   try {
-    // Persist recent items whose dataUrl is <= 8MB each so disk stays fast
+    // Persist recent items whose dataUrl is <= 2MB each so disk stays fast
     const serializable = Array.from(chatMediaRelayMap.values())
-      .filter((item) => item.dataUrl.length <= 8_500_000)
+      .filter((item) => item.dataUrl.length <= 2_500_000)
       .slice(-30);
-    fs.writeFileSync(CHAT_MEDIA_STORE_PATH, JSON.stringify(serializable), "utf8");
+    fs.writeFileSync(
+      CHAT_MEDIA_STORE_PATH,
+      JSON.stringify(serializable),
+      "utf8"
+    );
   } catch {
     // ignore disk write errors
   }
 }
 
+function saveBinaryMediaIndex(): void {
+  try {
+    const entries = Array.from(chatMediaBinaryMap.values()).slice(-60);
+    fs.writeFileSync(
+      CHAT_MEDIA_BINARY_INDEX_PATH,
+      JSON.stringify(entries),
+      "utf8"
+    );
+  } catch {
+    // ignore index write errors
+  }
+}
+
+function safeUnlinkFile(filePath?: string): void {
+  if (!filePath) return;
+  try {
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+  } catch {
+    // ignore
+  }
+}
+
 loadPersistedChatMedia();
-
-app.post("/api/chat-media", (req, res) => {
-  const { mediaId, chatId, mediaType, mimeType, fileName, fileSize, dataUrl, createdAt } =
-    req.body || {};
-  const cleanMediaId = typeof mediaId === "string" ? mediaId.trim() : "";
-  const cleanChatId = typeof chatId === "string" ? chatId.trim() : "";
-  if (
-    !/^[a-zA-Z0-9_-]{3,128}$/.test(cleanMediaId) ||
-    !/^[a-zA-Z0-9_-]{3,128}$/.test(cleanChatId)
-  ) {
-    return res.status(400).json({ success: false, error: "Invalid mediaId or chatId" });
-  }
-  if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:") || dataUrl.length > 32_000_000) {
-    return res.status(400).json({ success: false, error: "Invalid media payload" });
-  }
-
-  const validType =
-    mediaType === "image" || mediaType === "video" || mediaType === "audio" || mediaType === "file"
-      ? mediaType
-      : "file";
-
-  // Cap relay memory at 60 recent media items
-  if (chatMediaRelayMap.size >= 60 && !chatMediaRelayMap.has(cleanMediaId)) {
-    const oldestKey = chatMediaRelayMap.keys().next().value;
-    if (oldestKey) chatMediaRelayMap.delete(oldestKey);
-  }
-
-  chatMediaRelayMap.set(cleanMediaId, {
-    mediaId: cleanMediaId,
-    chatId: cleanChatId,
-    mediaType: validType,
-    mimeType: sanitizeShortText(mimeType, 100) || "application/octet-stream",
-    fileName: sanitizeShortText(fileName, 160) || "attachment",
-    fileSize: clampSafeInt(fileSize, 25_000_000) || 0,
-    dataUrl,
-    createdAt: typeof createdAt === "number" && createdAt > 0 ? createdAt : Date.now(),
-  });
-  savePersistedChatMedia();
-
-  return res.json({ success: true, mediaId: cleanMediaId });
-});
-
-app.get("/api/chat-media/:mediaId", (req, res) => {
-  const rawId = typeof req.params.mediaId === "string" ? req.params.mediaId.trim() : "";
-  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(rawId)) {
-    return res.status(400).json({ success: false, error: "Invalid mediaId" });
-  }
-  const item = chatMediaRelayMap.get(rawId);
-  if (!item) {
-    return res.status(404).json({ success: true, found: false });
-  }
-  return res.json({ success: true, found: true, media: item });
-});
-
-app.delete("/api/chat-media/by-chat/:chatId", (req, res) => {
-  const rawChatId = typeof req.params.chatId === "string" ? req.params.chatId.trim() : "";
-  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(rawChatId)) {
-    return res.status(400).json({ success: false, error: "Invalid chatId" });
-  }
-  for (const [k, v] of chatMediaRelayMap.entries()) {
-    if (v.chatId === rawChatId) {
-      chatMediaRelayMap.delete(k);
-    }
-  }
-  savePersistedChatMedia();
-  return res.json({ success: true });
-});
-
-// =========================================================================
-// Temporary Download Relay (/api/download-relay) for Android WebView DownloadManager
-// =========================================================================
-interface DownloadRelayEntry {
-  buffer: Buffer;
-  mimeType: string;
-  fileName: string;
-  createdAt: number;
-}
-
-declare global {
-  // eslint-disable-next-line no-var
-  var __downloadRelayCache: Map<string, DownloadRelayEntry> | undefined;
-}
-
-const DOWNLOAD_RELAY_TTL_MS = 2 * 60 * 1000; // 2 minutes
-
-const downloadRelayCache: Map<string, DownloadRelayEntry> =
-  globalThis.__downloadRelayCache ??
-  (globalThis.__downloadRelayCache = new Map<string, DownloadRelayEntry>());
-
-function cleanupDownloadRelayCache(): void {
-  const now = Date.now();
-  for (const [key, entry] of downloadRelayCache.entries()) {
-    if (!entry || now - entry.createdAt > DOWNLOAD_RELAY_TTL_MS) {
-      downloadRelayCache.delete(key);
-    }
-  }
-}
-
-setInterval(cleanupDownloadRelayCache, 60_000).unref?.();
 
 function sanitizeDownloadFileName(raw: unknown): string {
   const str = typeof raw === "string" ? raw : "";
@@ -965,8 +951,24 @@ function toAsciiHeaderFileName(name: string): string {
   return ascii || "download";
 }
 
-function inferMimeTypeFromFileName(fileName: string, currentMime?: string): string {
-  const cleanMime = sanitizeShortText(currentMime, 120).split(";")[0].trim().toLowerCase();
+function buildContentDispositionValue(
+  dispositionType: "attachment" | "inline",
+  requestedName: string
+): string {
+  const asciiFileName = toAsciiHeaderFileName(requestedName);
+  return asciiFileName === requestedName
+    ? `${dispositionType}; filename="${asciiFileName}"`
+    : `${dispositionType}; filename="${asciiFileName}"; filename*=UTF-8''${encodeURIComponent(requestedName)}`;
+}
+
+function inferMimeTypeFromFileName(
+  fileName: string,
+  currentMime?: string
+): string {
+  const cleanMime = sanitizeShortText(currentMime, 120)
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
   if (
     cleanMime &&
     cleanMime !== "application/octet-stream" &&
@@ -1003,11 +1005,14 @@ function parseMultipartFormDataBuffer(
   fileBuffer?: Buffer;
   fileName?: string;
   mimeType?: string;
+  fields: Record<string, string>;
 } {
-  const boundaryMatch = contentTypeHeader.match(/boundary=(?:"([^"]+)"|([^;\s]+))/i);
-  if (!boundaryMatch) return {};
+  const boundaryMatch = contentTypeHeader.match(
+    /boundary=(?:"([^"]+)"|([^;\s]+))/i
+  );
+  if (!boundaryMatch) return { fields: {} };
   const boundary = boundaryMatch[1] || boundaryMatch[2];
-  if (!boundary) return {};
+  if (!boundary) return { fields: {} };
 
   const delimiter = Buffer.from(`--${boundary}`);
   const headerSep = Buffer.from("\r\n\r\n");
@@ -1015,8 +1020,7 @@ function parseMultipartFormDataBuffer(
   let fileBuffer: Buffer | undefined;
   let fileName: string | undefined;
   let mimeType: string | undefined;
-  let fieldFileName: string | undefined;
-  let fieldMimeType: string | undefined;
+  const fields: Record<string, string> = {};
 
   let pos = bodyBuffer.indexOf(delimiter);
   while (pos !== -1) {
@@ -1036,7 +1040,9 @@ function parseMultipartFormDataBuffer(
 
     const headerEnd = bodyBuffer.indexOf(headerSep, headerOffset);
     if (headerEnd !== -1 && headerEnd < nextDelimiterPos) {
-      const headersRaw = bodyBuffer.subarray(headerOffset, headerEnd).toString("utf8");
+      const headersRaw = bodyBuffer
+        .subarray(headerOffset, headerEnd)
+        .toString("utf8");
       const contentStart = headerEnd + headerSep.length;
       let contentEnd = nextDelimiterPos;
       if (
@@ -1050,21 +1056,21 @@ function parseMultipartFormDataBuffer(
       const partData = bodyBuffer.subarray(contentStart, contentEnd);
       const nameMatch = headersRaw.match(/name="([^"]+)"/i);
       const dispFilenameMatch = headersRaw.match(/filename="([^"]*)"/i);
-      const partContentTypeMatch = headersRaw.match(/Content-Type:\s*([^\r\n;]+)/i);
+      const partContentTypeMatch = headersRaw.match(
+        /Content-Type:\s*([^\r\n;]+)/i
+      );
       const fieldName = nameMatch ? nameMatch[1] : "";
 
       if (fieldName === "file" || dispFilenameMatch) {
-        fileBuffer = Buffer.from(partData);
+        fileBuffer = partData;
         if (dispFilenameMatch && dispFilenameMatch[1]) {
           fileName = dispFilenameMatch[1];
         }
         if (partContentTypeMatch && partContentTypeMatch[1]) {
           mimeType = partContentTypeMatch[1].trim();
         }
-      } else if (fieldName === "fileName") {
-        fieldFileName = partData.toString("utf8").trim();
-      } else if (fieldName === "mimeType") {
-        fieldMimeType = partData.toString("utf8").trim();
+      } else if (fieldName) {
+        fields[fieldName] = partData.toString("utf8").trim();
       }
     }
 
@@ -1073,16 +1079,456 @@ function parseMultipartFormDataBuffer(
 
   return {
     fileBuffer,
-    fileName: fieldFileName || fileName,
-    mimeType: fieldMimeType || mimeType,
+    fileName: fields.fileName || fileName,
+    mimeType: fields.mimeType || mimeType,
+    fields,
   };
 }
+
+// Raw binary upload endpoint for chat media/documents (up to 25MB with zero base64 JSON inflation)
+app.post(
+  "/api/chat-media/binary",
+  express.raw({
+    type: (req) => {
+      const ct = String(req.headers["content-type"] || "").toLowerCase();
+      return (
+        ct.includes("multipart/form-data") ||
+        ct.includes("application/octet-stream")
+      );
+    },
+    limit: "35mb",
+  }),
+  (req, res) => {
+    const contentType = String(req.headers["content-type"] || "").toLowerCase();
+    let fileBuffer: Buffer | undefined;
+    let rawMediaId = "";
+    let rawChatId = "";
+    let rawMediaType = "";
+    let rawFileName = "attachment";
+    let rawMimeType = "application/octet-stream";
+    let rawCreatedAt = Date.now();
+
+    if (contentType.includes("multipart/form-data") && Buffer.isBuffer(req.body)) {
+      const parsed = parseMultipartFormDataBuffer(
+        req.body,
+        String(req.headers["content-type"] || "")
+      );
+      fileBuffer = parsed.fileBuffer;
+      rawMediaId = parsed.fields.mediaId || "";
+      rawChatId = parsed.fields.chatId || "";
+      rawMediaType = parsed.fields.mediaType || "";
+      rawFileName = parsed.fileName || "attachment";
+      rawMimeType = parsed.mimeType || "application/octet-stream";
+      if (parsed.fields.createdAt) {
+        const ts = Number(parsed.fields.createdAt);
+        if (Number.isFinite(ts) && ts > 0) rawCreatedAt = ts;
+      }
+    } else if (Buffer.isBuffer(req.body)) {
+      fileBuffer = req.body;
+      rawMediaId =
+        typeof req.query.mediaId === "string" ? req.query.mediaId : "";
+      rawChatId = typeof req.query.chatId === "string" ? req.query.chatId : "";
+      rawMediaType =
+        typeof req.query.mediaType === "string" ? req.query.mediaType : "";
+      rawFileName =
+        typeof req.query.fileName === "string"
+          ? req.query.fileName
+          : "attachment";
+      rawMimeType =
+        typeof req.query.mimeType === "string"
+          ? req.query.mimeType
+          : "application/octet-stream";
+    }
+
+    const cleanMediaId = rawMediaId.trim();
+    const cleanChatId = rawChatId.trim();
+    if (
+      !/^[a-zA-Z0-9_-]{3,128}$/.test(cleanMediaId) ||
+      !/^[a-zA-Z0-9_-]{3,128}$/.test(cleanChatId)
+    ) {
+      return res
+        .status(400)
+        .json({ success: false, error: "Invalid mediaId or chatId" });
+    }
+    if (!fileBuffer || fileBuffer.length === 0) {
+      return res
+        .status(400)
+        .json({ success: false, error: "Missing or empty binary file" });
+    }
+    if (fileBuffer.length > 26 * 1024 * 1024) {
+      return res
+        .status(413)
+        .json({ success: false, error: "File exceeds 25MB limit" });
+    }
+
+    const validType =
+      rawMediaType === "image" ||
+      rawMediaType === "video" ||
+      rawMediaType === "audio" ||
+      rawMediaType === "file"
+        ? rawMediaType
+        : "file";
+    const fileName = sanitizeDownloadFileName(rawFileName);
+    const mimeType = inferMimeTypeFromFileName(fileName, rawMimeType);
+
+    // Cap stored binary files on /tmp to 40 items to avoid exhausting container disk
+    if (
+      chatMediaBinaryMap.size >= 40 &&
+      !chatMediaBinaryMap.has(cleanMediaId)
+    ) {
+      const oldestKey = chatMediaBinaryMap.keys().next().value;
+      if (oldestKey) {
+        const oldest = chatMediaBinaryMap.get(oldestKey);
+        safeUnlinkFile(oldest?.filePath);
+        chatMediaBinaryMap.delete(oldestKey);
+      }
+    }
+
+    const filePath = path.join(CHAT_MEDIA_BINARY_DIR, `${cleanMediaId}.bin`);
+    try {
+      fs.writeFileSync(filePath, fileBuffer);
+    } catch {
+      return res
+        .status(500)
+        .json({ success: false, error: "Failed to persist media file" });
+    }
+
+    const meta: BinaryMediaMeta = {
+      mediaId: cleanMediaId,
+      chatId: cleanChatId,
+      mediaType: validType,
+      mimeType,
+      fileName,
+      fileSize: fileBuffer.length,
+      filePath,
+      createdAt: rawCreatedAt,
+    };
+    chatMediaBinaryMap.set(cleanMediaId, meta);
+    saveBinaryMediaIndex();
+
+    return res.json({
+      success: true,
+      mediaId: cleanMediaId,
+      downloadUrl: `/api/chat-media/file/${encodeURIComponent(cleanMediaId)}/${encodeURIComponent(fileName)}`,
+    });
+  }
+);
+
+function serveChatMediaBinaryFile(
+  req: express.Request,
+  res: express.Response,
+  rawMediaId: string,
+  rawRequestedName?: string
+) {
+  const cleanId = rawMediaId.trim();
+  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
+    return res.status(400).json({ error: "Invalid mediaId" });
+  }
+
+  const binaryMeta = chatMediaBinaryMap.get(cleanId);
+  if (binaryMeta && fs.existsSync(binaryMeta.filePath)) {
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(binaryMeta.filePath);
+    } catch {
+      return res.status(404).json({ error: "Media file not found" });
+    }
+
+    const totalSize = stat.size;
+    const finalName =
+      rawRequestedName && rawRequestedName.trim()
+        ? sanitizeDownloadFileName(rawRequestedName)
+        : sanitizeDownloadFileName(binaryMeta.fileName);
+    const mimeType = inferMimeTypeFromFileName(finalName, binaryMeta.mimeType);
+    const isDownload =
+      req.query.download === "1" || req.query.download === "true";
+
+    res.setHeader("Content-Type", mimeType);
+    res.setHeader("Accept-Ranges", "bytes");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    if (isDownload) {
+      res.setHeader(
+        "Content-Disposition",
+        buildContentDispositionValue("attachment", finalName)
+      );
+    } else {
+      res.setHeader(
+        "Content-Disposition",
+        buildContentDispositionValue("inline", finalName)
+      );
+    }
+
+    const rangeHeader = req.headers.range;
+    if (rangeHeader && typeof rangeHeader === "string" && req.method !== "HEAD") {
+      const match = rangeHeader.match(/bytes=(\d*)-(\d*)/i);
+      if (match) {
+        const start = match[1] ? parseInt(match[1], 10) : 0;
+        const end = match[2]
+          ? Math.min(parseInt(match[2], 10), totalSize - 1)
+          : totalSize - 1;
+        if (
+          Number.isFinite(start) &&
+          Number.isFinite(end) &&
+          start >= 0 &&
+          start <= end &&
+          end < totalSize
+        ) {
+          res.status(206);
+          res.setHeader(
+            "Content-Range",
+            `bytes ${start}-${end}/${totalSize}`
+          );
+          res.setHeader("Content-Length", String(end - start + 1));
+          const stream = fs.createReadStream(binaryMeta.filePath, {
+            start,
+            end,
+          });
+          stream.on("error", () => {
+            if (!res.headersSent) res.status(500).end();
+            else res.end();
+          });
+          return stream.pipe(res);
+        }
+      }
+    }
+
+    res.status(200);
+    res.setHeader("Content-Length", String(totalSize));
+    if (req.method === "HEAD") {
+      return res.end();
+    }
+    const stream = fs.createReadStream(binaryMeta.filePath);
+    stream.on("error", () => {
+      if (!res.headersSent) res.status(500).end();
+      else res.end();
+    });
+    return stream.pipe(res);
+  }
+
+  // Fallback for legacy JSON-uploaded media items in chatMediaRelayMap
+  const legacyItem = chatMediaRelayMap.get(cleanId);
+  if (legacyItem && legacyItem.dataUrl) {
+    const commaIdx = legacyItem.dataUrl.indexOf(",");
+    if (commaIdx !== -1) {
+      const header = legacyItem.dataUrl.slice(0, commaIdx);
+      const payload = legacyItem.dataUrl.slice(commaIdx + 1);
+      const buf = /;base64/i.test(header)
+        ? Buffer.from(payload, "base64")
+        : Buffer.from(decodeURIComponent(payload), "utf8");
+      const finalName =
+        rawRequestedName && rawRequestedName.trim()
+          ? sanitizeDownloadFileName(rawRequestedName)
+          : sanitizeDownloadFileName(legacyItem.fileName);
+      const mimeType = inferMimeTypeFromFileName(finalName, legacyItem.mimeType);
+      const isDownload =
+        req.query.download === "1" || req.query.download === "true";
+
+      res.status(200);
+      res.setHeader("Content-Type", mimeType);
+      res.setHeader("Content-Length", String(buf.length));
+      res.setHeader("Cache-Control", "public, max-age=3600");
+      res.setHeader(
+        "Content-Disposition",
+        buildContentDispositionValue(
+          isDownload ? "attachment" : "inline",
+          finalName
+        )
+      );
+      if (req.method === "HEAD") {
+        return res.end();
+      }
+      return res.send(buf);
+    }
+  }
+
+  return res.status(404).json({ error: "Media file not found" });
+}
+
+app.head("/api/chat-media/file/:mediaId/:fileName", (req, res) => {
+  return serveChatMediaBinaryFile(
+    req,
+    res,
+    String(req.params.mediaId || ""),
+    typeof req.params.fileName === "string" ? req.params.fileName : undefined
+  );
+});
+
+app.get("/api/chat-media/file/:mediaId/:fileName", (req, res) => {
+  return serveChatMediaBinaryFile(
+    req,
+    res,
+    String(req.params.mediaId || ""),
+    typeof req.params.fileName === "string" ? req.params.fileName : undefined
+  );
+});
+
+app.head("/api/chat-media/file/:mediaId", (req, res) => {
+  return serveChatMediaBinaryFile(req, res, String(req.params.mediaId || ""));
+});
+
+app.get("/api/chat-media/file/:mediaId", (req, res) => {
+  return serveChatMediaBinaryFile(req, res, String(req.params.mediaId || ""));
+});
+
+app.post("/api/chat-media", (req, res) => {
+  const {
+    mediaId,
+    chatId,
+    mediaType,
+    mimeType,
+    fileName,
+    fileSize,
+    dataUrl,
+    createdAt,
+  } = req.body || {};
+  const cleanMediaId = typeof mediaId === "string" ? mediaId.trim() : "";
+  const cleanChatId = typeof chatId === "string" ? chatId.trim() : "";
+  if (
+    !/^[a-zA-Z0-9_-]{3,128}$/.test(cleanMediaId) ||
+    !/^[a-zA-Z0-9_-]{3,128}$/.test(cleanChatId)
+  ) {
+    return res
+      .status(400)
+      .json({ success: false, error: "Invalid mediaId or chatId" });
+  }
+  if (
+    typeof dataUrl !== "string" ||
+    !dataUrl.startsWith("data:") ||
+    dataUrl.length > 32_000_000
+  ) {
+    return res
+      .status(400)
+      .json({ success: false, error: "Invalid media payload" });
+  }
+
+  const validType =
+    mediaType === "image" ||
+    mediaType === "video" ||
+    mediaType === "audio" ||
+    mediaType === "file"
+      ? mediaType
+      : "file";
+
+  // Cap relay memory at 30 recent small media items
+  if (chatMediaRelayMap.size >= 30 && !chatMediaRelayMap.has(cleanMediaId)) {
+    const oldestKey = chatMediaRelayMap.keys().next().value;
+    if (oldestKey) chatMediaRelayMap.delete(oldestKey);
+  }
+
+  chatMediaRelayMap.set(cleanMediaId, {
+    mediaId: cleanMediaId,
+    chatId: cleanChatId,
+    mediaType: validType,
+    mimeType: sanitizeShortText(mimeType, 100) || "application/octet-stream",
+    fileName: sanitizeShortText(fileName, 160) || "attachment",
+    fileSize: clampSafeInt(fileSize, 26_000_000) || 0,
+    dataUrl,
+    createdAt:
+      typeof createdAt === "number" && createdAt > 0 ? createdAt : Date.now(),
+  });
+  savePersistedChatMedia();
+
+  return res.json({ success: true, mediaId: cleanMediaId });
+});
+
+app.get("/api/chat-media/:mediaId", (req, res) => {
+  const rawId =
+    typeof req.params.mediaId === "string" ? req.params.mediaId.trim() : "";
+  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(rawId)) {
+    return res.status(400).json({ success: false, error: "Invalid mediaId" });
+  }
+  const binaryMeta = chatMediaBinaryMap.get(rawId);
+  if (binaryMeta && fs.existsSync(binaryMeta.filePath)) {
+    return res.json({
+      success: true,
+      found: true,
+      media: {
+        mediaId: binaryMeta.mediaId,
+        chatId: binaryMeta.chatId,
+        mediaType: binaryMeta.mediaType,
+        mimeType: binaryMeta.mimeType,
+        fileName: binaryMeta.fileName,
+        fileSize: binaryMeta.fileSize,
+        createdAt: binaryMeta.createdAt,
+        binaryUrl: `/api/chat-media/file/${encodeURIComponent(binaryMeta.mediaId)}/${encodeURIComponent(binaryMeta.fileName)}`,
+      },
+    });
+  }
+  const item = chatMediaRelayMap.get(rawId);
+  if (!item) {
+    return res.status(404).json({ success: true, found: false });
+  }
+  return res.json({ success: true, found: true, media: item });
+});
+
+app.delete("/api/chat-media/by-chat/:chatId", (req, res) => {
+  const rawChatId =
+    typeof req.params.chatId === "string" ? req.params.chatId.trim() : "";
+  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(rawChatId)) {
+    return res.status(400).json({ success: false, error: "Invalid chatId" });
+  }
+  for (const [k, v] of chatMediaRelayMap.entries()) {
+    if (v.chatId === rawChatId) {
+      chatMediaRelayMap.delete(k);
+    }
+  }
+  for (const [k, v] of chatMediaBinaryMap.entries()) {
+    if (v.chatId === rawChatId) {
+      safeUnlinkFile(v.filePath);
+      chatMediaBinaryMap.delete(k);
+    }
+  }
+  savePersistedChatMedia();
+  saveBinaryMediaIndex();
+  return res.json({ success: true });
+});
+
+// =========================================================================
+// Temporary Download Relay (/api/download-relay) for Android WebView DownloadManager
+// =========================================================================
+interface DownloadRelayEntry {
+  buffer?: Buffer;
+  filePath?: string;
+  byteLength: number;
+  mimeType: string;
+  fileName: string;
+  createdAt: number;
+}
+
+declare global {
+  // eslint-disable-next-line no-var
+  var __downloadRelayCache: Map<string, DownloadRelayEntry> | undefined;
+}
+
+const DOWNLOAD_RELAY_TTL_MS = 2 * 60 * 1000; // 2 minutes
+const DOWNLOAD_RELAY_MEMORY_THRESHOLD = 1.5 * 1024 * 1024; // Files > 1.5MB spill directly to /tmp disk
+
+const downloadRelayCache: Map<string, DownloadRelayEntry> =
+  globalThis.__downloadRelayCache ??
+  (globalThis.__downloadRelayCache = new Map<string, DownloadRelayEntry>());
+
+function cleanupDownloadRelayCache(): void {
+  const now = Date.now();
+  for (const [key, entry] of downloadRelayCache.entries()) {
+    if (!entry || now - entry.createdAt > DOWNLOAD_RELAY_TTL_MS) {
+      safeUnlinkFile(entry?.filePath);
+      downloadRelayCache.delete(key);
+    }
+  }
+}
+
+setInterval(cleanupDownloadRelayCache, 60_000).unref?.();
 
 app.post(
   "/api/download-relay",
   express.raw({
-    type: (req) =>
-      Boolean(req.headers["content-type"]?.toLowerCase().includes("multipart/form-data")),
+    type: (req) => {
+      const ct = String(req.headers["content-type"] || "").toLowerCase();
+      return (
+        ct.includes("multipart/form-data") ||
+        ct.includes("application/octet-stream")
+      );
+    },
     limit: "35mb",
   }),
   (req, res) => {
@@ -1094,7 +1540,10 @@ app.post(
 
     const contentType = String(req.headers["content-type"] || "").toLowerCase();
 
-    if (contentType.includes("multipart/form-data") && Buffer.isBuffer(req.body)) {
+    if (
+      contentType.includes("multipart/form-data") &&
+      Buffer.isBuffer(req.body)
+    ) {
       const parsed = parseMultipartFormDataBuffer(
         req.body,
         String(req.headers["content-type"] || "")
@@ -1108,13 +1557,29 @@ app.post(
       if (parsed.mimeType) {
         rawMimeType = parsed.mimeType;
       }
+    } else if (
+      contentType.includes("application/octet-stream") &&
+      Buffer.isBuffer(req.body)
+    ) {
+      if (req.body.length > 0) {
+        fileBuffer = req.body;
+      }
+      if (typeof req.query.name === "string" && req.query.name.trim()) {
+        fileName = sanitizeDownloadFileName(req.query.name);
+      }
+      if (typeof req.query.mime === "string" && req.query.mime.trim()) {
+        rawMimeType = req.query.mime;
+      }
     } else if (req.body && typeof req.body === "object") {
       const bodyObj = req.body as {
         base64?: string;
         fileName?: string;
         mimeType?: string;
       };
-      if (typeof bodyObj.base64 === "string" && bodyObj.base64.trim().length > 0) {
+      if (
+        typeof bodyObj.base64 === "string" &&
+        bodyObj.base64.trim().length > 0
+      ) {
         let rawBase64 = bodyObj.base64.trim();
         const dataUrlMatch = rawBase64.match(/^data:([^;]+);base64,(.*)$/is);
         if (dataUrlMatch) {
@@ -1148,26 +1613,55 @@ app.post(
     }
 
     const mimeType = inferMimeTypeFromFileName(fileName, rawMimeType);
-
     const id = crypto.randomBytes(8).toString("hex");
-    downloadRelayCache.set(id, {
-      buffer: fileBuffer,
-      mimeType,
-      fileName,
-      createdAt: Date.now(),
-    });
+    const byteLength = fileBuffer.length;
+
+    if (byteLength > DOWNLOAD_RELAY_MEMORY_THRESHOLD) {
+      const diskPath = path.join(DOWNLOAD_RELAY_BINARY_DIR, `${id}.bin`);
+      try {
+        fs.writeFileSync(diskPath, fileBuffer);
+        downloadRelayCache.set(id, {
+          filePath: diskPath,
+          byteLength,
+          mimeType,
+          fileName,
+          createdAt: Date.now(),
+        });
+      } catch {
+        downloadRelayCache.set(id, {
+          buffer: fileBuffer,
+          byteLength,
+          mimeType,
+          fileName,
+          createdAt: Date.now(),
+        });
+      }
+    } else {
+      downloadRelayCache.set(id, {
+        buffer: fileBuffer,
+        byteLength,
+        mimeType,
+        fileName,
+        createdAt: Date.now(),
+      });
+    }
 
     return res.json({
       id,
-      url: `/api/download-relay?id=${id}&name=${encodeURIComponent(fileName)}`,
+      url: `/api/download-relay/${id}/${encodeURIComponent(fileName)}`,
     });
   }
 );
 
-app.get("/api/download-relay", (req, res) => {
+function serveDownloadRelayResponse(
+  req: express.Request,
+  res: express.Response,
+  rawId: string,
+  rawRequestedName?: string
+) {
   cleanupDownloadRelayCache();
 
-  const id = typeof req.query.id === "string" ? req.query.id.trim() : "";
+  const id = rawId.trim();
   if (!/^[a-zA-Z0-9_-]{4,64}$/.test(id)) {
     return res.status(400).json({ error: "Invalid download relay id" });
   }
@@ -1178,21 +1672,68 @@ app.get("/api/download-relay", (req, res) => {
   }
 
   const requestedName =
-    typeof req.query.name === "string" && req.query.name.trim()
-      ? sanitizeDownloadFileName(req.query.name)
+    rawRequestedName && rawRequestedName.trim()
+      ? sanitizeDownloadFileName(rawRequestedName)
       : sanitizeDownloadFileName(entry.fileName);
-  const asciiFileName = toAsciiHeaderFileName(requestedName);
 
   res.status(200);
-  res.setHeader("Content-Type", inferMimeTypeFromFileName(requestedName, entry.mimeType));
+  res.setHeader(
+    "Content-Type",
+    inferMimeTypeFromFileName(requestedName, entry.mimeType)
+  );
   res.setHeader(
     "Content-Disposition",
-    `attachment; filename="${asciiFileName}"; filename*=UTF-8''${encodeURIComponent(requestedName)}`
+    buildContentDispositionValue("attachment", requestedName)
   );
-  res.setHeader("Content-Length", String(entry.buffer.length));
+  res.setHeader("Content-Length", String(entry.byteLength));
   res.setHeader("Cache-Control", "no-store");
 
-  return res.send(entry.buffer);
+  if (req.method === "HEAD") {
+    return res.end();
+  }
+
+  if (entry.filePath && fs.existsSync(entry.filePath)) {
+    const stream = fs.createReadStream(entry.filePath);
+    stream.on("error", () => {
+      if (!res.headersSent) res.status(500).end();
+      else res.end();
+    });
+    return stream.pipe(res);
+  }
+
+  if (entry.buffer) {
+    return res.send(entry.buffer);
+  }
+
+  return res.status(404).json({ error: "Download payload unavailable" });
+}
+
+app.head("/api/download-relay/:id/:fileName", (req, res) => {
+  const id = typeof req.params.id === "string" ? req.params.id : "";
+  const fileNameParam =
+    typeof req.params.fileName === "string" ? req.params.fileName : undefined;
+  return serveDownloadRelayResponse(req, res, id, fileNameParam);
+});
+
+app.get("/api/download-relay/:id/:fileName", (req, res) => {
+  const id = typeof req.params.id === "string" ? req.params.id : "";
+  const fileNameParam =
+    typeof req.params.fileName === "string" ? req.params.fileName : undefined;
+  return serveDownloadRelayResponse(req, res, id, fileNameParam);
+});
+
+app.head("/api/download-relay", (req, res) => {
+  const id = typeof req.query.id === "string" ? req.query.id : "";
+  const nameQuery =
+    typeof req.query.name === "string" ? req.query.name : undefined;
+  return serveDownloadRelayResponse(req, res, id, nameQuery);
+});
+
+app.get("/api/download-relay", (req, res) => {
+  const id = typeof req.query.id === "string" ? req.query.id : "";
+  const nameQuery =
+    typeof req.query.name === "string" ? req.query.name : undefined;
+  return serveDownloadRelayResponse(req, res, id, nameQuery);
 });
 
 // =========================================================================
