@@ -17,7 +17,10 @@ function readLocalStats(): LocalVisitStats {
     if (raw) {
       const parsed = JSON.parse(raw);
       return {
-        visitCount: typeof parsed.visitCount === 'number' && parsed.visitCount > 0 ? parsed.visitCount : 0,
+        visitCount:
+          typeof parsed.visitCount === 'number' && parsed.visitCount > 0
+            ? parsed.visitCount
+            : 0,
         totalTimeSpentSec:
           typeof parsed.totalTimeSpentSec === 'number' && parsed.totalTimeSpentSec >= 0
             ? parsed.totalTimeSpentSec
@@ -38,6 +41,47 @@ function writeLocalStats(stats: LocalVisitStats): void {
   }
 }
 
+/**
+ * Detects automated headless browsers, search crawlers, uptime bots, and link-preview fetchers
+ * so they never pollute Direct Chat or Visitor Telemetry.
+ */
+export function isAutomatedVisitor(): boolean {
+  if (typeof navigator === 'undefined' || typeof window === 'undefined') {
+    return true;
+  }
+
+  const nav = navigator as Navigator & { webdriver?: boolean };
+  if (nav.webdriver === true) {
+    return true;
+  }
+
+  const ua = navigator.userAgent || '';
+  if (
+    /HeadlessChrome|PhantomJS|SlimerJS|Playwright|Puppeteer|Selenium|Googlebot|bingbot|YandexBot|Baiduspider|DuckDuckBot|Slurp|facebookexternalhit|WhatsApp|TelegramBot|Discordbot|Twitterbot|Slackbot|LinkedInBot|curl|wget|python-requests|axios|node-fetch|Lighthouse|Chrome-Lighthouse|PTST|Pingdom|UptimeRobot/i.test(
+      ua
+    )
+  ) {
+    return true;
+  }
+
+  if (window.innerWidth === 0 || window.innerHeight === 0) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Returns true ONLY after a real visitor has completed the mandatory Name Setup screen.
+ */
+export function hasCompletedNameGate(user: UserConfig): boolean {
+  if (!user || user.isFirstTime) return false;
+  const cleanName = (user.name || '').trim();
+  if (cleanName.length < 2) return false;
+  if (/^(Visitor|Member)\s+[a-zA-Z0-9_-]{3,8}$/i.test(cleanName)) return false;
+  return true;
+}
+
 export function collectDeviceSnapshot(): {
   deviceLabel: string;
   timezone: string;
@@ -48,16 +92,36 @@ export function collectDeviceSnapshot(): {
   }
 
   const ua = navigator.userAgent || '';
+  const uaData = (navigator as any).userAgentData as
+    | { platform?: string; mobile?: boolean }
+    | undefined;
+  const platformHint = (uaData?.platform || '').trim();
+  const isTouchDevice =
+    (typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1) ||
+    Boolean(uaData?.mobile) ||
+    (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
+
   let os = 'Desktop';
-  if (/Android/i.test(ua)) os = 'Android';
-  else if (/iPhone|iPad|iPod/i.test(ua)) os = 'iOS';
-  else if (/Windows/i.test(ua)) os = 'Windows';
-  else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
-  else if (/Linux/i.test(ua)) os = 'Linux';
+  if (/Android/i.test(ua) || platformHint === 'Android') {
+    os = 'Android';
+  } else if (/iPhone|iPad|iPod/i.test(ua) || platformHint === 'iOS') {
+    os = /iPad/i.test(ua) ? 'iPadOS' : 'iOS';
+  } else if (/Windows/i.test(ua) || platformHint === 'Windows') {
+    os = 'Windows';
+  } else if (/CrOS/i.test(ua) || platformHint === 'Chrome OS') {
+    os = 'ChromeOS';
+  } else if (/Mac OS X|Macintosh/i.test(ua) || platformHint === 'macOS') {
+    os = isTouchDevice ? 'iPadOS' : 'macOS';
+  } else if (/Linux/i.test(ua) || platformHint === 'Linux') {
+    // Android browsers in "Desktop site" mode send "X11; Linux x86_64"
+    os = isTouchDevice ? 'Android (Desktop Mode)' : 'Linux';
+  }
 
   let browser = 'Browser';
-  if (/Edg\//i.test(ua)) browser = 'Edge';
+  if (/;\s*wv\b/i.test(ua) && os.startsWith('Android')) browser = 'App WebView';
+  else if (/EdgA?|EdgiOS/i.test(ua)) browser = 'Edge';
   else if (/OPR\/|Opera/i.test(ua)) browser = 'Opera';
+  else if (/SamsungBrowser/i.test(ua)) browser = 'Samsung Browser';
   else if (/Chrome|CriOS/i.test(ua)) browser = 'Chrome';
   else if (/Firefox|FxiOS/i.test(ua)) browser = 'Firefox';
   else if (/Safari/i.test(ua)) browser = 'Safari';
@@ -110,6 +174,11 @@ export function trackVisitorEvent(
   user: UserConfig,
   lastActionLabel?: string
 ): void {
+  // Never track automated bots or visitors who have not submitted their name yet
+  if (isAutomatedVisitor() || !hasCompletedNameGate(user)) {
+    return;
+  }
+
   const now = Date.now();
   const uid = getOrCreateDeviceUserId(user.userId);
   const stats = readLocalStats();
@@ -143,17 +212,15 @@ export function trackVisitorEvent(
   lastTrackedEventAt = now;
   const device = collectDeviceSnapshot();
   const cleanName = (user.name || '').trim();
-  const hasSetName = Boolean(cleanName && !user.isFirstTime);
-  const effectiveName = cleanName || `Visitor ${uid.slice(-4)}`;
   const actionText =
     lastActionLabel ||
     (event === 'enter' ? 'Entered Site' : event === 'leave' ? 'Left Site' : 'Browsing');
 
   const serverPayload = {
     userId: uid,
-    name: effectiveName,
+    name: cleanName,
     avatarUrl: user.avatarUrl || '',
-    hasSetName,
+    hasSetName: true,
     event,
     sessionDurationSec,
     totalTimeSpentSec: stats.totalTimeSpentSec,
@@ -169,9 +236,9 @@ export function trackVisitorEvent(
 
   syncVisitorTelemetryToFirestore({
     userId: uid,
-    fallbackName: effectiveName,
+    fallbackName: cleanName,
     avatarUrl: user.avatarUrl || '',
-    hasSetName,
+    hasSetName: true,
     isOnline: event !== 'leave',
     lastSeenAt: now,
     ...(event === 'leave' ? { lastLeftAt: now, lastSessionDurationSec: sessionDurationSec } : {}),

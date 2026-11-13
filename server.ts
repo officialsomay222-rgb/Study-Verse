@@ -144,6 +144,24 @@ function clampSafeInt(raw: unknown, max: number): number | undefined {
   return Math.min(Math.round(raw), max);
 }
 
+function isBotUserAgentOrDevice(uaHeader?: unknown, deviceLabel?: unknown): boolean {
+  const ua = typeof uaHeader === "string" ? uaHeader : "";
+  const dev = typeof deviceLabel === "string" ? deviceLabel : "";
+  const combined = `${ua} ${dev}`;
+  return /HeadlessChrome|PhantomJS|SlimerJS|Playwright|Puppeteer|Selenium|Googlebot|bingbot|YandexBot|Baiduspider|DuckDuckBot|Slurp|facebookexternalhit|WhatsApp|TelegramBot|Discordbot|Twitterbot|Slackbot|LinkedInBot|curl|wget|python-requests|axios|node-fetch|Lighthouse|Chrome-Lighthouse|Pingdom|UptimeRobot/i.test(
+    combined
+  );
+}
+
+function isUnnamedOrBotChatUser(u: Partial<StoredChatUser>): boolean {
+  if (!u) return true;
+  const cleanName = (u.name || "").trim();
+  if (!cleanName || cleanName.length < 2) return true;
+  if (u.hasSetName === false) return true;
+  if (/^(Visitor|Member|Guest|User)\s+[a-zA-Z0-9_-]{3,8}$/i.test(cleanName)) return true;
+  return false;
+}
+
 function sanitizeStoredChatUsers(list: unknown): StoredChatUser[] {
   if (!Array.isArray(list)) return [];
   const byId = new Map<string, StoredChatUser>();
@@ -232,6 +250,7 @@ function sanitizeStoredChatUsers(list: unknown): StoredChatUser[] {
   }
 
   return Array.from(byId.values())
+    .filter((entry) => !isUnnamedOrBotChatUser(entry))
     .sort((a, b) => (b.lastSeenAt || b.updatedAt) - (a.lastSeenAt || a.updatedAt))
     .slice(0, 1000);
 }
@@ -472,9 +491,18 @@ app.post("/api/chat-users/register", (req, res) => {
     return res.status(400).json({ success: false, error: "Invalid userId" });
   }
 
+  if (isBotUserAgentOrDevice(req.headers["user-agent"], deviceLabel)) {
+    return res.json({ success: true, ignored: true });
+  }
+
   const cleanName = sanitizeChatDisplayName(name);
-  if (!cleanName) {
-    return res.status(400).json({ success: false, error: "Name is required" });
+  if (
+    !cleanName ||
+    cleanName.length < 2 ||
+    hasSetName !== true ||
+    /^(Visitor|Member|Guest|User)\s+[a-zA-Z0-9_-]{3,8}$/i.test(cleanName)
+  ) {
+    return res.json({ success: true, ignored: true });
   }
 
   const safeAvatar = sanitizeAvatarUrlForServer(avatarUrl);
@@ -599,11 +627,24 @@ app.post(
       return res.status(400).json({ success: false, error: "Invalid userId" });
     }
 
+    if (isBotUserAgentOrDevice(req.headers["user-agent"], deviceLabel)) {
+      return res.json({ success: true, ignored: true });
+    }
+
+    const cleanSubmittedName = sanitizeChatDisplayName(name);
+    if (
+      hasSetName !== true ||
+      !cleanSubmittedName ||
+      cleanSubmittedName.length < 2 ||
+      /^(Visitor|Member|Guest|User)\s+[a-zA-Z0-9_-]{3,8}$/i.test(cleanSubmittedName)
+    ) {
+      return res.json({ success: true, ignored: true });
+    }
+
     const now = Date.now();
     const evt =
       event === "leave" || event === "action" || event === "enter" ? event : "enter";
-    const safeName =
-      sanitizeChatDisplayName(name) || `Visitor ${cleanId.slice(-4)}`;
+    const safeName = cleanSubmittedName;
     const safeAvatar = sanitizeAvatarUrlForServer(avatarUrl);
     const safeSessionDur = clampSafeInt(sessionDurationSec, 1_000_000);
     const safeTotalTime = clampSafeInt(totalTimeSpentSec, 100_000_000);
@@ -723,6 +764,36 @@ app.delete("/api/chat-users/:userId", (req, res) => {
   writeStore(store);
 
   return res.json({ success: true, deletedUserId: rawId });
+});
+
+app.post("/api/chat-users/purge-unnamed", (req, res) => {
+  const tokenPayload = verifySessionToken(req.headers.authorization);
+  if (!tokenPayload || tokenPayload.role !== "owner") {
+    return res
+      .status(401)
+      .json({ error: "Unauthorized: Owner session required" });
+  }
+
+  const includeZeroMessageLinux = Boolean(req.body?.includeZeroMessageLinux);
+  const store = readStore();
+  const prevList: StoredChatUser[] = Array.isArray(store.chatUsers) ? store.chatUsers : [];
+  const kept = prevList.filter((u) => {
+    if (isUnnamedOrBotChatUser(u)) return false;
+    if (
+      includeZeroMessageLinux &&
+      typeof u.deviceLabel === "string" &&
+      /\bLinux\b/i.test(u.deviceLabel)
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  const removedCount = prevList.length - kept.length;
+  store.chatUsers = sanitizeStoredChatUsers(kept);
+  writeStore(store);
+
+  return res.json({ success: true, removedCount });
 });
 
 // =========================================================================

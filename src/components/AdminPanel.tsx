@@ -67,6 +67,7 @@ import {
   fetchChatUsersFromServerApi,
   markDirectChatAsRead,
   mergeChatUserLists,
+  purgeUnnamedBotVisitors,
   saveGlobalConfigToFirestore,
   sendDirectChatMessage,
   subscribeToAllChatUsers,
@@ -860,6 +861,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     const loadServerChats = async () => {
       try {
+        await purgeUnnamedBotVisitors({ ownerToken: session.token }).catch(() => 0);
         const [fsUsers, apiResult] = await Promise.all([
           fetchAllChatUsersFromServer(),
           fetchChatUsersFromServerApi(session.token),
@@ -953,6 +955,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (currentRole !== 'owner') return;
     setIsSyncingChats(true);
     try {
+      await purgeUnnamedBotVisitors({ ownerToken: session?.token }).catch(() => 0);
       const [fsUsers, apiResult] = await Promise.all([
         fetchAllChatUsersFromServer(),
         fetchChatUsersFromServerApi(session?.token),
@@ -962,6 +965,45 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       showToast('Chats synced!');
     } catch {
       showToast('Failed to sync chats.');
+    } finally {
+      setIsSyncingChats(false);
+    }
+  };
+
+  const zeroMsgLinuxBotsCount = useMemo(
+    () =>
+      mergedAdminChatUsers.filter(
+        (u) =>
+          !u.pinnedByAdmin &&
+          !u.lastMessageAt &&
+          !u.lastMessageText &&
+          typeof u.deviceLabel === 'string' &&
+          /\bLinux\b/i.test(u.deviceLabel)
+      ).length,
+    [mergedAdminChatUsers]
+  );
+
+  const handleAdminCleanLinuxBots = async () => {
+    if (currentRole !== 'owner' || isSyncingChats) return;
+    setIsSyncingChats(true);
+    try {
+      const removed = await purgeUnnamedBotVisitors({
+        ownerToken: session?.token,
+        includeZeroMessageLinux: true,
+      });
+      const [fsUsers, apiResult] = await Promise.all([
+        fetchAllChatUsersFromServer(),
+        fetchChatUsersFromServerApi(session?.token),
+      ]);
+      setAdminChatUsersFirestore(fsUsers);
+      setAdminChatUsersServer(apiResult.users);
+      showToast(
+        removed > 0
+          ? `Removed ${removed} Linux/bot visitor${removed === 1 ? '' : 's'}.`
+          : 'No bot visitors found.'
+      );
+    } catch {
+      showToast('Could not clean bot visitors.');
     } finally {
       setIsSyncingChats(false);
     }
@@ -2145,6 +2187,22 @@ export const DEFAULT_USER: UserConfig = {
                   <RotateCcw size={13} className={isSyncingChats ? 'animate-spin' : ''} />
                   <span>{isSyncingChats ? 'Syncing...' : 'Sync'}</span>
                 </button>
+
+                {zeroMsgLinuxBotsCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleAdminCleanLinuxBots}
+                    disabled={isSyncingChats}
+                    className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                      isDark
+                        ? 'bg-rose-500/15 border-rose-500/30 text-rose-300 hover:bg-rose-500/25'
+                        : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                    }`}
+                  >
+                    <Trash2 size={13} />
+                    <span>Clean Bots ({zeroMsgLinuxBotsCount})</span>
+                  </button>
+                )}
               </div>
             </div>
 

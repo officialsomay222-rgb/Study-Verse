@@ -207,7 +207,7 @@ async function postUserToServerRegistry(payload: {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       keepalive: true,
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, hasSetName: true }),
     });
     return res.ok;
   } catch {
@@ -215,13 +215,35 @@ async function postUserToServerRegistry(payload: {
   }
 }
 
+export function isValidRealDisplayName(raw?: string): boolean {
+  const clean = (raw || '').trim();
+  if (clean.length < 2) return false;
+  if (/^(Visitor|Member|Guest|User)\s+[a-zA-Z0-9_-]{3,8}$/i.test(clean)) return false;
+  return true;
+}
+
+export function isUnnamedOrBotVisitor(u: Partial<ChatUserProfile>): boolean {
+  if (!u || u.pinnedByAdmin) return false;
+  const trimmedName = (u.name || '').trim();
+  const hasConversation = Boolean(
+    (u.lastMessageText && u.lastMessageText.trim().length > 0) ||
+      (u.lastMessageAt && u.lastMessageAt > 0)
+  );
+  if (hasConversation) return false;
+  if (u.hasSetName === false) return true;
+  if (!trimmedName || /^(Visitor|Member)\s+[a-zA-Z0-9_-]{3,8}$/i.test(trimmedName)) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Registers or updates a user's profile in BOTH /chat_users/{userId} and /api/chat-users/register
- * Deduplicates concurrent calls per userId and retries transient Firestore failures once.
+ * Requires a valid real display name (never registers pre-login Visitor xxxx entries).
  */
 export async function syncChatUserProfile(user: UserConfig): Promise<boolean> {
   const cleanName = sanitizeDisplayText(user.name || '', 60);
-  if (!cleanName) return false;
+  if (!isValidRealDisplayName(cleanName) || user.isFirstTime) return false;
 
   const userId = getOrCreateDeviceUserId(user.userId);
   const existingInFlight = pendingSyncByUserId.get(userId);
@@ -266,6 +288,7 @@ export async function syncChatUserProfile(user: UserConfig): Promise<boolean> {
             userId,
             name: cleanName,
             avatarUrl: safeAvatar,
+            hasSetName: true,
             createdAt,
             updatedAt: now,
           },
@@ -314,10 +337,14 @@ export async function syncVisitorTelemetryToFirestore(params: {
   lastAction: string;
   createdAt?: number;
 }): Promise<boolean> {
+  if (!params.hasSetName || !isValidRealDisplayName(params.fallbackName)) {
+    return false;
+  }
   const cleanId = getOrCreateDeviceUserId(params.userId);
   const path = `chat_users/${cleanId}`;
   const now = Date.now();
-  const safeFallbackName = sanitizeDisplayText(params.fallbackName, 60) || `Visitor ${cleanId.slice(-4)}`;
+  const safeFallbackName = sanitizeDisplayText(params.fallbackName, 60);
+  if (!isValidRealDisplayName(safeFallbackName)) return false;
   const safeAvatar = sanitizeAvatarForChat(params.avatarUrl);
 
   try {
@@ -448,7 +475,10 @@ export function subscribeToAllChatUsers(
           const data = docSnap.data() as Partial<ChatUserProfile>;
           const uid = data?.userId || docSnap.id;
           if (uid) {
-            list.push(mapDocToChatUserProfile(uid, data));
+            const profile = mapDocToChatUserProfile(uid, data);
+            if (!isUnnamedOrBotVisitor(profile)) {
+              list.push(profile);
+            }
           }
         });
         onData(sortChatUsers(list));
@@ -477,7 +507,10 @@ export async function fetchAllChatUsersFromServer(): Promise<ChatUserProfile[]> 
       const data = docSnap.data() as Partial<ChatUserProfile>;
       const uid = data?.userId || docSnap.id;
       if (uid) {
-        list.push(mapDocToChatUserProfile(uid, data));
+        const profile = mapDocToChatUserProfile(uid, data);
+        if (!isUnnamedOrBotVisitor(profile)) {
+          list.push(profile);
+        }
       }
     });
     return sortChatUsers(list);
@@ -612,7 +645,9 @@ export function mergeChatUserLists(
   firestoreUsers.forEach(upsert);
   serverUsers.forEach(upsert);
 
-  return sortChatUsers(Array.from(byId.values()));
+  return sortChatUsers(
+    Array.from(byId.values()).filter((u) => !isUnnamedOrBotVisitor(u))
+  );
 }
 
 /**
@@ -623,7 +658,12 @@ export async function backfillMissingUsersToFirestore(
   existingFirestoreIds: Set<string>
 ): Promise<void> {
   const missing = serverUsers
-    .filter((u) => u.userId && !existingFirestoreIds.has(u.userId))
+    .filter(
+      (u) =>
+        u.userId &&
+        !existingFirestoreIds.has(u.userId) &&
+        !isUnnamedOrBotVisitor(u)
+    )
     .slice(0, 20);
   if (missing.length === 0) return;
 
@@ -637,6 +677,7 @@ export async function backfillMissingUsersToFirestore(
         userId: u.userId,
         name: sanitizeDisplayText(u.name, 60) || `User ${u.userId.slice(-4)}`,
         avatarUrl: sanitizeAvatarForChat(u.avatarUrl),
+        hasSetName: true,
         createdAt: u.createdAt > 0 ? u.createdAt : now,
         updatedAt: u.updatedAt > 0 ? u.updatedAt : now,
       });
@@ -673,6 +714,7 @@ export async function createOrOpenChatUserById(
       userId: cleanId,
       name: cleanName,
       avatarUrl: '',
+      hasSetName: true,
       createdAt: now,
       updatedAt: now,
     };
@@ -789,6 +831,7 @@ export async function sendDirectChatMessage(params: {
         params.userFallbackProfile.avatarUrl.length <= 340000
           ? params.userFallbackProfile.avatarUrl
           : '';
+      userUpdatePayload.hasSetName = true;
       userUpdatePayload.createdAt = params.userFallbackProfile?.createdAt || now;
       userUpdatePayload.unreadByAdmin = params.senderRole === 'user' ? 1 : 0;
       userUpdatePayload.unreadByUser = params.senderRole === 'admin' ? 1 : 0;
@@ -966,4 +1009,85 @@ export async function deleteChatHistory(params: {
     handleFirestoreError(err, OperationType.DELETE, `${msgCollPath} / ${userPath}`);
     return false;
   }
+}
+
+const purgedVisitorIdsThisSession = new Set<string>();
+
+/**
+ * Automatically deletes old unnamed `Visitor xxxx` / `hasSetName: false` / zero-message Linux bot
+ * entries from Cloud Firestore and server backup so they don't clutter Direct Chat.
+ */
+export async function purgeUnnamedBotVisitors(params?: {
+  ownerToken?: string;
+  includeZeroMessageLinux?: boolean;
+}): Promise<number> {
+  let deletedCount = 0;
+  try {
+    const snap = await getDocsFromServer(query(collection(db, 'chat_users'), limit(500)));
+    const targets: string[] = [];
+
+    snap.forEach((docSnap) => {
+      const data = docSnap.data() as Partial<ChatUserProfile>;
+      const uid = data?.userId || docSnap.id;
+      if (!uid || purgedVisitorIdsThisSession.has(uid) || data?.pinnedByAdmin) return;
+
+      const profile = mapDocToChatUserProfile(uid, data);
+      const hasConversation = Boolean(
+        (profile.lastMessageText && profile.lastMessageText.trim().length > 0) ||
+          (profile.lastMessageAt && profile.lastMessageAt > 0)
+      );
+      const isUnnamed = isUnnamedOrBotVisitor(profile);
+      const isZeroMsgLinuxBot =
+        Boolean(params?.includeZeroMessageLinux) &&
+        !hasConversation &&
+        typeof profile.deviceLabel === 'string' &&
+        /\bLinux\b/i.test(profile.deviceLabel);
+
+      if (isUnnamed || isZeroMsgLinuxBot) {
+        targets.push(uid);
+      }
+    });
+
+    for (let i = 0; i < targets.length; i += 20) {
+      const batchIds = targets.slice(i, i + 20);
+      await Promise.all(
+        batchIds.map(async (uid) => {
+          purgedVisitorIdsThisSession.add(uid);
+          try {
+            await deleteDoc(doc(db, 'chat_users', uid));
+            deletedCount++;
+          } catch {
+            // ignore individual delete errors cleanly
+          }
+        })
+      );
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, 'chat_users');
+  }
+
+  if (params?.ownerToken) {
+    try {
+      const res = await fetch('/api/chat-users/purge-unnamed', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${params.ownerToken}`,
+        },
+        body: JSON.stringify({
+          includeZeroMessageLinux: Boolean(params?.includeZeroMessageLinux),
+        }),
+      });
+      if (res.ok) {
+        const body = await res.json();
+        if (typeof body?.removedCount === 'number') {
+          deletedCount = Math.max(deletedCount, body.removedCount);
+        }
+      }
+    } catch {
+      // ignore offline backup cleanup error
+    }
+  }
+
+  return deletedCount;
 }

@@ -30,6 +30,7 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
   const [avatarUrl, setAvatarUrl] = useState(currentAvatar || PRESET_AVATARS[0]);
   const [customAvatarInput, setCustomAvatarInput] = useState('');
   const [showCustomInput, setShowCustomInput] = useState(false);
+  const [formError, setFormError] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -38,6 +39,7 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
       setAvatarUrl(currentAvatar || PRESET_AVATARS[0]);
       setShowCustomInput(false);
       setCustomAvatarInput('');
+      setFormError('');
     }
   }, [isOpen, currentName, currentAvatar]);
 
@@ -87,28 +89,42 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
     if (!file) return;
 
     if (file.size > 20 * 1024 * 1024) {
-      alert('Selected image size is too large. Please select a photo under 20MB.');
+      setFormError('Selected image is too large. Please choose a photo under 20MB.');
       return;
     }
 
     try {
+      setFormError('');
       const compressedBase64 = await compressImage(file);
       setAvatarUrl(compressedBase64);
     } catch (err) {
       console.error(err);
-      alert('Failed to process image');
+      setFormError('Failed to process image. Please try another photo.');
     }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const finalName = name.trim() || 'Student User';
-    onSave(finalName, avatarUrl);
+    const cleaned = name.trim().replace(/\s+/g, ' ');
+    if (cleaned.length < 2) {
+      setFormError('Please enter your real name (at least 2 characters).');
+      return;
+    }
+    if (!/[a-zA-Z\u0900-\u097F]/.test(cleaned)) {
+      setFormError('Display name must contain letters.');
+      return;
+    }
+    if (/^(visitor|member|guest|user)\s*[a-zA-Z0-9_-]*$/i.test(cleaned)) {
+      setFormError('Please enter your real name instead of a generic label.');
+      return;
+    }
+    setFormError('');
+    onSave(cleaned, avatarUrl);
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xl animate-in fade-in duration-200">
-      <div className="w-full max-w-md liquid-glass-surface liquid-specular-rim bg-[#0B101E]/85 text-white border border-white/15 rounded-[2.5rem] p-6.5 shadow-[0_25px_60px_rgba(0,0,0,0.7),inset_0_1px_1px_rgba(255,255,255,0.2)] space-y-6 relative overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-xl animate-in fade-in duration-200">
+      <div className="w-full max-w-md liquid-glass-surface liquid-specular-rim bg-[#0B101E]/92 text-white border border-white/15 rounded-[2.5rem] p-6.5 shadow-[0_25px_60px_rgba(0,0,0,0.7),inset_0_1px_1px_rgba(255,255,255,0.2)] space-y-6 relative overflow-hidden">
         {/* Glow effect */}
         <div className="absolute top-[-20%] right-[-10%] w-56 h-56 bg-indigo-500/25 rounded-full blur-[60px] pointer-events-none"></div>
         <div className="absolute bottom-[-20%] left-[-10%] w-48 h-48 bg-purple-500/20 rounded-full blur-[50px] pointer-events-none"></div>
@@ -238,13 +254,22 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
               <input
                 type="text"
                 required
+                minLength={2}
                 maxLength={60}
                 placeholder="Enter your name (e.g. Somay)"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  if (formError) setFormError('');
+                }}
                 className="w-full liquid-glass-surface bg-white/[0.05] border border-white/10 text-white text-sm rounded-xl pl-10 pr-4 py-3 focus:outline-none focus:border-indigo-400 focus:ring-1 focus:ring-indigo-400 transition-all font-semibold"
               />
             </div>
+            {formError && (
+              <p className="text-xs font-semibold text-rose-300 bg-rose-500/15 border border-rose-500/30 rounded-xl px-3 py-2">
+                {formError}
+              </p>
+            )}
           </div>
 
           {/* Action Buttons */}

@@ -40,6 +40,7 @@ import {
   fetchChatUsersFromServerApi,
   getOrCreateDeviceUserId,
   markDirectChatAsRead,
+  purgeUnnamedBotVisitors,
   sendDirectChatMessage,
   subscribeToChatMessages,
   togglePinChatUser,
@@ -370,6 +371,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   const handleRefreshUsers = async (showFeedback = false) => {
     if (!isSuperProfile || isRefreshingUsers) return;
     setIsRefreshingUsers(true);
+    await purgeUnnamedBotVisitors({ ownerToken: superProfileToken }).catch(() => 0);
     const [fsList, srvRes] = await Promise.all([
       fetchAllChatUsersFromServer(),
       fetchChatUsersFromServerApi(superProfileToken),
@@ -386,6 +388,43 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
       setSyncNotice(`Synced ${uniqueIds.size} record${uniqueIds.size === 1 ? '' : 's'}`);
       setTimeout(() => setSyncNotice(''), 2500);
     }
+    setIsRefreshingUsers(false);
+  };
+
+  const zeroMessageLinuxBotCount = useMemo(
+    () =>
+      chatUsers.filter(
+        (u) =>
+          !u.pinnedByAdmin &&
+          !u.lastMessageAt &&
+          !u.lastMessageText &&
+          typeof u.deviceLabel === 'string' &&
+          /\bLinux\b/i.test(u.deviceLabel)
+      ).length,
+    [chatUsers]
+  );
+
+  const handleCleanLinuxBotEntries = async () => {
+    if (!isSuperProfile || isRefreshingUsers) return;
+    setIsRefreshingUsers(true);
+    const removed = await purgeUnnamedBotVisitors({
+      ownerToken: superProfileToken,
+      includeZeroMessageLinux: true,
+    });
+    const [fsList, srvRes] = await Promise.all([
+      fetchAllChatUsersFromServer(),
+      fetchChatUsersFromServerApi(superProfileToken),
+    ]);
+    setServerAuthExpired(srvRes.authExpired);
+    if (onUsersSynced) {
+      onUsersSynced(fsList, srvRes.users, true);
+    }
+    setSyncNotice(
+      removed > 0
+        ? `Removed ${removed} Linux/bot visitor${removed === 1 ? '' : 's'}`
+        : 'All clean'
+    );
+    setTimeout(() => setSyncNotice(''), 2800);
     setIsRefreshingUsers(false);
   };
 
@@ -872,6 +911,21 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                 {label}
               </button>
             ))}
+            {zeroMessageLinuxBotCount > 0 && (
+              <button
+                type="button"
+                onClick={handleCleanLinuxBotEntries}
+                disabled={isRefreshingUsers}
+                className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  isDark
+                    ? 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/30 text-rose-300'
+                    : 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700'
+                }`}
+              >
+                <Trash2 size={13} />
+                <span>Clean Linux Bots ({zeroMessageLinuxBotCount})</span>
+              </button>
+            )}
           </div>
         </div>
 

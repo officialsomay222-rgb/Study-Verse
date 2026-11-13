@@ -107,7 +107,11 @@ service cloud.firestore {
     match /chat_users/{userId} {
       allow list: if true;
       allow get: if isValidId(userId);
-      allow create: if isValidId(userId) && isValidChatUser(incoming(), userId);
+      allow create: if isValidId(userId)
+        && isValidChatUser(incoming(), userId)
+        && incoming().name.size() >= 2
+        && (!('hasSetName' in incoming()) || incoming().hasSetName == true)
+        && !(incoming().name.matches('^(Visitor|Member|Guest|User)\\s+[a-zA-Z0-9_-]{3,8}$'));
       allow update: if isValidId(userId)
         && isValidChatUser(incoming(), userId)
         && incoming().userId == existing().userId

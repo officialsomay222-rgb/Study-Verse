@@ -34,10 +34,15 @@ import {
   fetchChatUsersFromServerApi,
   mergeChatUserLists,
   backfillMissingUsersToFirestore,
+  purgeUnnamedBotVisitors,
 } from './firebase';
 import { releaseGpuLayers, activateGpuLayers } from './utils/gpuLayerManager';
 import { markLanded, setDoomLoadingActive, purgeHeavyCache } from './utils/dynamicCache';
-import { trackVisitorEvent } from './utils/visitorTelemetry';
+import {
+  trackVisitorEvent,
+  hasCompletedNameGate,
+  isAutomatedVisitor,
+} from './utils/visitorTelemetry';
 import {
   normalizeSecureOwnerConfig,
   sanitizeOwnerConfigForPublicSync,
@@ -490,12 +495,12 @@ export default function App() {
   }, [user]);
 
   const pushMemberProfile = (target: UserConfig, force = false) => {
+    if (isAutomatedVisitor() || !hasCompletedNameGate(target)) return;
     const uid = getOrCreateDeviceUserId(target.userId);
     const effectiveName = (target.name || '').trim();
-    if (!effectiveName && target.isFirstTime) return;
+    if (!effectiveName) return;
 
-    const finalName = effectiveName || `Member ${uid.slice(-4)}`;
-    const key = `${uid}|${finalName}|${target.avatarUrl || ''}|${lastUpdatedAtRef.current}`;
+    const key = `${uid}|${effectiveName}|${target.avatarUrl || ''}|${lastUpdatedAtRef.current}`;
     const now = Date.now();
     if (!force && key === lastSyncedKeyRef.current && now - lastProfileSyncAtRef.current < 60_000) {
       return;
@@ -506,7 +511,7 @@ export default function App() {
     syncChatUserProfile({
       ...target,
       userId: uid,
-      name: finalName,
+      name: effectiveName,
     }).catch((err) => {
       console.warn('Chat user profile sync deferred:', err);
     });
@@ -535,9 +540,11 @@ export default function App() {
     };
   }, []);
 
-  // Trace visitor arrival & leave telemetry into Super Profile / Direct Chat
+  // Trace arrival & leave telemetry ONLY AFTER user has completed mandatory Name Setup (never logs unnamed bots)
   useEffect(() => {
-    if (isAdminView) return;
+    if (isAdminView || isAutomatedVisitor() || !hasCompletedNameGate(user)) {
+      return;
+    }
     trackVisitorEvent('enter', latestUserRef.current, 'Entered Site');
 
     const handleLeave = () => {
@@ -559,13 +566,15 @@ export default function App() {
       window.removeEventListener('beforeunload', handleLeave);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [isAdminView]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAdminView, user.isFirstTime, user.name]);
 
-  // Real-time chat subscription: Super Profile sees ALL users (Firestore + Server backup); Regular user sees own unread status
+  // Real-time chat subscription: Super Profile sees ALL named members; auto-purges legacy unnamed/bot entries
   useEffect(() => {
     if (superProfile?.activated) {
       const unsub = subscribeToAllChatUsers(setFirestoreChatUsers);
       setMyChatStatus(null);
+      purgeUnnamedBotVisitors({ ownerToken: superProfile.token }).catch(() => {});
       if (superProfile.token) {
         fetchChatUsersFromServerApi(superProfile.token).then(({ users: srvUsers }) => {
           if (srvUsers.length > 0) {
@@ -593,8 +602,9 @@ export default function App() {
     ? chatUsers.reduce((sum, u) => sum + (u.unreadByAdmin || 0), 0)
     : myChatStatus?.unreadByUser || 0;
 
-  // Name setup modal state
-  const [isNameModalOpen, setIsNameModalOpen] = useState<boolean>(user.isFirstTime || !user.name);
+  // Name setup modal state (strictly enforced until a real name is set)
+  const mustCompleteNameSetup = user.isFirstTime || !(user.name || '').trim();
+  const [isNameModalOpen, setIsNameModalOpen] = useState<boolean>(mustCompleteNameSetup);
 
   // Save changes to localStorage
   useEffect(() => {
@@ -899,12 +909,14 @@ export default function App() {
         />
 
         <NameSetupModal
-          isOpen={isNameModalOpen}
+          isOpen={mustCompleteNameSetup || isNameModalOpen}
           currentName={user.name}
           currentAvatar={user.avatarUrl}
-          isFirstTime={user.isFirstTime}
+          isFirstTime={mustCompleteNameSetup}
           onSave={handleSaveName}
-          onClose={() => setIsNameModalOpen(false)}
+          onClose={() => {
+            if (!mustCompleteNameSetup) setIsNameModalOpen(false);
+          }}
         />
 
         <SuperProfileModal
@@ -1038,12 +1050,14 @@ export default function App() {
 
       {/* Name Setup / Edit Modal */}
       <NameSetupModal
-        isOpen={isNameModalOpen}
+        isOpen={mustCompleteNameSetup || isNameModalOpen}
         currentName={user.name}
         currentAvatar={user.avatarUrl}
-        isFirstTime={user.isFirstTime}
+        isFirstTime={mustCompleteNameSetup}
         onSave={handleSaveName}
-        onClose={() => setIsNameModalOpen(false)}
+        onClose={() => {
+          if (!mustCompleteNameSetup) setIsNameModalOpen(false);
+        }}
       />
 
       {/* Customizable Liquid Glass Studio Slide-in Drawer */}
