@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { User, Sparkles, Check, Image as ImageIcon, Upload, Camera } from 'lucide-react';
+import { User, Sparkles, Check, Image as ImageIcon, Upload, Camera, Loader2 } from 'lucide-react';
 import { ImageWithFallback } from './ImageWithFallback';
 import { compressImageFileLightweight } from '../utils/imageProcessor';
 
@@ -34,6 +34,7 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
   const [customAvatarInput, setCustomAvatarInput] = useState('');
   const [showCustomInput, setShowCustomInput] = useState(false);
   const [formError, setFormError] = useState('');
+  const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -43,6 +44,7 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
       setShowCustomInput(false);
       setCustomAvatarInput('');
       setFormError('');
+      setIsUploadingAvatar(false);
     }
   }, [isOpen, currentName, currentAvatar]);
 
@@ -63,14 +65,20 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
 
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    if (file.size > 20 * 1024 * 1024) {
-      setFormError('Selected image is too large. Please choose a photo under 20MB.');
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
+    if (!file) {
+      if (inputEl) inputEl.value = '';
       return;
     }
 
+    if (file.size > 20 * 1024 * 1024) {
+      setFormError('Selected image is too large. Please choose a photo under 20MB.');
+      if (inputEl) inputEl.value = '';
+      return;
+    }
+
+    setIsUploadingAvatar(true);
     try {
       setFormError('');
       const compressedBase64 = await compressImage(file);
@@ -78,6 +86,11 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
     } catch (err) {
       console.error(err);
       setFormError('Failed to process image. Please try another photo.');
+    } finally {
+      if (inputEl) {
+        inputEl.value = '';
+      }
+      setIsUploadingAvatar(false);
     }
   };
 
@@ -180,20 +193,31 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
               type="file"
               accept="image/*"
               onChange={handleFileUpload}
-              className="absolute w-0 h-0 opacity-0 pointer-events-none" tabIndex={-1}
+              className="sr-only"
+              aria-hidden="true"
+              tabIndex={-1}
             />
 
             {/* Choose from Gallery Button */}
             <button
               type="button"
+              disabled={isUploadingAvatar}
               onClick={() => fileInputRef.current?.click()}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold border transition-all active:scale-95 shadow-sm ${
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold border transition-all active:scale-95 shadow-sm disabled:opacity-60 ${
                 isDark
                   ? 'bg-white/[0.06] hover:bg-white/[0.1] text-indigo-300 border-white/10'
                   : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-600 border-indigo-200/80'
               }`}
             >
-              <Upload size={14} /> Choose Photo from Gallery
+              {isUploadingAvatar ? (
+                <>
+                  <Loader2 size={14} className="animate-spin" /> Processing Photo...
+                </>
+              ) : (
+                <>
+                  <Upload size={14} /> Choose Photo from Gallery
+                </>
+              )}
             </button>
           </div>
 

@@ -1103,23 +1103,29 @@ function streamOctetRequestToFile(
       resolve(result);
     };
 
+    const abortUpload = (errorStatus: number, errorMessage: string) => {
+      writeStream.destroy();
+      safeUnlinkFile(destPath);
+      finish({ errorStatus, errorMessage });
+    };
+
     req.on("data", (chunk: Buffer) => {
       bytes += chunk.length;
       if (bytes > maxBytes) {
         req.destroy();
-        writeStream.destroy();
-        safeUnlinkFile(destPath);
-        finish({
-          errorStatus: 413,
-          errorMessage: `File exceeds ${Math.round(maxBytes / (1024 * 1024))}MB limit`,
-        });
+        abortUpload(
+          413,
+          `File exceeds ${Math.round(maxBytes / (1024 * 1024))}MB limit`
+        );
       }
     });
 
+    req.on("aborted", () => {
+      abortUpload(400, "Upload aborted by client");
+    });
+
     req.on("error", () => {
-      writeStream.destroy();
-      safeUnlinkFile(destPath);
-      finish({ errorStatus: 400, errorMessage: "Upload stream interrupted" });
+      abortUpload(400, "Upload stream interrupted");
     });
 
     writeStream.on("error", () => {
@@ -1128,6 +1134,7 @@ function streamOctetRequestToFile(
     });
 
     writeStream.on("finish", () => {
+      if (settled) return;
       if (bytes === 0) {
         safeUnlinkFile(destPath);
         finish({ errorStatus: 400, errorMessage: "Missing or empty binary file" });

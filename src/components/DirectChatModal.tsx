@@ -57,6 +57,7 @@ import { ChatMediaAttachment } from './ChatMediaAttachment';
 import { sanitizeDisplayText } from '../utils/security';
 import { useSafeAreaOffsets } from '../utils/safeArea';
 import {
+  ChatMediaType,
   ChatStorageQuotaInfo,
   formatFileSize,
   getChatStorageQuotaInfo,
@@ -64,6 +65,7 @@ import {
   isMediaEnabledForUser,
   prepareAndStoreChatMedia,
   StoredChatMedia,
+  waitForMediaUploadReady,
 } from '../utils/chatMediaStorage';
 
 interface DirectChatModalProps {
@@ -191,6 +193,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   const [pinBusyId, setPinBusyId] = useState<string | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [stagedMedia, setStagedMedia] = useState<StoredChatMedia | null>(null);
+  const [stagedImageBlobUrl, setStagedImageBlobUrl] = useState<string>('');
   const [isPreparingMedia, setIsPreparingMedia] = useState(false);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [storageQuotaInfo, setStorageQuotaInfo] = useState<ChatStorageQuotaInfo | null>(null);
@@ -663,6 +666,25 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     setSendError('');
   }, [activeChatId]);
 
+  useEffect(() => {
+    if (!stagedMedia || stagedMedia.mediaType !== 'image') {
+      setStagedImageBlobUrl('');
+      return;
+    }
+    if (stagedMedia.previewDataUrl || stagedMedia.dataUrl) {
+      setStagedImageBlobUrl('');
+      return;
+    }
+    if (stagedMedia.blob instanceof Blob && stagedMedia.blob.size > 0) {
+      const objUrl = URL.createObjectURL(stagedMedia.blob);
+      setStagedImageBlobUrl(objUrl);
+      return () => {
+        URL.revokeObjectURL(objUrl);
+      };
+    }
+    setStagedImageBlobUrl('');
+  }, [stagedMedia]);
+
   const latestMessagesRef = useRef<ChatMessage[]>([]);
   useEffect(() => {
     latestMessagesRef.current = messages;
@@ -810,29 +832,49 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
 
   const hasUserName = Boolean(user.name && user.name.trim().length > 0);
 
-  const handleSelectMediaFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !isMediaEnabled) return;
+  const handleSelectMediaFile = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    preferredMediaType?: ChatMediaType
+  ) => {
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
+    if (!file || !isMediaEnabled) {
+      if (inputEl) inputEl.value = '';
+      return;
+    }
 
     const targetChatId = isSuperProfile ? activeChatId : myUserId;
-    if (!targetChatId) return;
+    if (!targetChatId) {
+      if (inputEl) inputEl.value = '';
+      return;
+    }
 
     if (file.size > 25 * 1024 * 1024) {
       setSendError('File must be under 25MB.');
+      if (inputEl) inputEl.value = '';
       return;
     }
 
     setSendError('');
     setIsPreparingMedia(true);
     try {
-      const prepared = await prepareAndStoreChatMedia(file, targetChatId);
+      const prepared = await prepareAndStoreChatMedia(file, targetChatId, {
+        preferredMediaType,
+      });
       setStagedMedia(prepared);
       scheduleViewportSyncBurst();
     } catch (err) {
-      console.error('Failed to store media in IndexedDB:', err);
-      setSendError('Could not process media file. Please try another file.');
+      console.error('Failed to process selected media:', err);
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not process image/file. Please try another file.';
+      setSendError(msg);
     } finally {
+      // Clear file input ONLY after file handle has been read/cloned safely (fixes Android WebView empty read)
+      if (inputEl) {
+        inputEl.value = '';
+      }
       setIsPreparingMedia(false);
     }
   };
@@ -861,6 +903,17 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     setIsSending(true);
     scheduleViewportSyncBurst();
 
+    if (mediaToSend?.mediaId) {
+      await waitForMediaUploadReady(mediaToSend.mediaId, 10_000);
+    }
+
+    const inlineMediaUrl = mediaToSend
+      ? mediaToSend.previewDataUrl ||
+        (mediaToSend.dataUrl && mediaToSend.dataUrl.length <= 680_000
+          ? mediaToSend.dataUrl
+          : undefined)
+      : undefined;
+
     const ok = await sendDirectChatMessage({
       chatId: targetChatId,
       senderRole: isSuperProfile ? 'admin' : 'user',
@@ -876,7 +929,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
             mediaName: mediaToSend.fileName,
             mediaMimeType: mediaToSend.mimeType,
             mediaSize: mediaToSend.fileSize,
-            mediaUrl: mediaToSend.previewDataUrl,
+            mediaUrl: inlineMediaUrl,
           }
         : undefined,
       userFallbackProfile: isSuperProfile
@@ -2449,32 +2502,36 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                     ref={photoVideoInputRef}
                     type="file"
                     accept="image/*,video/*"
-                    onChange={handleSelectMediaFile}
-                    className="hidden"
+                    onChange={(e) => handleSelectMediaFile(e, 'image')}
+                    className="sr-only"
+                    aria-hidden="true"
                     tabIndex={-1}
                   />
                   <input
                     ref={documentInputRef}
                     type="file"
                     accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar,.7z,.json,.xml,application/pdf,application/*"
-                    onChange={handleSelectMediaFile}
-                    className="hidden"
+                    onChange={(e) => handleSelectMediaFile(e, 'file')}
+                    className="sr-only"
+                    aria-hidden="true"
                     tabIndex={-1}
                   />
                   <input
                     ref={audioInputRef}
                     type="file"
                     accept="audio/*"
-                    onChange={handleSelectMediaFile}
-                    className="hidden"
+                    onChange={(e) => handleSelectMediaFile(e, 'audio')}
+                    className="sr-only"
+                    aria-hidden="true"
                     tabIndex={-1}
                   />
                   <input
                     ref={mediaInputRef}
                     type="file"
                     accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar,.7z,.json,.xml,application/*,text/*"
-                    onChange={handleSelectMediaFile}
-                    className="hidden"
+                    onChange={(e) => handleSelectMediaFile(e)}
+                    className="sr-only"
+                    aria-hidden="true"
                     tabIndex={-1}
                   />
 
@@ -2630,9 +2687,9 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                     </div>
                   ) : stagedMedia ? (
                     <div className="relative w-[40px] h-[40px] rounded-full shrink-0">
-                      {stagedMedia.mediaType === 'image' && (stagedMedia.previewDataUrl || stagedMedia.dataUrl || stagedMedia.serverFileUrl) ? (
+                      {stagedMedia.mediaType === 'image' && (stagedMedia.previewDataUrl || stagedMedia.dataUrl || stagedImageBlobUrl || stagedMedia.serverFileUrl) ? (
                         <img
-                          src={stagedMedia.previewDataUrl || stagedMedia.dataUrl || stagedMedia.serverFileUrl}
+                          src={stagedMedia.previewDataUrl || stagedMedia.dataUrl || stagedImageBlobUrl || stagedMedia.serverFileUrl}
                           alt=""
                           className="w-[40px] h-[40px] rounded-full object-cover border-2 border-indigo-400/60 shadow-sm"
                         />
@@ -2722,7 +2779,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                   aria-label="Send message"
                   className="min-w-[44px] min-h-[44px] rounded-full bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-[0_6px_18px_rgba(99,102,241,0.38)] active:scale-95 transition-transform cursor-pointer"
                 >
-                  <Send size={17} />
+                  {isSending ? <Loader2 size={17} className="animate-spin" /> : <Send size={17} />}
                 </button>
               </div>
             </div>

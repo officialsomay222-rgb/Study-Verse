@@ -593,11 +593,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleOwnerAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
+    if (!file) {
+      if (inputEl) inputEl.value = '';
+      return;
+    }
     if (file.size > 20 * 1024 * 1024) {
       showToast('Selected photo is too large (max 20MB).');
-      e.target.value = '';
+      if (inputEl) inputEl.value = '';
       return;
     }
     try {
@@ -606,16 +610,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } catch (err) {
       console.error(err);
       showToast('Failed to process image.');
+    } finally {
+      if (inputEl) inputEl.value = '';
     }
-    e.target.value = '';
   };
 
   const handleModuleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
+    if (!file) {
+      if (inputEl) inputEl.value = '';
+      return;
+    }
     if (file.size > 20 * 1024 * 1024) {
       showToast('Selected image is too large (max 20MB).');
-      e.target.value = '';
+      if (inputEl) inputEl.value = '';
       return;
     }
     try {
@@ -624,16 +633,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } catch (err) {
       console.error(err);
       showToast('Failed to process image.');
+    } finally {
+      if (inputEl) inputEl.value = '';
     }
-    e.target.value = '';
   };
 
   const handleSubSectionImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
+    if (!file) {
+      if (inputEl) inputEl.value = '';
+      return;
+    }
     if (file.size > 20 * 1024 * 1024) {
       showToast('Selected image is too large (max 20MB).');
-      e.target.value = '';
+      if (inputEl) inputEl.value = '';
       return;
     }
     try {
@@ -642,8 +656,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } catch (err) {
       console.error(err);
       showToast('Failed to process sub-section image.');
+    } finally {
+      if (inputEl) inputEl.value = '';
     }
-    e.target.value = '';
   };
 
   // Save Owner Profile & Credentials (Owner Only - Enforces 8+ Digit Hashed Password)
@@ -2934,7 +2949,9 @@ export const DEFAULT_USER: UserConfig = {
                   type="file"
                   accept="image/*"
                   onChange={handleOwnerAvatarUpload}
-                  className="hidden"
+                  className="sr-only"
+                  aria-hidden="true"
+                  tabIndex={-1}
                 />
               </div>
             </div>
@@ -3512,7 +3529,9 @@ export const DEFAULT_USER: UserConfig = {
                       type="file"
                       accept="image/*"
                       onChange={handleModuleImageUpload}
-                      className="hidden"
+                      className="sr-only"
+                      aria-hidden="true"
+                      tabIndex={-1}
                     />
                     <input
                       type="text"
@@ -3837,7 +3856,9 @@ export const DEFAULT_USER: UserConfig = {
                           type="file"
                           accept="image/*"
                           onChange={handleSubSectionImageUpload}
-                          className="hidden"
+                          className="sr-only"
+                          aria-hidden="true"
+                          tabIndex={-1}
                         />
                         <input
                           type="text"

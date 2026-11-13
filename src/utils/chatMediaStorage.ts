@@ -309,7 +309,7 @@ export async function saveMediaToIndexedDB(record: StoredChatMedia): Promise<boo
   if (estimatedSize <= MAX_IN_MEMORY_CACHE_BYTES) {
     memoryMediaCache.set(record.mediaId, record);
     saveToLocalStorageCache(record);
-  } else if (record.previewDataUrl && record.previewDataUrl.length <= 250_000) {
+  } else if (record.previewDataUrl && record.previewDataUrl.length <= 450_000) {
     // Store only lightweight preview metadata in memory cache for instant scroll
     memoryMediaCache.set(record.mediaId, {
       ...record,
@@ -701,7 +701,65 @@ async function downloadFirestoreMediaChunks(
   }
 }
 
-async function uploadBinaryToServer(record: StoredChatMedia, file: File): Promise<boolean> {
+async function probeMimeFromMagicBytes(file: Blob): Promise<string> {
+  if (!file || file.size < 4) return '';
+  try {
+    const headerBuf = await file.slice(0, 16).arrayBuffer();
+    const b = new Uint8Array(headerBuf);
+    // JPEG: FF D8 FF
+    if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) {
+      return 'image/jpeg';
+    }
+    // PNG: 89 50 4E 47
+    if (b.length >= 4 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) {
+      return 'image/png';
+    }
+    // GIF: 47 49 46 38
+    if (b.length >= 4 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38) {
+      return 'image/gif';
+    }
+    // WEBP: RIFF....WEBP
+    if (
+      b.length >= 12 &&
+      b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+      b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50
+    ) {
+      return 'image/webp';
+    }
+    // BMP: 42 4D
+    if (b.length >= 2 && b[0] === 0x42 && b[1] === 0x4d) {
+      return 'image/bmp';
+    }
+    // PDF: %PDF-
+    if (b.length >= 4 && b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46) {
+      return 'application/pdf';
+    }
+  } catch {
+    // ignore header probe error
+  }
+  return '';
+}
+
+async function stabilizePickedBlob(file: Blob, mimeType: string): Promise<Blob> {
+  if (!file) return file;
+  // Copy <= 4MB files into an immutable RAM-backed Blob so Android content:// picker handles never go stale
+  if (file.size > 0 && file.size <= 4 * 1024 * 1024) {
+    try {
+      const ab = await file.arrayBuffer();
+      return new Blob([ab], { type: mimeType || file.type || 'application/octet-stream' });
+    } catch {
+      return file;
+    }
+  }
+  return file;
+}
+
+const pendingBinaryUploads = new Map<string, Promise<boolean>>();
+
+async function uploadBinaryToServer(
+  record: StoredChatMedia,
+  blob: Blob
+): Promise<boolean> {
   // Prefer direct zero-copy octet-stream socket upload first (0 FormData cloning, 0 server Buffer RAM)
   try {
     const qs = new URLSearchParams({
@@ -715,7 +773,7 @@ async function uploadBinaryToServer(record: StoredChatMedia, file: File): Promis
     const rawRes = await fetch(`/api/chat-media/binary?${qs.toString()}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream' },
-      body: file,
+      body: blob,
     });
     if (rawRes.ok) return true;
   } catch {
@@ -730,7 +788,7 @@ async function uploadBinaryToServer(record: StoredChatMedia, file: File): Promis
     formData.append('fileName', record.fileName);
     formData.append('mimeType', record.mimeType);
     formData.append('createdAt', String(record.createdAt));
-    formData.append('file', file, record.fileName);
+    formData.append('file', blob, record.fileName);
 
     const res = await fetch('/api/chat-media/binary', {
       method: 'POST',
@@ -743,41 +801,121 @@ async function uploadBinaryToServer(record: StoredChatMedia, file: File): Promis
 }
 
 /**
- * Prepares a selected media or document file with zero multi-MB base64 inflation:
- * - Saves the native `File` (`Blob`) directly in IndexedDB.
- * - For <= 500KB files, generates an inline `previewDataUrl` for 0ms Firestore msg delivery.
- * - For images > 500KB, generates a fast <= 150KB thumbnail preview without reading raw file as base64.
- * - Uploads raw binary directly to `/api/chat-media/binary` (supports up to 25MB smoothly).
- * - Optionally backs up 500KB–8MB files to Firestore `media_chunks` sequentially.
+ * Waits briefly before sending the Firestore message so the server binary stream
+ * is already available to recipients immediately upon arrival (bounded by timeoutMs).
+ */
+export async function waitForMediaUploadReady(
+  mediaId?: string,
+  timeoutMs = 10_000
+): Promise<boolean> {
+  if (!mediaId) return true;
+  const pending = pendingBinaryUploads.get(mediaId);
+  if (!pending) return true;
+
+  let timer: number | undefined;
+  try {
+    const ok = await Promise.race<boolean>([
+      pending,
+      new Promise<boolean>((resolve) => {
+        timer = window.setTimeout(() => resolve(false), timeoutMs);
+      }),
+    ]);
+    return ok;
+  } finally {
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+    }
+  }
+}
+
+/**
+ * Prepares a selected media or document file cleanly & fast (< 150ms for UI):
+ * - Probes magic bytes for MIME-less Android gallery files.
+ * - Generates a universal lightweight JPEG/PNG preview thumbnail for ALL images.
+ * - Saves native `Blob` in IndexedDB without pinning 20MB strings in RAM.
+ * - Starts server binary upload + optional Firestore `media_chunks` backup immediately
+ *   in the background without stalling the chat composer spinner.
  */
 export async function prepareAndStoreChatMedia(
   file: File,
-  chatId: string
+  chatId: string,
+  options?: { preferredMediaType?: ChatMediaType }
 ): Promise<StoredChatMedia> {
-  if (!file || file.size > MAX_CHAT_MEDIA_BYTES) {
+  if (!file || file.size <= 0) {
+    throw new Error('Selected file is empty or unreadable.');
+  }
+  if (file.size > MAX_CHAT_MEDIA_BYTES) {
     throw new Error('File must be under 25MB.');
   }
 
-  const mediaType = detectChatMediaType(file.type, file.name);
+  const probedMime = await probeMimeFromMagicBytes(file);
+  const rawName = (file.name || '').trim();
+  const cleanMime =
+    probedMime ||
+    (file.type && file.type !== 'application/octet-stream' ? file.type : '') ||
+    (rawName.toLowerCase().endsWith('.pdf')
+      ? 'application/pdf'
+      : options?.preferredMediaType === 'image'
+      ? 'image/jpeg'
+      : 'application/octet-stream');
+
+  let mediaType = detectChatMediaType(cleanMime, rawName);
+  if (
+    mediaType === 'file' &&
+    options?.preferredMediaType &&
+    options.preferredMediaType !== 'file' &&
+    (!file.type || file.type === 'application/octet-stream')
+  ) {
+    mediaType = options.preferredMediaType;
+  }
+
   const now = Date.now();
   const mediaId = `med_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-  const cleanName = (file.name || `${mediaType}_${now}`).slice(0, 140);
-  const cleanMime =
-    file.type ||
-    (cleanName.toLowerCase().endsWith('.pdf')
-      ? 'application/pdf'
-      : 'application/octet-stream');
+  const defaultExt =
+    mediaType === 'image'
+      ? '.jpg'
+      : mediaType === 'video'
+      ? '.mp4'
+      : mediaType === 'audio'
+      ? '.mp3'
+      : cleanMime === 'application/pdf'
+      ? '.pdf'
+      : '';
+  const cleanName = (rawName || `${mediaType}_${now}${defaultExt}`).slice(0, 140);
+
+  const stableBlob = await stabilizePickedBlob(file, cleanMime);
 
   let smallDataUrl = '';
   let previewDataUrl: string | undefined;
 
-  if (file.size <= SMALL_INLINE_BINARY_BYTES) {
-    smallDataUrl = await blobToDataUrl(file);
-    if (smallDataUrl.length <= 680_000) {
-      previewDataUrl = smallDataUrl;
+  if (mediaType === 'image') {
+    // Always produce a lightweight universal preview image first (fixes PNG/HEIC/large photo sizing)
+    const compressedPreview = await createCompressedImagePreviewFromFile(
+      stableBlob as File,
+      960
+    );
+    if (compressedPreview && compressedPreview.length <= 680_000) {
+      previewDataUrl = compressedPreview;
     }
-  } else if (mediaType === 'image') {
-    previewDataUrl = await createCompressedImagePreviewFromFile(file);
+    if (stableBlob.size <= SMALL_INLINE_BINARY_BYTES) {
+      try {
+        smallDataUrl = await blobToDataUrl(stableBlob);
+      } catch {
+        smallDataUrl = previewDataUrl || '';
+      }
+      if (!previewDataUrl && smallDataUrl && smallDataUrl.length <= 680_000) {
+        previewDataUrl = smallDataUrl;
+      }
+    }
+  } else if (stableBlob.size <= SMALL_INLINE_BINARY_BYTES) {
+    try {
+      smallDataUrl = await blobToDataUrl(stableBlob);
+      if (smallDataUrl && smallDataUrl.length <= 680_000) {
+        previewDataUrl = smallDataUrl;
+      }
+    } catch {
+      smallDataUrl = '';
+    }
   }
 
   const serverFileUrl = getChatMediaServerFileUrl(mediaId, cleanName, false);
@@ -788,33 +926,60 @@ export async function prepareAndStoreChatMedia(
     mediaType,
     mimeType: cleanMime,
     fileName: cleanName,
-    fileSize: file.size || 0,
-    blob: file,
+    fileSize: stableBlob.size || file.size || 0,
+    blob: stableBlob,
     dataUrl: smallDataUrl,
     previewDataUrl,
     serverFileUrl,
     createdAt: now,
   };
 
-  // 1. Save native Blob immediately to browser IndexedDB (~5ms even for 20MB!)
-  await saveMediaToIndexedDB(record);
-
-  // 2. Upload raw binary directly to server (/api/chat-media/binary)
-  const syncTasks: Promise<unknown>[] = [uploadBinaryToServer(record, file)];
-
-  // 3. Also sync small-to-medium (500KB–8MB) payloads via 480KB-sliced Firestore media_chunks
-  if (
-    file.size > SMALL_INLINE_BINARY_BYTES &&
-    file.size <= FIRESTORE_CHUNK_MAX_BINARY_BYTES
-  ) {
-    syncTasks.push(
-      uploadFirestoreMediaChunks(chatId, mediaId, file, cleanMime, now).then((chunks) => {
-        record.totalChunks = chunks;
-      })
-    );
+  // 1. Persist locally in IndexedDB (fall back gracefully if IDB unavailable/virtual-FD)
+  try {
+    const saved = await saveMediaToIndexedDB(record);
+    if (!saved && stableBlob === file && file.size <= 12 * 1024 * 1024) {
+      const ab = await file.arrayBuffer().catch(() => null);
+      if (ab) {
+        record.blob = new Blob([ab], { type: cleanMime });
+        await saveMediaToIndexedDB(record);
+      }
+    }
+  } catch {
+    // Keep staging alive via memoryMediaCache & server upload even if IndexedDB is blocked
+    if (previewDataUrl) {
+      memoryMediaCache.set(mediaId, {
+        ...record,
+        blob: stableBlob.size <= MAX_IN_MEMORY_CACHE_BYTES ? stableBlob : undefined,
+        isPreviewOnly: stableBlob.size > MAX_IN_MEMORY_CACHE_BYTES,
+      });
+    }
   }
 
-  await Promise.all(syncTasks);
+  // 2. Start binary server upload right away (awaited cleanly in handleSend, never blocks UI staging!)
+  const binaryPromise = uploadBinaryToServer(record, record.blob || stableBlob)
+    .catch(() => false)
+    .finally(() => {
+      window.setTimeout(() => {
+        if (pendingBinaryUploads.get(mediaId) === binaryPromise) {
+          pendingBinaryUploads.delete(mediaId);
+        }
+      }, 30_000);
+    });
+  pendingBinaryUploads.set(mediaId, binaryPromise);
+
+  // 3. Fire-and-forget Firestore chunk backup (500KB–8MB) so slow/offline Firestore NEVER hangs staging
+  if (
+    stableBlob.size > SMALL_INLINE_BINARY_BYTES &&
+    stableBlob.size <= FIRESTORE_CHUNK_MAX_BINARY_BYTES
+  ) {
+    void uploadFirestoreMediaChunks(
+      chatId,
+      mediaId,
+      record.blob || stableBlob,
+      cleanMime,
+      now
+    ).catch(() => 0);
+  }
 
   return record;
 }

@@ -251,6 +251,14 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
             loading="lazy"
             decoding="async"
             onLoad={() => onMediaLoaded?.()}
+            onError={() => {
+              if (
+                resolved?.serverFileUrl &&
+                bubbleThumbSrc !== resolved.serverFileUrl
+              ) {
+                setDisplaySrc(resolved.serverFileUrl);
+              }
+            }}
             onClick={() => setIsLightboxOpen(true)}
             className="max-h-[240px] w-full object-cover cursor-pointer transition-transform duration-200 hover:scale-[1.01]"
           />
