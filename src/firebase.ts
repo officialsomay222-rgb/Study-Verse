@@ -215,11 +215,45 @@ async function postUserToServerRegistry(payload: {
   }
 }
 
+export const CURRENT_PROFILE_SYNC_VERSION = 2;
+const FINAL_SYNC_EPOCH_KEY = 'studyverse_final_profile_sync_v2';
+
+export function countDisplayLetters(raw?: string): number {
+  const clean = (raw || '').trim().replace(/\s+/g, ' ');
+  const matches = clean.match(/[a-zA-Z\u00C0-\u024F\u0900-\u097F\u0980-\u0DFF\u4E00-\u9FFF]/g);
+  return matches ? matches.length : 0;
+}
+
 export function isValidRealDisplayName(raw?: string): boolean {
-  const clean = (raw || '').trim();
-  if (clean.length < 2) return false;
-  if (/^(Visitor|Member|Guest|User)\s+[a-zA-Z0-9_-]{3,8}$/i.test(clean)) return false;
+  const clean = (raw || '').trim().replace(/\s+/g, ' ');
+  if (clean.length < 3) return false;
+  if (countDisplayLetters(clean) < 3) return false;
+  if (/^(Visitor|Member|Guest|User)\s*[a-zA-Z0-9_-]*$/i.test(clean)) return false;
   return true;
+}
+
+export function markFinalSyncEpochCompleted(userId?: string): void {
+  const uid = getOrCreateDeviceUserId(userId);
+  try {
+    localStorage.setItem(FINAL_SYNC_EPOCH_KEY, uid);
+  } catch {
+    // ignore
+  }
+}
+
+export function hasCompletedFinalSyncEpoch(user?: UserConfig | null): boolean {
+  if (!user || user.isFirstTime) return false;
+  if (!isValidRealDisplayName(user.name)) return false;
+  const uid = getOrCreateDeviceUserId(user.userId);
+  if (user.profileSyncVersion === CURRENT_PROFILE_SYNC_VERSION) {
+    markFinalSyncEpochCompleted(uid);
+    return true;
+  }
+  try {
+    return localStorage.getItem(FINAL_SYNC_EPOCH_KEY) === uid;
+  } catch {
+    return false;
+  }
 }
 
 export function isUnnamedOrBotVisitor(u: Partial<ChatUserProfile>): boolean {
@@ -239,10 +273,10 @@ export function isUnnamedOrBotVisitor(u: Partial<ChatUserProfile>): boolean {
 
 /**
  * Registers or updates a user's profile in BOTH /chat_users/{userId} and /api/chat-users/register
- * Requires a valid real display name (never registers pre-login Visitor xxxx entries).
+ * Requires a valid real display name (> 2 letters) and marks sync epoch completed once persisted.
  */
 export async function syncChatUserProfile(user: UserConfig): Promise<boolean> {
-  const cleanName = sanitizeDisplayText(user.name || '', 60);
+  const cleanName = sanitizeDisplayText(user.name || '', 60).replace(/\s+/g, ' ');
   if (!isValidRealDisplayName(cleanName) || user.isFirstTime) return false;
 
   const userId = getOrCreateDeviceUserId(user.userId);
@@ -314,6 +348,35 @@ export async function syncChatUserProfile(user: UserConfig): Promise<boolean> {
   });
   pendingSyncByUserId.set(userId, promise);
   return promise;
+}
+
+/**
+ * Verifies on server that /chat_users/{userId} actually exists with a valid >2-letter name;
+ * auto-heals missing or outdated docs silently if user already passed the final sync gate.
+ */
+export async function ensureChatUserSynced(user: UserConfig): Promise<boolean> {
+  if (!hasCompletedFinalSyncEpoch(user)) return false;
+  const uid = getOrCreateDeviceUserId(user.userId);
+  const cleanName = sanitizeDisplayText(user.name || '', 60).replace(/\s+/g, ' ');
+  if (!isValidRealDisplayName(cleanName)) return false;
+
+  try {
+    const snap = await getDocFromServer(doc(db, 'chat_users', uid));
+    if (snap.exists()) {
+      const data = snap.data() as Partial<ChatUserProfile>;
+      if (data.hasSetName === true && data.name === cleanName) {
+        return true;
+      }
+    }
+  } catch {
+    // Offline or transient read failure -> attempt push below
+  }
+
+  return syncChatUserProfile({
+    ...user,
+    userId: uid,
+    name: cleanName,
+  });
 }
 
 /**

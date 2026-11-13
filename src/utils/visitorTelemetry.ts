@@ -1,4 +1,9 @@
-import { syncVisitorTelemetryToFirestore, getOrCreateDeviceUserId } from '../firebase';
+import {
+  syncVisitorTelemetryToFirestore,
+  getOrCreateDeviceUserId,
+  hasCompletedFinalSyncEpoch,
+  isValidRealDisplayName,
+} from '../firebase';
 import { UserConfig } from '../types';
 
 const STATS_STORAGE_KEY = 'studyverse_visitor_stats_v1';
@@ -72,14 +77,12 @@ export function isAutomatedVisitor(): boolean {
 }
 
 /**
- * Returns true ONLY after a real visitor has completed the mandatory Name Setup screen.
+ * Returns true ONLY after a real visitor has completed the mandatory Name & ID Sync screen (> 2 letters).
  */
 export function hasCompletedNameGate(user: UserConfig): boolean {
   if (!user || user.isFirstTime) return false;
-  const cleanName = (user.name || '').trim();
-  if (cleanName.length < 2) return false;
-  if (/^(Visitor|Member)\s+[a-zA-Z0-9_-]{3,8}$/i.test(cleanName)) return false;
-  return true;
+  if (!isValidRealDisplayName(user.name)) return false;
+  return hasCompletedFinalSyncEpoch(user);
 }
 
 export function collectDeviceSnapshot(): {

@@ -29,6 +29,7 @@ export interface UserConfig {
   avatarUrl: string;
   isFirstTime: boolean;
   createdAt?: number;
+  profileSyncVersion?: number;
 }
 
 export interface SuperProfileState {

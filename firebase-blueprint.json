@@ -31,7 +31,8 @@
         },
         "name": {
           "type": "string",
-          "description": "User display name entered during signup or profile edit"
+          "minLength": 3,
+          "description": "User display name (> 2 letters) entered during signup or profile sync"
         },
         "avatarUrl": {
           "type": "string",

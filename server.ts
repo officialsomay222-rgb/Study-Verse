@@ -153,12 +153,19 @@ function isBotUserAgentOrDevice(uaHeader?: unknown, deviceLabel?: unknown): bool
   );
 }
 
+function hasMoreThanTwoLetters(rawName: string): boolean {
+  const clean = rawName.trim().replace(/\s+/g, " ");
+  if (clean.length < 3) return false;
+  const letters = clean.match(/[a-zA-Z\u00C0-\u024F\u0900-\u097F\u0980-\u0DFF\u4E00-\u9FFF]/g);
+  return Boolean(letters && letters.length >= 3);
+}
+
 function isUnnamedOrBotChatUser(u: Partial<StoredChatUser>): boolean {
   if (!u) return true;
   const cleanName = (u.name || "").trim();
-  if (!cleanName || cleanName.length < 2) return true;
+  if (!hasMoreThanTwoLetters(cleanName)) return true;
   if (u.hasSetName === false) return true;
-  if (/^(Visitor|Member|Guest|User)\s+[a-zA-Z0-9_-]{3,8}$/i.test(cleanName)) return true;
+  if (/^(Visitor|Member|Guest|User)\s*[a-zA-Z0-9_-]*$/i.test(cleanName)) return true;
   return false;
 }
 
@@ -495,12 +502,11 @@ app.post("/api/chat-users/register", (req, res) => {
     return res.json({ success: true, ignored: true });
   }
 
-  const cleanName = sanitizeChatDisplayName(name);
+  const cleanName = sanitizeChatDisplayName(name).replace(/\s+/g, " ");
   if (
-    !cleanName ||
-    cleanName.length < 2 ||
+    !hasMoreThanTwoLetters(cleanName) ||
     hasSetName !== true ||
-    /^(Visitor|Member|Guest|User)\s+[a-zA-Z0-9_-]{3,8}$/i.test(cleanName)
+    /^(Visitor|Member|Guest|User)\s*[a-zA-Z0-9_-]*$/i.test(cleanName)
   ) {
     return res.json({ success: true, ignored: true });
   }
@@ -631,12 +637,11 @@ app.post(
       return res.json({ success: true, ignored: true });
     }
 
-    const cleanSubmittedName = sanitizeChatDisplayName(name);
+    const cleanSubmittedName = sanitizeChatDisplayName(name).replace(/\s+/g, " ");
     if (
       hasSetName !== true ||
-      !cleanSubmittedName ||
-      cleanSubmittedName.length < 2 ||
-      /^(Visitor|Member|Guest|User)\s+[a-zA-Z0-9_-]{3,8}$/i.test(cleanSubmittedName)
+      !hasMoreThanTwoLetters(cleanSubmittedName) ||
+      /^(Visitor|Member|Guest|User)\s*[a-zA-Z0-9_-]*$/i.test(cleanSubmittedName)
     ) {
       return res.json({ success: true, ignored: true });
     }

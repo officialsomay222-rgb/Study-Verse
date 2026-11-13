@@ -28,6 +28,11 @@ import {
   saveGlobalConfigToFirestore,
   getOrCreateDeviceUserId,
   syncChatUserProfile,
+  ensureChatUserSynced,
+  CURRENT_PROFILE_SYNC_VERSION,
+  hasCompletedFinalSyncEpoch,
+  markFinalSyncEpochCompleted,
+  isValidRealDisplayName,
   subscribeToAllChatUsers,
   subscribeToUserChatStatus,
   testFirestoreConnection,
@@ -497,10 +502,10 @@ export default function App() {
   const pushMemberProfile = (target: UserConfig, force = false) => {
     if (isAutomatedVisitor() || !hasCompletedNameGate(target)) return;
     const uid = getOrCreateDeviceUserId(target.userId);
-    const effectiveName = (target.name || '').trim();
-    if (!effectiveName) return;
+    const effectiveName = (target.name || '').trim().replace(/\s+/g, ' ');
+    if (!isValidRealDisplayName(effectiveName)) return;
 
-    const key = `${uid}|${effectiveName}|${target.avatarUrl || ''}|${lastUpdatedAtRef.current}`;
+    const key = `${uid}|${effectiveName}|${target.avatarUrl || ''}|${target.profileSyncVersion || 0}|${lastUpdatedAtRef.current}`;
     const now = Date.now();
     if (!force && key === lastSyncedKeyRef.current && now - lastProfileSyncAtRef.current < 60_000) {
       return;
@@ -508,11 +513,13 @@ export default function App() {
 
     lastSyncedKeyRef.current = key;
     lastProfileSyncAtRef.current = now;
-    syncChatUserProfile({
+    const payload: UserConfig = {
       ...target,
       userId: uid,
       name: effectiveName,
-    }).catch((err) => {
+    };
+    const syncOp = force ? syncChatUserProfile(payload) : ensureChatUserSynced(payload);
+    syncOp.catch((err) => {
       console.warn('Chat user profile sync deferred:', err);
     });
   };
@@ -521,7 +528,7 @@ export default function App() {
   useEffect(() => {
     pushMemberProfile(user, lastUpdatedAt > 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user.userId, user.name, user.avatarUrl, user.isFirstTime, lastUpdatedAt]);
+  }, [user.userId, user.name, user.avatarUrl, user.isFirstTime, user.profileSyncVersion, lastUpdatedAt]);
 
   // Also re-sync active member when returning to tab or coming back online so older/offline sessions push automatically
   useEffect(() => {
@@ -540,7 +547,7 @@ export default function App() {
     };
   }, []);
 
-  // Trace arrival & leave telemetry ONLY AFTER user has completed mandatory Name Setup (never logs unnamed bots)
+  // Trace arrival & leave telemetry ONLY AFTER user has completed mandatory Name & ID Sync (never logs unnamed bots)
   useEffect(() => {
     if (isAdminView || isAutomatedVisitor() || !hasCompletedNameGate(user)) {
       return;
@@ -567,7 +574,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibility);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAdminView, user.isFirstTime, user.name]);
+  }, [isAdminView, user.isFirstTime, user.name, user.profileSyncVersion]);
 
   // Real-time chat subscription: Super Profile sees ALL named members; auto-purges legacy unnamed/bot entries
   useEffect(() => {
@@ -602,8 +609,11 @@ export default function App() {
     ? chatUsers.reduce((sum, u) => sum + (u.unreadByAdmin || 0), 0)
     : myChatStatus?.unreadByUser || 0;
 
-  // Name setup modal state (strictly enforced until a real name is set)
-  const mustCompleteNameSetup = user.isFirstTime || !(user.name || '').trim();
+  // Name setup modal state (strictly enforced once until a >2-letter real name is saved)
+  const mustCompleteNameSetup =
+    user.isFirstTime ||
+    !isValidRealDisplayName(user.name) ||
+    !hasCompletedFinalSyncEpoch(user);
   const [isNameModalOpen, setIsNameModalOpen] = useState<boolean>(mustCompleteNameSetup);
 
   // Save changes to localStorage & sync root canvas background color with active theme
@@ -684,17 +694,23 @@ export default function App() {
 
   const handleSaveName = (newName: string, newAvatarUrl: string) => {
     const uid = getOrCreateDeviceUserId(user.userId);
+    const cleanName = newName.trim().replace(/\s+/g, ' ');
     const updatedUser: UserConfig = {
       userId: uid,
-      name: newName.trim(),
+      name: cleanName,
       avatarUrl: newAvatarUrl,
       isFirstTime: false,
       createdAt: user.createdAt || Date.now(),
+      profileSyncVersion: CURRENT_PROFILE_SYNC_VERSION,
     };
+    markFinalSyncEpochCompleted(uid);
+    try {
+      localStorage.setItem('app_user_config', JSON.stringify(updatedUser));
+    } catch {}
     setUser(updatedUser);
     setIsNameModalOpen(false);
     pushMemberProfile(updatedUser, true);
-    trackVisitorEvent('action', updatedUser, 'Set Name');
+    trackVisitorEvent('enter', updatedUser, 'Entered Site');
   };
 
   const handleActivateSuperProfile = (next: SuperProfileState) => {
@@ -927,6 +943,7 @@ export default function App() {
           currentName={user.name}
           currentAvatar={user.avatarUrl}
           isFirstTime={mustCompleteNameSetup}
+          isDark={isDark}
           onSave={handleSaveName}
           onClose={() => {
             if (!mustCompleteNameSetup) setIsNameModalOpen(false);
@@ -1082,6 +1099,7 @@ export default function App() {
         currentName={user.name}
         currentAvatar={user.avatarUrl}
         isFirstTime={mustCompleteNameSetup}
+        isDark={isDark}
         onSave={handleSaveName}
         onClose={() => {
           if (!mustCompleteNameSetup) setIsNameModalOpen(false);

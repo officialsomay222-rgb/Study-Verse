@@ -9,6 +9,7 @@ interface NameSetupModalProps {
   onSave: (name: string, avatarUrl: string) => void;
   onClose?: () => void;
   isFirstTime?: boolean;
+  isDark?: boolean;
 }
 
 const PRESET_AVATARS = [
@@ -25,6 +26,7 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
   onSave,
   onClose,
   isFirstTime = false,
+  isDark = true,
 }) => {
   const [name, setName] = useState(currentName || '');
   const [avatarUrl, setAvatarUrl] = useState(currentAvatar || PRESET_AVATARS[0]);
@@ -106,12 +108,9 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = name.trim().replace(/\s+/g, ' ');
-    if (cleaned.length < 2) {
-      setFormError('Please enter your real name (at least 2 characters).');
-      return;
-    }
-    if (!/[a-zA-Z\u0900-\u097F]/.test(cleaned)) {
-      setFormError('Display name must contain letters.');
+    const letterCount = (cleaned.match(/[a-zA-Z\u00C0-\u024F\u0900-\u097F\u0980-\u0DFF\u4E00-\u9FFF]/g) || []).length;
+    if (cleaned.length < 3 || letterCount < 3) {
+      setFormError('Name must be more than 2 letters (at least 3 letters).');
       return;
     }
     if (/^(visitor|member|guest|user)\s*[a-zA-Z0-9_-]*$/i.test(cleaned)) {
@@ -123,21 +122,47 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-xl animate-in fade-in duration-200">
-      <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain liquid-glass-surface liquid-specular-rim bg-[#0B101E]/92 text-white border border-white/15 rounded-[2.5rem] p-6.5 shadow-[0_25px_60px_rgba(0,0,0,0.7),inset_0_1px_1px_rgba(255,255,255,0.2)] space-y-6 relative">
+    <div
+      className={`fixed inset-0 z-50 flex items-center justify-center p-4 pt-[max(1rem,env(safe-area-inset-top,0px))] pb-[max(1rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xl animate-in fade-in duration-200 ${
+        isDark ? 'bg-black/80' : 'bg-slate-900/35'
+      }`}
+    >
+      <div
+        className={`w-full max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain liquid-glass-surface liquid-specular-rim rounded-[2.5rem] p-6.5 space-y-6 relative border ${
+          isDark
+            ? 'bg-[#0B101E]/95 text-white border-white/15 shadow-[0_25px_60px_rgba(0,0,0,0.7),inset_0_1px_1px_rgba(255,255,255,0.2)]'
+            : 'bg-white/95 text-gray-900 border-gray-200/80 shadow-[0_24px_60px_rgba(15,23,42,0.18)]'
+        }`}
+      >
         {/* Glow effect */}
-        <div className="absolute top-[-20%] right-[-10%] w-56 h-56 bg-indigo-500/25 rounded-full blur-[60px] pointer-events-none"></div>
-        <div className="absolute bottom-[-20%] left-[-10%] w-48 h-48 bg-purple-500/20 rounded-full blur-[50px] pointer-events-none"></div>
+        <div
+          className={`absolute top-[-20%] right-[-10%] w-56 h-56 rounded-full blur-[60px] pointer-events-none ${
+            isDark ? 'bg-indigo-500/25' : 'bg-indigo-400/20'
+          }`}
+        ></div>
+        <div
+          className={`absolute bottom-[-20%] left-[-10%] w-48 h-48 rounded-full blur-[50px] pointer-events-none ${
+            isDark ? 'bg-purple-500/20' : 'bg-purple-400/15'
+          }`}
+        ></div>
 
         <div className="text-center space-y-2 relative z-10">
-          <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl liquid-glass-surface bg-indigo-500/15 text-indigo-300 mb-2 border border-indigo-400/25 shadow-inner">
+          <div
+            className={`inline-flex items-center justify-center w-12 h-12 rounded-2xl mb-2 border shadow-inner ${
+              isDark
+                ? 'bg-indigo-500/15 text-indigo-300 border-indigo-400/25'
+                : 'bg-indigo-50 text-indigo-600 border-indigo-200/80'
+            }`}
+          >
             <Sparkles size={24} />
           </div>
           <h2 className="text-2xl font-extrabold tracking-tight">
             {isFirstTime ? 'Welcome to StudyVerse!' : 'Edit Profile'}
           </h2>
-          <p className="text-xs text-gray-400">
-            {isFirstTime ? 'Enter your name & photo to join and unlock Direct Chat.' : 'Update your username and profile picture.'}
+          <p className={`text-xs ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
+            {isFirstTime
+              ? 'Enter your name (more than 2 letters) & photo to join and unlock Direct Chat.'
+              : 'Update your username (more than 2 letters) and profile picture.'}
           </p>
         </div>
 
@@ -145,7 +170,13 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
           {/* Main Avatar Preview + Gallery Upload Button */}
           <div className="flex flex-col items-center justify-center gap-3">
             <div className="relative group">
-              <div className="w-24 h-24 rounded-full overflow-hidden border-3 border-indigo-400/60 p-1 bg-white/[0.04] shadow-xl">
+              <div
+                className={`w-24 h-24 rounded-full overflow-hidden border-3 p-1 shadow-xl ${
+                  isDark
+                    ? 'border-indigo-400/60 bg-white/[0.04]'
+                    : 'border-indigo-500/45 bg-indigo-50/70'
+                }`}
+              >
                 <ImageWithFallback
                   src={avatarUrl}
                   alt="Avatar Preview"
@@ -158,7 +189,9 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="absolute bottom-0 right-0 w-8 h-8 rounded-full bg-gradient-to-r from-indigo-500 to-purple-600 text-white flex items-center justify-center shadow-lg border-2 border-[#0B101E] hover:scale-110 active:scale-95 transition-transform"
+                className={`absolute bottom-0 right-0 w-8 h-8 rounded-full bg-gradient-to-r from-indigo-500 to-purple-600 text-white flex items-center justify-center shadow-lg border-2 hover:scale-110 active:scale-95 transition-transform ${
+                  isDark ? 'border-[#0B101E]' : 'border-white'
+                }`}
                 title="Choose from Gallery"
               >
                 <Camera size={15} />
@@ -178,7 +211,11 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl liquid-glass-surface bg-white/[0.06] hover:bg-white/[0.1] text-xs font-bold text-indigo-300 border border-white/10 transition-all active:scale-95 shadow-md"
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold border transition-all active:scale-95 shadow-sm ${
+                isDark
+                  ? 'bg-white/[0.06] hover:bg-white/[0.1] text-indigo-300 border-white/10'
+                  : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-600 border-indigo-200/80'
+              }`}
             >
               <Upload size={14} /> Choose Photo from Gallery
             </button>
@@ -186,7 +223,11 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
 
           {/* Preset Avatars */}
           <div className="space-y-2">
-            <label className="text-[11px] font-bold uppercase tracking-wider text-gray-400 block text-center">
+            <label
+              className={`text-[11px] font-bold uppercase tracking-wider block text-center ${
+                isDark ? 'text-gray-400' : 'text-gray-500'
+              }`}
+            >
               Or Choose Preset Avatar
             </label>
             <div className="flex items-center justify-center gap-3 py-1">
@@ -197,8 +238,10 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
                   onClick={() => { setAvatarUrl(url); setShowCustomInput(false); }}
                   className={`relative rounded-full p-0.5 transition-all ${
                     avatarUrl === url && !showCustomInput
-                      ? 'ring-2 ring-indigo-400 ring-offset-2 ring-offset-[#0B101E] scale-105 shadow-[0_0_12px_rgba(99,102,241,0.5)]'
-                      : 'opacity-70 hover:opacity-100'
+                      ? `ring-2 ring-indigo-500 ring-offset-2 scale-105 shadow-[0_0_12px_rgba(99,102,241,0.45)] ${
+                          isDark ? 'ring-offset-[#0B101E]' : 'ring-offset-white'
+                        }`
+                      : 'opacity-75 hover:opacity-100'
                   }`}
                 >
                   <ImageWithFallback
@@ -221,7 +264,9 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
               <button
                 type="button"
                 onClick={() => setShowCustomInput(!showCustomInput)}
-                className="text-xs text-indigo-400 hover:underline inline-flex items-center gap-1 font-medium"
+                className={`text-xs hover:underline inline-flex items-center gap-1 font-semibold ${
+                  isDark ? 'text-indigo-400' : 'text-indigo-600'
+                }`}
               >
                 <ImageIcon size={12} /> {showCustomInput ? 'Hide image URL' : 'Use Image Web URL'}
               </button>
@@ -235,7 +280,11 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
                       setCustomAvatarInput(e.target.value);
                       if (e.target.value) setAvatarUrl(e.target.value);
                     }}
-                    className="w-full liquid-glass-surface bg-white/[0.05] border border-white/10 rounded-xl px-3 py-2 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-indigo-400"
+                    className={`w-full border rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-indigo-500 ${
+                      isDark
+                        ? 'bg-white/[0.06] border-white/15 text-white placeholder-gray-500'
+                        : 'bg-gray-50 border-gray-200 text-gray-900 placeholder-gray-400'
+                    }`}
                   />
                 </div>
               )}
@@ -244,29 +293,47 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
 
           {/* Name Input */}
           <div className="space-y-1.5 pt-1">
-            <label className="text-xs font-bold uppercase tracking-wider text-gray-400 block">
+            <label
+              className={`text-xs font-bold uppercase tracking-wider block ${
+                isDark ? 'text-gray-400' : 'text-gray-600'
+              }`}
+            >
               Display Name
             </label>
             <div className="relative">
-              <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">
+              <div
+                className={`absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none ${
+                  isDark ? 'text-gray-400' : 'text-gray-500'
+                }`}
+              >
                 <User size={18} />
               </div>
               <input
                 type="text"
                 required
-                minLength={2}
+                minLength={3}
                 maxLength={60}
-                placeholder="Enter your name (e.g. Somay)"
+                placeholder="Enter your name (3+ letters, e.g. Somay)"
                 value={name}
                 onChange={(e) => {
                   setName(e.target.value);
                   if (formError) setFormError('');
                 }}
-                className="w-full liquid-glass-surface bg-white/[0.05] border border-white/10 text-white text-sm rounded-xl pl-10 pr-4 py-3 focus:outline-none focus:border-indigo-400 focus:ring-1 focus:ring-indigo-400 transition-all font-semibold"
+                className={`w-full border text-sm rounded-xl pl-10 pr-4 py-3 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/30 transition-all font-semibold ${
+                  isDark
+                    ? 'bg-white/[0.06] border-white/15 text-white placeholder-gray-500'
+                    : 'bg-gray-50 border-gray-200 text-gray-900 placeholder-gray-400'
+                }`}
               />
             </div>
             {formError && (
-              <p className="text-xs font-semibold text-rose-300 bg-rose-500/15 border border-rose-500/30 rounded-xl px-3 py-2">
+              <p
+                className={`text-xs font-semibold rounded-xl px-3 py-2 border ${
+                  isDark
+                    ? 'text-rose-300 bg-rose-500/15 border-rose-500/30'
+                    : 'text-rose-700 bg-rose-50 border-rose-200'
+                }`}
+              >
                 {formError}
               </p>
             )}
@@ -278,7 +345,11 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="flex-1 py-3 px-4 rounded-xl liquid-glass-surface bg-white/[0.06] text-gray-300 font-bold text-sm hover:bg-white/[0.1] transition-colors border border-white/10"
+                className={`flex-1 py-3 px-4 rounded-xl font-bold text-sm transition-colors border ${
+                  isDark
+                    ? 'bg-white/[0.06] hover:bg-white/[0.1] text-gray-300 border-white/10'
+                    : 'bg-gray-100 hover:bg-gray-200 text-gray-700 border-gray-200'
+                }`}
               >
                 Cancel
               </button>
