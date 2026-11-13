@@ -225,10 +225,10 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     const refMax = Math.max(baseViewportHeightRef.current, layoutH);
     const totalShrink = refMax - vvH;
     const activeInputFocused = document.activeElement === inputRef.current;
-    const kbOpen = totalShrink > 110 || (activeInputFocused && totalShrink > 70);
 
     const spacerH = bottomSpacerRef.current?.offsetHeight || 16;
     const kbOverlapFromBottom = Math.max(0, Math.round(layoutH - vvH - vvOffsetTop));
+    const kbOpen = activeInputFocused && (totalShrink > 70 || kbOverlapFromBottom > 24);
 
     let composerTranslateY = 0;
     if (kbOpen) {
@@ -723,8 +723,6 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     if (!ok) {
       setSendError('Message could not be sent. Please check your connection.');
       if (!presetText) setInputText(cleanText);
-    } else {
-      inputRef.current?.focus();
     }
   };
 
