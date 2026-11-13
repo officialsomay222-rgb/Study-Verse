@@ -7,8 +7,8 @@ import {
   mediaSourceToBlob,
   triggerDirectServerDownload,
   isServerUrlReachable,
-  isAndroidWebView,
 } from './downloadHelper';
+import { compressImageFileLightweight } from './imageProcessor';
 
 export type ChatMediaType = 'image' | 'video' | 'audio' | 'file';
 
@@ -244,24 +244,40 @@ export async function getChatStorageQuotaInfo(): Promise<ChatStorageQuotaInfo> {
   };
 }
 
-export async function saveMediaToIndexedDB(record: StoredChatMedia): Promise<boolean> {
-  if (!record || !record.mediaId || (!record.blob && !record.dataUrl)) return false;
+async function evictOldestMediaFromIndexedDB(count = 6): Promise<void> {
+  const idb = await openMediaDatabase();
+  if (!idb) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = idb.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const index = store.index('by_createdAt');
+      let deleted = 0;
+      const req = index.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor && deleted < count) {
+          cursor.delete();
+          deleted += 1;
+          cursor.continue();
+        }
+      };
+      tx.oncomplete = () => {
+        idb.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        idb.close();
+        resolve();
+      };
+    } catch {
+      idb.close();
+      resolve();
+    }
+  });
+}
 
-  const estimatedSize =
-    record.blob?.size || record.fileSize || record.dataUrl?.length || 0;
-  if (estimatedSize <= MAX_IN_MEMORY_CACHE_BYTES) {
-    memoryMediaCache.set(record.mediaId, record);
-    saveToLocalStorageCache(record);
-  } else if (record.previewDataUrl && record.previewDataUrl.length <= 250_000) {
-    // Store only lightweight preview metadata in memory cache for instant scroll
-    memoryMediaCache.set(record.mediaId, {
-      ...record,
-      blob: undefined,
-      dataUrl: '',
-      isPreviewOnly: true,
-    });
-  }
-
+async function putRecordToIdb(record: StoredChatMedia): Promise<boolean> {
   const idb = await openMediaDatabase();
   if (!idb) return true;
 
@@ -283,6 +299,32 @@ export async function saveMediaToIndexedDB(record: StoredChatMedia): Promise<boo
       resolve(false);
     }
   });
+}
+
+export async function saveMediaToIndexedDB(record: StoredChatMedia): Promise<boolean> {
+  if (!record || !record.mediaId || (!record.blob && !record.dataUrl)) return false;
+
+  const estimatedSize =
+    record.blob?.size || record.fileSize || record.dataUrl?.length || 0;
+  if (estimatedSize <= MAX_IN_MEMORY_CACHE_BYTES) {
+    memoryMediaCache.set(record.mediaId, record);
+    saveToLocalStorageCache(record);
+  } else if (record.previewDataUrl && record.previewDataUrl.length <= 250_000) {
+    // Store only lightweight preview metadata in memory cache for instant scroll
+    memoryMediaCache.set(record.mediaId, {
+      ...record,
+      blob: undefined,
+      dataUrl: '',
+      isPreviewOnly: true,
+    });
+  }
+
+  const saved = await putRecordToIdb(record);
+  if (saved) return true;
+
+  // Auto-evict oldest items on quota pressure and retry once
+  await evictOldestMediaFromIndexedDB(6);
+  return putRecordToIdb(record);
 }
 
 export function getCachedMediaSync(mediaId?: string): StoredChatMedia | null {
@@ -474,10 +516,6 @@ export function createBlobUrlFromDataUrl(
   return dataUrl;
 }
 
-/**
- * Zero-lag download helper that handles both native Blobs from IndexedDB
- * and direct server URLs for >10MB files without creating huge base64 strings.
- */
 export async function downloadChatMedia(
   optionsOrSrc:
     | string
@@ -509,8 +547,8 @@ export async function downloadChatMedia(
     ? getChatMediaServerFileUrl(opts.mediaId, safeName, true)
     : undefined;
 
-  // 1. On Android WebView, if the binary file is on the server, stream straight via DownloadManager (0 RAM used!)
-  if (directServerUrl && isAndroidWebView() && navigator.onLine !== false) {
+  // 1. If the binary file is alive on the server, stream straight via browser/DownloadManager (0 JS RAM!)
+  if (directServerUrl && navigator.onLine !== false) {
     const streamed = await triggerDirectServerDownload(directServerUrl, safeName);
     if (streamed) return;
   }
@@ -521,11 +559,6 @@ export async function downloadChatMedia(
 
   if (!blob && opts.mediaId) {
     blob = await getMediaBlobFromIndexedDB(opts.mediaId);
-  }
-
-  if (!blob && directServerUrl && navigator.onLine !== false) {
-    const streamed = await triggerDirectServerDownload(directServerUrl, safeName);
-    if (streamed) return;
   }
 
   if (!blob && opts.dataUrl) {
@@ -547,7 +580,7 @@ export async function downloadChatMedia(
     return;
   }
 
-  // Fallback for direct URLs
+  // Final fallback for direct URLs
   if (directServerUrl) {
     await triggerDirectServerDownload(directServerUrl, safeName);
   }
@@ -555,88 +588,65 @@ export async function downloadChatMedia(
 
 async function createCompressedImagePreviewFromFile(
   file: File,
-  maxDim = 1080
+  maxDim = 960
 ): Promise<string> {
-  if (typeof window === 'undefined' || !file) return '';
-  const objectUrl = URL.createObjectURL(file);
-  try {
-    return await new Promise<string>((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        try {
-          let width = img.width || 600;
-          let height = img.height || 600;
-          if (width > height) {
-            if (width > maxDim) {
-              height = Math.round((height * maxDim) / width);
-              width = maxDim;
-            }
-          } else if (height > maxDim) {
-            width = Math.round((width * maxDim) / height);
-            height = maxDim;
-          }
-          const canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            resolve('');
-            return;
-          }
-          ctx.drawImage(img, 0, 0, width, height);
-          let compressed = canvas.toDataURL('image/jpeg', 0.72);
-          if (compressed.length > 520_000) {
-            compressed = canvas.toDataURL('image/jpeg', 0.5);
-          }
-          resolve(compressed.length <= 650_000 ? compressed : '');
-        } catch {
-          resolve('');
-        }
-      };
-      img.onerror = () => resolve('');
-      img.src = objectUrl;
-    });
-  } finally {
-    URL.revokeObjectURL(objectUrl);
+  return compressImageFileLightweight(file, {
+    maxDimension: maxDim,
+    quality: 0.72,
+    maxBytes: 420_000,
+  });
+}
+
+// 480,000 is an exact multiple of 3 so base64 encoding emits zero `=` padding until the very last chunk
+const RAW_SLICE_BYTES = 480_000;
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  const CHUNK = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    const sub = bytes.subarray(i, i + CHUNK);
+    binary += String.fromCharCode.apply(null, sub as unknown as number[]);
   }
+  return window.btoa(binary);
 }
 
 async function uploadFirestoreMediaChunks(
   chatId: string,
   mediaId: string,
   file: Blob,
+  mimeType: string,
   createdAt: number
 ): Promise<number> {
   if (!chatId || !mediaId || !file || file.size > FIRESTORE_CHUNK_MAX_BINARY_BYTES) {
     return 0;
   }
-  let dataUrl = '';
-  try {
-    dataUrl = await blobToDataUrl(file);
-  } catch {
-    return 0;
-  }
-  if (!dataUrl) return 0;
 
-  const totalChunks = Math.ceil(dataUrl.length / CHUNK_CHAR_SIZE);
+  const totalChunks = Math.ceil(file.size / RAW_SLICE_BYTES);
   if (totalChunks < 1 || totalChunks > MAX_FIRESTORE_CHUNKS) {
     return 0;
   }
 
+  const safeMime = mimeType || 'application/octet-stream';
+
   try {
-    // Sequential 2-at-a-time upload with yield so UI stays smooth instead of blasting all chunks
+    // Read & encode strictly 480KB binary slices at a time so RAM stays under 1MB even for 8MB uploads
     for (let i = 0; i < totalChunks; i += 2) {
       const batch: Promise<void>[] = [];
       for (let j = i; j < Math.min(i + 2, totalChunks); j++) {
-        const slice = dataUrl.slice(j * CHUNK_CHAR_SIZE, (j + 1) * CHUNK_CHAR_SIZE);
+        const start = j * RAW_SLICE_BYTES;
+        const end = Math.min(file.size, start + RAW_SLICE_BYTES);
+        const ab = await file.slice(start, end).arrayBuffer();
+        const b64 = uint8ToBase64(new Uint8Array(ab));
+        const chunkPayload = j === 0 ? `data:${safeMime};base64,${b64}` : b64;
         const chunkId = `${mediaId}_${j}`;
+
         batch.push(
           setDoc(doc(db, 'chats', chatId, 'media_chunks', chunkId), {
             mediaId,
             chatId,
             chunkIndex: j,
             totalChunks,
-            data: slice,
+            data: chunkPayload,
             createdAt,
           })
         );
@@ -692,6 +702,26 @@ async function downloadFirestoreMediaChunks(
 }
 
 async function uploadBinaryToServer(record: StoredChatMedia, file: File): Promise<boolean> {
+  // Prefer direct zero-copy octet-stream socket upload first (0 FormData cloning, 0 server Buffer RAM)
+  try {
+    const qs = new URLSearchParams({
+      mediaId: record.mediaId,
+      chatId: record.chatId,
+      mediaType: record.mediaType,
+      fileName: record.fileName,
+      mimeType: record.mimeType,
+      createdAt: String(record.createdAt),
+    });
+    const rawRes = await fetch(`/api/chat-media/binary?${qs.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+    if (rawRes.ok) return true;
+  } catch {
+    // Fallback to FormData below
+  }
+
   try {
     const formData = new FormData();
     formData.append('mediaId', record.mediaId);
@@ -706,25 +736,7 @@ async function uploadBinaryToServer(record: StoredChatMedia, file: File): Promis
       method: 'POST',
       body: formData,
     });
-    if (res.ok) return true;
-  } catch {
-    // try raw octet-stream fallback below
-  }
-
-  try {
-    const qs = new URLSearchParams({
-      mediaId: record.mediaId,
-      chatId: record.chatId,
-      mediaType: record.mediaType,
-      fileName: record.fileName,
-      mimeType: record.mimeType,
-    });
-    const rawRes = await fetch(`/api/chat-media/binary?${qs.toString()}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: file,
-    });
-    return rawRes.ok;
+    return res.ok;
   } catch {
     return false;
   }
@@ -790,13 +802,13 @@ export async function prepareAndStoreChatMedia(
   // 2. Upload raw binary directly to server (/api/chat-media/binary)
   const syncTasks: Promise<unknown>[] = [uploadBinaryToServer(record, file)];
 
-  // 3. Also sync small-to-medium (500KB–8MB) payloads via Firestore media_chunks sequentially
+  // 3. Also sync small-to-medium (500KB–8MB) payloads via 480KB-sliced Firestore media_chunks
   if (
     file.size > SMALL_INLINE_BINARY_BYTES &&
     file.size <= FIRESTORE_CHUNK_MAX_BINARY_BYTES
   ) {
     syncTasks.push(
-      uploadFirestoreMediaChunks(chatId, mediaId, file, now).then((chunks) => {
+      uploadFirestoreMediaChunks(chatId, mediaId, file, cleanMime, now).then((chunks) => {
         record.totalChunks = chunks;
       })
     );

@@ -200,26 +200,8 @@ export async function downloadBlobForAndroidAndWeb(
     try {
       let relayData: { id?: string; url?: string } | null = null;
 
-      // 2. Multipart binary POST (zero base64 string allocation)
-      try {
-        const formData = new FormData();
-        formData.append('file', blob, safeName);
-        formData.append('fileName', safeName);
-        formData.append('mimeType', mimeType);
-
-        const response = await fetch('/api/download-relay', {
-          method: 'POST',
-          body: formData,
-        });
-        if (response.ok) {
-          relayData = (await response.json()) as { id?: string; url?: string };
-        }
-      } catch {
-        relayData = null;
-      }
-
-      // 3. Raw octet-stream binary POST fallback (still zero base64 allocation)
-      if (!relayData?.url && navigator.onLine !== false) {
+      // 2. Direct raw octet-stream streaming POST (0 FormData boundary copy, 0 base64 bloat)
+      if (navigator.onLine !== false) {
         try {
           const rawUrl = `/api/download-relay?name=${encodeURIComponent(safeName)}&mime=${encodeURIComponent(mimeType)}`;
           const rawRes = await fetch(rawUrl, {
@@ -229,6 +211,26 @@ export async function downloadBlobForAndroidAndWeb(
           });
           if (rawRes.ok) {
             relayData = (await rawRes.json()) as { id?: string; url?: string };
+          }
+        } catch {
+          relayData = null;
+        }
+      }
+
+      // 3. Multipart FormData fallback
+      if (!relayData?.url && navigator.onLine !== false) {
+        try {
+          const formData = new FormData();
+          formData.append('file', blob, safeName);
+          formData.append('fileName', safeName);
+          formData.append('mimeType', mimeType);
+
+          const response = await fetch('/api/download-relay', {
+            method: 'POST',
+            body: formData,
+          });
+          if (response.ok) {
+            relayData = (await response.json()) as { id?: string; url?: string };
           }
         } catch {
           relayData = null;
@@ -294,10 +296,18 @@ export async function downloadBlobForAndroidAndWeb(
     }
   }
 
-  // Desktop / iOS / standard browser (zero-copy object URL)
+  // Desktop / iOS / standard browser: prefer zero-copy server stream if alive, else quick object URL
+  if (options?.directServerUrl && navigator.onLine !== false) {
+    const streamed = await triggerDirectServerDownload(
+      options.directServerUrl,
+      safeName
+    );
+    if (streamed) return;
+  }
+
   const blobUrl = URL.createObjectURL(blob);
   triggerAnchorDownload(blobUrl, safeName);
-  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 25_000);
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 5_000);
 }
 
 /**

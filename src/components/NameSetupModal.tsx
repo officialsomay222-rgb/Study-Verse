@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { User, Sparkles, Check, Image as ImageIcon, Upload, Camera } from 'lucide-react';
 import { ImageWithFallback } from './ImageWithFallback';
+import { compressImageFileLightweight } from '../utils/imageProcessor';
 
 interface NameSetupModalProps {
   isOpen: boolean;
@@ -46,41 +47,16 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
   }, [isOpen, currentName, currentAvatar]);
 
 
-  const compressImage = (file: File): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.readAsDataURL(file);
-      reader.onload = (event) => {
-        const img = new Image();
-        img.src = event.target?.result as string;
-        img.onload = () => {
-          const canvas = document.createElement('canvas');
-          const ctx = canvas.getContext('2d');
-          if (!ctx) return resolve(event.target?.result as string);
-          
-          let width = img.width;
-          let height = img.height;
-          const maxDim = 400; 
-          if (width > height) {
-            if (width > maxDim) {
-              height *= maxDim / width;
-              width = maxDim;
-            }
-          } else {
-            if (height > maxDim) {
-              width *= maxDim / height;
-              height = maxDim;
-            }
-          }
-          canvas.width = width;
-          canvas.height = height;
-          ctx.drawImage(img, 0, 0, width, height);
-          resolve(canvas.toDataURL('image/jpeg', 0.5));
-        };
-        img.onerror = (err) => reject(err);
-      };
-      reader.onerror = (err) => reject(err);
+  const compressImage = async (file: File): Promise<string> => {
+    const out = await compressImageFileLightweight(file, {
+      maxDimension: 400,
+      quality: 0.55,
+      maxBytes: 180_000,
     });
+    if (!out) {
+      throw new Error('Could not process image.');
+    }
+    return out;
   };
 
   if (!isOpen) return null;

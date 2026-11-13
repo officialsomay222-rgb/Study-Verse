@@ -105,7 +105,7 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
     onMediaLoaded,
   ]);
 
-  // Create lightweight object/stream URL only for renderable media (image/video/audio), and revoke cleanly
+  // Create lightweight object/stream URL only when needed (defer full-res image until Lightbox opens if thumbnail exists)
   useEffect(() => {
     let cancelled = false;
     let createdObjectUrl: string | null = null;
@@ -113,6 +113,12 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
 
     if (type === 'file') {
       setDisplaySrc('');
+      return;
+    }
+
+    const hasInlineThumb = Boolean(msg.mediaUrl || resolved?.previewDataUrl);
+    if (type === 'image' && hasInlineThumb && !isLightboxOpen) {
+      setDisplaySrc(resolved?.previewDataUrl || msg.mediaUrl || '');
       return;
     }
 
@@ -135,7 +141,7 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
         URL.revokeObjectURL(createdObjectUrl);
       }
     };
-  }, [resolved, msg.mediaType, msg.mediaUrl]);
+  }, [resolved, msg.mediaType, msg.mediaUrl, isLightboxOpen]);
 
   useEffect(() => {
     return () => {
@@ -149,6 +155,7 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
 
   const effectiveType = resolved?.mediaType || msg.mediaType || 'image';
   const effectiveSrc = displaySrc || resolved?.previewDataUrl || msg.mediaUrl || '';
+  const bubbleThumbSrc = resolved?.previewDataUrl || msg.mediaUrl || effectiveSrc;
   const effectiveName = resolved?.fileName || msg.mediaName || 'attachment';
   const effectiveMime =
     resolved?.mimeType || msg.mediaMimeType || 'application/octet-stream';
@@ -236,11 +243,13 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
 
   return (
     <div className={isDefaultCaption ? '' : 'mb-2'}>
-      {effectiveType === 'image' && effectiveSrc && (
+      {effectiveType === 'image' && bubbleThumbSrc && (
         <div className="relative group overflow-hidden rounded-2xl border border-white/15 bg-black/20">
           <img
-            src={effectiveSrc}
+            src={bubbleThumbSrc}
             alt={effectiveName}
+            loading="lazy"
+            decoding="async"
             onLoad={() => onMediaLoaded?.()}
             onClick={() => setIsLightboxOpen(true)}
             className="max-h-[240px] w-full object-cover cursor-pointer transition-transform duration-200 hover:scale-[1.01]"
@@ -273,7 +282,7 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
             src={effectiveSrc}
             controls
             playsInline
-            preload="metadata"
+            preload="none"
             onLoadedMetadata={() => onMediaLoaded?.()}
             className="max-h-[230px] w-full rounded-xl bg-black"
           />

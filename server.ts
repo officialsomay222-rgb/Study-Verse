@@ -1085,21 +1085,152 @@ function parseMultipartFormDataBuffer(
   };
 }
 
-// Raw binary upload endpoint for chat media/documents (up to 25MB with zero base64 JSON inflation)
+function streamOctetRequestToFile(
+  req: express.Request,
+  destPath: string,
+  maxBytes: number
+): Promise<{ bytes: number } | { errorStatus: number; errorMessage: string }> {
+  return new Promise((resolve) => {
+    let bytes = 0;
+    let settled = false;
+    const writeStream = fs.createWriteStream(destPath);
+
+    const finish = (
+      result: { bytes: number } | { errorStatus: number; errorMessage: string }
+    ) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+
+    req.on("data", (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (bytes > maxBytes) {
+        req.destroy();
+        writeStream.destroy();
+        safeUnlinkFile(destPath);
+        finish({
+          errorStatus: 413,
+          errorMessage: `File exceeds ${Math.round(maxBytes / (1024 * 1024))}MB limit`,
+        });
+      }
+    });
+
+    req.on("error", () => {
+      writeStream.destroy();
+      safeUnlinkFile(destPath);
+      finish({ errorStatus: 400, errorMessage: "Upload stream interrupted" });
+    });
+
+    writeStream.on("error", () => {
+      safeUnlinkFile(destPath);
+      finish({ errorStatus: 500, errorMessage: "Failed to persist media file" });
+    });
+
+    writeStream.on("finish", () => {
+      if (bytes === 0) {
+        safeUnlinkFile(destPath);
+        finish({ errorStatus: 400, errorMessage: "Missing or empty binary file" });
+      } else {
+        finish({ bytes });
+      }
+    });
+
+    req.pipe(writeStream);
+  });
+}
+
+// Raw binary upload endpoint for chat media/documents (streams zero-RAM for octet-stream, supports multipart fallback)
 app.post(
   "/api/chat-media/binary",
+  async (req, res, next) => {
+    const contentType = String(req.headers["content-type"] || "").toLowerCase();
+    if (!contentType.includes("application/octet-stream")) {
+      return next();
+    }
+
+    const cleanMediaId =
+      typeof req.query.mediaId === "string" ? req.query.mediaId.trim() : "";
+    const cleanChatId =
+      typeof req.query.chatId === "string" ? req.query.chatId.trim() : "";
+    if (
+      !/^[a-zA-Z0-9_-]{3,128}$/.test(cleanMediaId) ||
+      !/^[a-zA-Z0-9_-]{3,128}$/.test(cleanChatId)
+    ) {
+      return res
+        .status(400)
+        .json({ success: false, error: "Invalid mediaId or chatId" });
+    }
+
+    const rawMediaType =
+      typeof req.query.mediaType === "string" ? req.query.mediaType : "";
+    const validType =
+      rawMediaType === "image" ||
+      rawMediaType === "video" ||
+      rawMediaType === "audio" ||
+      rawMediaType === "file"
+        ? rawMediaType
+        : "file";
+    const fileName = sanitizeDownloadFileName(
+      typeof req.query.fileName === "string" ? req.query.fileName : "attachment"
+    );
+    const rawMime =
+      typeof req.query.mimeType === "string"
+        ? req.query.mimeType
+        : "application/octet-stream";
+    const mimeType = inferMimeTypeFromFileName(fileName, rawMime);
+
+    if (
+      chatMediaBinaryMap.size >= 45 &&
+      !chatMediaBinaryMap.has(cleanMediaId)
+    ) {
+      const oldestKey = chatMediaBinaryMap.keys().next().value;
+      if (oldestKey) {
+        const oldest = chatMediaBinaryMap.get(oldestKey);
+        safeUnlinkFile(oldest?.filePath);
+        chatMediaBinaryMap.delete(oldestKey);
+      }
+    }
+
+    const filePath = path.join(CHAT_MEDIA_BINARY_DIR, `${cleanMediaId}.bin`);
+    const result = await streamOctetRequestToFile(req, filePath, 26 * 1024 * 1024);
+    if ("errorStatus" in result) {
+      return res
+        .status(result.errorStatus)
+        .json({ success: false, error: result.errorMessage });
+    }
+
+    const createdAtTs = Number(req.query.createdAt || Date.now());
+    const meta: BinaryMediaMeta = {
+      mediaId: cleanMediaId,
+      chatId: cleanChatId,
+      mediaType: validType,
+      mimeType,
+      fileName,
+      fileSize: result.bytes,
+      filePath,
+      createdAt:
+        Number.isFinite(createdAtTs) && createdAtTs > 0
+          ? createdAtTs
+          : Date.now(),
+    };
+    chatMediaBinaryMap.set(cleanMediaId, meta);
+    saveBinaryMediaIndex();
+
+    return res.json({
+      success: true,
+      mediaId: cleanMediaId,
+      downloadUrl: `/api/chat-media/file/${encodeURIComponent(cleanMediaId)}/${encodeURIComponent(fileName)}`,
+    });
+  },
   express.raw({
-    type: (req) => {
-      const ct = String(req.headers["content-type"] || "").toLowerCase();
-      return (
-        ct.includes("multipart/form-data") ||
-        ct.includes("application/octet-stream")
-      );
-    },
+    type: (req) =>
+      String(req.headers["content-type"] || "")
+        .toLowerCase()
+        .includes("multipart/form-data"),
     limit: "35mb",
   }),
   (req, res) => {
-    const contentType = String(req.headers["content-type"] || "").toLowerCase();
     let fileBuffer: Buffer | undefined;
     let rawMediaId = "";
     let rawChatId = "";
@@ -1108,7 +1239,7 @@ app.post(
     let rawMimeType = "application/octet-stream";
     let rawCreatedAt = Date.now();
 
-    if (contentType.includes("multipart/form-data") && Buffer.isBuffer(req.body)) {
+    if (Buffer.isBuffer(req.body)) {
       const parsed = parseMultipartFormDataBuffer(
         req.body,
         String(req.headers["content-type"] || "")
@@ -1123,21 +1254,6 @@ app.post(
         const ts = Number(parsed.fields.createdAt);
         if (Number.isFinite(ts) && ts > 0) rawCreatedAt = ts;
       }
-    } else if (Buffer.isBuffer(req.body)) {
-      fileBuffer = req.body;
-      rawMediaId =
-        typeof req.query.mediaId === "string" ? req.query.mediaId : "";
-      rawChatId = typeof req.query.chatId === "string" ? req.query.chatId : "";
-      rawMediaType =
-        typeof req.query.mediaType === "string" ? req.query.mediaType : "";
-      rawFileName =
-        typeof req.query.fileName === "string"
-          ? req.query.fileName
-          : "attachment";
-      rawMimeType =
-        typeof req.query.mimeType === "string"
-          ? req.query.mimeType
-          : "application/octet-stream";
     }
 
     const cleanMediaId = rawMediaId.trim();
@@ -1171,9 +1287,8 @@ app.post(
     const fileName = sanitizeDownloadFileName(rawFileName);
     const mimeType = inferMimeTypeFromFileName(fileName, rawMimeType);
 
-    // Cap stored binary files on /tmp to 40 items to avoid exhausting container disk
     if (
-      chatMediaBinaryMap.size >= 40 &&
+      chatMediaBinaryMap.size >= 45 &&
       !chatMediaBinaryMap.has(cleanMediaId)
     ) {
       const oldestKey = chatMediaBinaryMap.keys().next().value;
@@ -1521,14 +1636,50 @@ setInterval(cleanupDownloadRelayCache, 60_000).unref?.();
 
 app.post(
   "/api/download-relay",
+  async (req, res, next) => {
+    const contentType = String(req.headers["content-type"] || "").toLowerCase();
+    if (!contentType.includes("application/octet-stream")) {
+      return next();
+    }
+
+    cleanupDownloadRelayCache();
+
+    const fileName = sanitizeDownloadFileName(
+      typeof req.query.name === "string" && req.query.name.trim()
+        ? req.query.name
+        : "download"
+    );
+    const rawMimeType =
+      typeof req.query.mime === "string" && req.query.mime.trim()
+        ? req.query.mime
+        : "application/octet-stream";
+    const mimeType = inferMimeTypeFromFileName(fileName, rawMimeType);
+    const id = crypto.randomBytes(8).toString("hex");
+    const diskPath = path.join(DOWNLOAD_RELAY_BINARY_DIR, `${id}.bin`);
+
+    const result = await streamOctetRequestToFile(req, diskPath, 32 * 1024 * 1024);
+    if ("errorStatus" in result) {
+      return res.status(result.errorStatus).json({ error: result.errorMessage });
+    }
+
+    downloadRelayCache.set(id, {
+      filePath: diskPath,
+      byteLength: result.bytes,
+      mimeType,
+      fileName,
+      createdAt: Date.now(),
+    });
+
+    return res.json({
+      id,
+      url: `/api/download-relay/${id}/${encodeURIComponent(fileName)}`,
+    });
+  },
   express.raw({
-    type: (req) => {
-      const ct = String(req.headers["content-type"] || "").toLowerCase();
-      return (
-        ct.includes("multipart/form-data") ||
-        ct.includes("application/octet-stream")
-      );
-    },
+    type: (req) =>
+      String(req.headers["content-type"] || "")
+        .toLowerCase()
+        .includes("multipart/form-data"),
     limit: "35mb",
   }),
   (req, res) => {
@@ -1556,19 +1707,6 @@ app.post(
       }
       if (parsed.mimeType) {
         rawMimeType = parsed.mimeType;
-      }
-    } else if (
-      contentType.includes("application/octet-stream") &&
-      Buffer.isBuffer(req.body)
-    ) {
-      if (req.body.length > 0) {
-        fileBuffer = req.body;
-      }
-      if (typeof req.query.name === "string" && req.query.name.trim()) {
-        fileName = sanitizeDownloadFileName(req.query.name);
-      }
-      if (typeof req.query.mime === "string" && req.query.mime.trim()) {
-        rawMimeType = req.query.mime;
       }
     } else if (req.body && typeof req.body === "object") {
       const bodyObj = req.body as {

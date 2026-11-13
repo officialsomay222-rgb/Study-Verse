@@ -11,6 +11,7 @@ import {
 } from '../types';
 import { ChatMediaAttachment } from './ChatMediaAttachment';
 import { downloadBlobForAndroidAndWeb } from '../utils/downloadHelper';
+import { compressImageFileLightweight } from '../utils/imageProcessor';
 import {
   Plus,
   Trash2,
@@ -578,51 +579,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setLoginError('');
   };
 
-  // High performance Canvas Compression (< 380px JPEG) to prevent Firestore 1MB limits
-  const compressImage = (file: File): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.readAsDataURL(file);
-      reader.onload = (event) => {
-        const img = new Image();
-        img.src = event.target?.result as string;
-        img.onload = () => {
-          const canvas = document.createElement('canvas');
-          const ctx = canvas.getContext('2d');
-          if (!ctx) return resolve(event.target?.result as string);
-
-          let width = img.width;
-          let height = img.height;
-          const maxDim = 380;
-
-          if (width > height) {
-            if (width > maxDim) {
-              height *= maxDim / width;
-              width = maxDim;
-            }
-          } else {
-            if (height > maxDim) {
-              width *= maxDim / height;
-              height = maxDim;
-            }
-          }
-
-          canvas.width = Math.round(width);
-          canvas.height = Math.round(height);
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          resolve(canvas.toDataURL('image/jpeg', 0.55));
-        };
-        img.onerror = (err) => reject(err);
-      };
-      reader.onerror = (err) => reject(err);
+  // High performance native DCT Compression (< 380px JPEG, zero raw full-res bitmap allocation)
+  const compressImage = async (file: File): Promise<string> => {
+    const out = await compressImageFileLightweight(file, {
+      maxDimension: 380,
+      quality: 0.58,
+      maxBytes: 180_000,
     });
+    if (!out) {
+      throw new Error('Could not process image.');
+    }
+    return out;
   };
 
   const handleOwnerAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 8 * 1024 * 1024) {
-      showToast('Selected photo is too large (max 8MB).');
+    if (file.size > 20 * 1024 * 1024) {
+      showToast('Selected photo is too large (max 20MB).');
       e.target.value = '';
       return;
     }
@@ -639,8 +613,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleModuleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 8 * 1024 * 1024) {
-      showToast('Selected image is too large (max 8MB).');
+    if (file.size > 20 * 1024 * 1024) {
+      showToast('Selected image is too large (max 20MB).');
       e.target.value = '';
       return;
     }
@@ -657,8 +631,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleSubSectionImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 8 * 1024 * 1024) {
-      showToast('Selected image is too large (max 8MB).');
+    if (file.size > 20 * 1024 * 1024) {
+      showToast('Selected image is too large (max 20MB).');
       e.target.value = '';
       return;
     }
