@@ -99,7 +99,7 @@ export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
 
   const fullScreenContent = (
     <div
-      className={`fixed inset-0 z-[100] w-screen h-[100dvh] overflow-y-auto overflow-x-hidden overscroll-y-contain animate-in fade-in duration-150 ${getFullScreenBgClass()}`}
+      className={`fixed inset-0 z-[100] overflow-y-auto overflow-x-hidden overscroll-y-contain ${getFullScreenBgClass()}`}
       style={{ WebkitOverflowScrolling: 'touch' }}
       role="dialog"
       aria-modal="true"

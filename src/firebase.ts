@@ -675,7 +675,7 @@ export async function backfillMissingUsersToFirestore(
       const now = Date.now();
       await setDoc(ref, {
         userId: u.userId,
-        name: sanitizeDisplayText(u.name, 60) || `User ${u.userId.slice(-4)}`,
+        name: sanitizeDisplayText(u.name, 60) || `Account ${u.userId.slice(-4)}`,
         avatarUrl: sanitizeAvatarForChat(u.avatarUrl),
         hasSetName: true,
         createdAt: u.createdAt > 0 ? u.createdAt : now,
@@ -709,7 +709,7 @@ export async function createOrOpenChatUserById(
       return existing;
     }
 
-    const cleanName = (optionalName || `User ${cleanId.slice(-5)}`).trim().slice(0, 60);
+    const cleanName = (optionalName || `Account ${cleanId.slice(-5)}`).trim().slice(0, 60);
     const newProfile: ChatUserProfile = {
       userId: cleanId,
       name: cleanName,

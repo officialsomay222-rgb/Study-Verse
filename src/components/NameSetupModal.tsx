@@ -124,7 +124,7 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-xl animate-in fade-in duration-200">
-      <div className="w-full max-w-md liquid-glass-surface liquid-specular-rim bg-[#0B101E]/92 text-white border border-white/15 rounded-[2.5rem] p-6.5 shadow-[0_25px_60px_rgba(0,0,0,0.7),inset_0_1px_1px_rgba(255,255,255,0.2)] space-y-6 relative overflow-hidden">
+      <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain liquid-glass-surface liquid-specular-rim bg-[#0B101E]/92 text-white border border-white/15 rounded-[2.5rem] p-6.5 shadow-[0_25px_60px_rgba(0,0,0,0.7),inset_0_1px_1px_rgba(255,255,255,0.2)] space-y-6 relative">
         {/* Glow effect */}
         <div className="absolute top-[-20%] right-[-10%] w-56 h-56 bg-indigo-500/25 rounded-full blur-[60px] pointer-events-none"></div>
         <div className="absolute bottom-[-20%] left-[-10%] w-48 h-48 bg-purple-500/20 rounded-full blur-[50px] pointer-events-none"></div>

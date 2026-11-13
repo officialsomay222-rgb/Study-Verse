@@ -181,33 +181,42 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     glassSettings?.navBarMode || 'auto'
   );
 
-  // Track visualViewport so ONLY the floating chatinput moves above the soft keyboard
-  // (8px gap above keyboard) while the upper chat header NEVER scrolls or hides off-screen.
+  // Keep modal permanently pinned to fixed inset-0 (ZERO top/bottom white blanks when keyboard opens or cancels)
+  // while shifting ONLY the floating chatinput above the keyboard with an 8px gap.
   const baseViewportHeightRef = useRef<number>(
     typeof window !== 'undefined' ? window.innerHeight : 0
   );
+  const recoveryTimersRef = useRef<number[]>([]);
   const [viewportMetrics, setViewportMetrics] = useState<{
-    vvTop: number;
+    vvOffsetTop: number;
+    keyboardOverlapPx: number;
     vvHeight: number;
     isKeyboardOpen: boolean;
   }>(() => ({
-    vvTop: 0,
+    vvOffsetTop: 0,
+    keyboardOverlapPx: 0,
     vvHeight: typeof window !== 'undefined' ? window.innerHeight : 0,
     isKeyboardOpen: false,
   }));
 
+  const clearRecoveryTimers = useCallback(() => {
+    recoveryTimersRef.current.forEach((id) => window.clearTimeout(id));
+    recoveryTimersRef.current = [];
+  }, []);
+
   const syncVisualViewport = useCallback(() => {
     if (typeof window === 'undefined') return;
     if (window.scrollY !== 0 || window.scrollX !== 0) {
-      window.scrollTo(0, 0);
+      window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
     }
     if (document.documentElement.scrollTop !== 0) {
       document.documentElement.scrollTop = 0;
     }
+
     const vv = window.visualViewport;
     const layoutH = window.innerHeight || document.documentElement.clientHeight || 0;
     const vvH = vv ? Math.round(vv.height) : layoutH;
-    const vvTop = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
+    const vvOffsetTop = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
 
     if (vvH > baseViewportHeightRef.current) {
       baseViewportHeightRef.current = vvH;
@@ -217,41 +226,76 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     }
 
     const refMax = Math.max(baseViewportHeightRef.current, layoutH);
-    const shrinkPx = refMax - vvH;
-    const kbOpen = shrinkPx > 110;
+    const totalShrink = refMax - vvH;
+    const activeInputFocused = document.activeElement === inputRef.current;
+    const kbOpen = totalShrink > 110 || (activeInputFocused && totalShrink > 70);
+
+    // If keyboard overlays the bottom without shrinking layoutH (iOS / WebView pan mode),
+    // compute exact overlap pixels; if resizes-content shrank layoutH, overlap is 0.
+    const rawOverlap = Math.max(0, Math.round(layoutH - vvH - vvOffsetTop));
+    const keyboardOverlapPx = kbOpen && rawOverlap > 24 ? rawOverlap : 0;
+
     if (!kbOpen && vvH >= layoutH - 20) {
       baseViewportHeightRef.current = Math.max(vvH, layoutH);
     }
 
     setViewportMetrics((prev) => {
+      const nextOffsetTop = kbOpen ? vvOffsetTop : 0;
       if (
-        prev.vvTop === vvTop &&
+        prev.vvOffsetTop === nextOffsetTop &&
+        prev.keyboardOverlapPx === keyboardOverlapPx &&
         prev.vvHeight === vvH &&
         prev.isKeyboardOpen === kbOpen
       ) {
         return prev;
       }
-      return { vvTop, vvHeight: vvH, isKeyboardOpen: kbOpen };
+      return {
+        vvOffsetTop: nextOffsetTop,
+        keyboardOverlapPx,
+        vvHeight: vvH,
+        isKeyboardOpen: kbOpen,
+      };
     });
   }, []);
+
+  const scheduleViewportSyncBurst = useCallback(() => {
+    clearRecoveryTimers();
+    syncVisualViewport();
+    const delays = [40, 120, 240, 380, 520];
+    recoveryTimersRef.current = delays.map((ms) =>
+      window.setTimeout(() => {
+        syncVisualViewport();
+      }, ms)
+    );
+  }, [clearRecoveryTimers, syncVisualViewport]);
 
   useEffect(() => {
     if (!isOpen || typeof window === 'undefined') return;
 
+    const savedWindowScrollY = window.scrollY || document.documentElement.scrollTop || 0;
     const prevBodyOverflow = document.body.style.overflow;
     const prevHtmlOverflow = document.documentElement.style.overflow;
     document.body.style.overflow = 'hidden';
     document.documentElement.style.overflow = 'hidden';
+    if (savedWindowScrollY !== 0) {
+      window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
+    }
 
     const handleOrientationReset = () => {
       baseViewportHeightRef.current =
         window.visualViewport?.height || window.innerHeight || 0;
-      setTimeout(syncVisualViewport, 120);
+      scheduleViewportSyncBurst();
     };
 
     const handleWindowScroll = () => {
-      if (window.scrollY !== 0) window.scrollTo(0, 0);
+      if (window.scrollY !== 0 || window.scrollX !== 0) {
+        window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
+      }
       syncVisualViewport();
+    };
+
+    const handleFocusOut = () => {
+      scheduleViewportSyncBurst();
     };
 
     syncVisualViewport();
@@ -260,18 +304,24 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     vv?.addEventListener('scroll', syncVisualViewport);
     window.addEventListener('resize', syncVisualViewport, { passive: true });
     window.addEventListener('scroll', handleWindowScroll, { passive: true });
+    window.addEventListener('focusout', handleFocusOut, { passive: true });
     window.addEventListener('orientationchange', handleOrientationReset, { passive: true });
 
     return () => {
+      clearRecoveryTimers();
       document.body.style.overflow = prevBodyOverflow;
       document.documentElement.style.overflow = prevHtmlOverflow;
+      if (savedWindowScrollY > 0) {
+        window.scrollTo({ top: savedWindowScrollY, left: 0, behavior: 'instant' as ScrollBehavior });
+      }
       vv?.removeEventListener('resize', syncVisualViewport);
       vv?.removeEventListener('scroll', syncVisualViewport);
       window.removeEventListener('resize', syncVisualViewport);
       window.removeEventListener('scroll', handleWindowScroll);
+      window.removeEventListener('focusout', handleFocusOut);
       window.removeEventListener('orientationchange', handleOrientationReset);
     };
-  }, [isOpen, syncVisualViewport]);
+  }, [isOpen, syncVisualViewport, scheduleViewportSyncBurst, clearRecoveryTimers]);
 
   // Security guard: strictly force regular users into 'chats' private 1-on-1 mode
   const effectiveViewMode = isSuperProfile ? chatViewMode : 'chats';
@@ -1941,6 +1991,12 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
         {/* Messages Scroll Area (stays independent, clears floating input + 8px gap) */}
         <div
           ref={messagesScrollRef}
+          onClick={() => {
+            if (document.activeElement === inputRef.current) {
+              inputRef.current?.blur();
+              scheduleViewportSyncBurst();
+            }
+          }}
           onScroll={(e) => {
             const el = e.currentTarget;
             const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -1950,8 +2006,8 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
           style={{
             WebkitOverflowScrolling: 'touch',
             paddingBottom: viewportMetrics.isKeyboardOpen
-              ? '76px'
-              : `calc(${bottomSafeOffset} + 76px)`,
+              ? `${viewportMetrics.keyboardOverlapPx + 80}px`
+              : `calc(${bottomSafeOffset} + 80px)`,
           }}
         >
           <div className="max-w-3xl mx-auto">
@@ -2154,7 +2210,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
             aria-label="Scroll to latest message"
             style={{
               bottom: viewportMetrics.isKeyboardOpen
-                ? '76px'
+                ? `${viewportMetrics.keyboardOverlapPx + 76}px`
                 : `calc(${bottomSafeOffset} + 76px)`,
             }}
             className={`absolute right-4 z-20 w-10 h-10 rounded-full border flex items-center justify-center shadow-lg transition-transform active:scale-95 cursor-pointer ${
@@ -2167,10 +2223,11 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
           </button>
         )}
 
-        {/* Floating Composer: only chatinput shifts up with 8px gap above keyboard & transparent outer wrapper */}
+        {/* Floating Composer: ONLY chatinput moves up with 8px gap above keyboard & transparent outer wrapper */}
         <div
-          className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-3 sm:px-6 pt-2 bg-transparent"
+          className="pointer-events-none absolute inset-x-0 z-20 px-3 sm:px-6 pt-2 bg-transparent transition-[bottom] duration-150 ease-out"
           style={{
+            bottom: `${viewportMetrics.keyboardOverlapPx}px`,
             paddingBottom: viewportMetrics.isKeyboardOpen ? '8px' : bottomSafeOffset,
           }}
         >
@@ -2202,12 +2259,10 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
               }
               value={inputText}
               onFocus={() => {
-                syncVisualViewport();
-                setTimeout(syncVisualViewport, 90);
-                setTimeout(syncVisualViewport, 280);
+                scheduleViewportSyncBurst();
               }}
               onBlur={() => {
-                setTimeout(syncVisualViewport, 120);
+                scheduleViewportSyncBurst();
               }}
               onChange={(e) => setInputText(e.target.value)}
               disabled={!isSuperProfile && !hasUserName}
@@ -2237,14 +2292,22 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
 
   return (
     <div
-      style={{
-        position: 'fixed',
-        top: `${viewportMetrics.vvTop}px`,
-        left: 0,
-        right: 0,
-        height: viewportMetrics.vvHeight > 0 ? `${viewportMetrics.vvHeight}px` : '100dvh',
+      onClick={(e) => {
+        const target = e.target as HTMLElement | null;
+        if (
+          inputRef.current &&
+          document.activeElement === inputRef.current &&
+          target !== inputRef.current &&
+          !target?.closest('form')
+        ) {
+          inputRef.current.blur();
+          scheduleViewportSyncBurst();
+        }
       }}
-      className={`z-30 w-full flex flex-col overflow-hidden animate-in fade-in duration-150 ${bgSurface}`}
+      style={{
+        paddingTop: viewportMetrics.vvOffsetTop > 0 ? `${viewportMetrics.vvOffsetTop}px` : undefined,
+      }}
+      className={`fixed inset-0 z-30 flex flex-col overflow-hidden overscroll-none ${bgSurface}`}
       role="dialog"
       aria-modal="true"
       aria-label="Direct Chat"

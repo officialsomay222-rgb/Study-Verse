@@ -8,9 +8,17 @@ interface OwnerTabProps {
   ownerConfig: OwnerConfig;
   isDark: boolean;
   themeId?: ThemeId;
+  onContactOwner?: () => void;
+  onExploreModules?: () => void;
 }
 
-export const OwnerTab: React.FC<OwnerTabProps> = ({ ownerConfig, isDark, themeId }) => {
+export const OwnerTab: React.FC<OwnerTabProps> = ({
+  ownerConfig,
+  isDark,
+  themeId,
+  onContactOwner,
+  onExploreModules,
+}) => {
   useParallaxGpuCleanup('.parallax-float-hero, .parallax-float-badge');
   const isFullOfGlass = themeId === 'full-of-glass';
   return (
@@ -89,15 +97,23 @@ export const OwnerTab: React.FC<OwnerTabProps> = ({ ownerConfig, isDark, themeId
         </p>
         
         <div className="flex gap-3 mt-6">
-          <button className="flex-1 bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white font-bold py-3.5 px-4 rounded-xl text-xs shadow-[0_10px_24px_rgba(99,102,241,0.35),inset_0_1.5px_2px_rgba(255,255,255,0.45)] spring-interactive flex items-center justify-center gap-2 liquid-specular-rim">
-            <Send size={14} /> Follow Updates
+          <button
+            type="button"
+            onClick={onExploreModules}
+            className="flex-1 bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white font-bold py-3.5 px-4 rounded-xl text-xs shadow-[0_10px_24px_rgba(99,102,241,0.35),inset_0_1.5px_2px_rgba(255,255,255,0.45)] spring-interactive flex items-center justify-center gap-2 liquid-specular-rim cursor-pointer"
+          >
+            <Send size={14} /> Explore Modules
           </button>
-          <button className={`flex-1 font-bold py-3.5 px-4 rounded-xl text-xs spring-interactive flex items-center justify-center gap-2 liquid-glass-surface liquid-specular-rim ${
-            isDark 
-              ? 'bg-gradient-to-b from-white/[0.12] to-white/[0.04] hover:from-white/[0.18] text-white border border-white/15 shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.25)]' 
-              : 'bg-white/90 hover:bg-white text-gray-900 border border-white shadow-sm'
-          }`}>
-            <MessageSquare size={14} /> Contact
+          <button
+            type="button"
+            onClick={onContactOwner}
+            className={`flex-1 font-bold py-3.5 px-4 rounded-xl text-xs spring-interactive flex items-center justify-center gap-2 liquid-glass-surface liquid-specular-rim cursor-pointer ${
+              isDark 
+                ? 'bg-gradient-to-b from-white/[0.12] to-white/[0.04] hover:from-white/[0.18] text-white border border-white/15 shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.25)]' 
+                : 'bg-white/90 hover:bg-white text-gray-900 border border-white shadow-sm'
+            }`}
+          >
+            <MessageSquare size={14} /> Direct Chat
           </button>
         </div>
       </div>

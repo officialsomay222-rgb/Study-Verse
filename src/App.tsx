@@ -606,7 +606,7 @@ export default function App() {
   const mustCompleteNameSetup = user.isFirstTime || !(user.name || '').trim();
   const [isNameModalOpen, setIsNameModalOpen] = useState<boolean>(mustCompleteNameSetup);
 
-  // Save changes to localStorage
+  // Save changes to localStorage & sync root canvas background color with active theme
   useEffect(() => {
     try {
       localStorage.setItem('app_theme', JSON.stringify(isDark));
@@ -618,6 +618,20 @@ export default function App() {
     } else {
       document.documentElement.classList.remove('dark');
     }
+    const themeCanvasBg =
+      themeId === 'liquid-light'
+        ? '#F0F4F8'
+        : themeId === 'midnight-oled'
+        ? '#000000'
+        : themeId === 'cyber-neon'
+        ? '#02100D'
+        : themeId === 'sunset-rose'
+        ? '#140614'
+        : themeId === 'cosmic-purple'
+        ? '#0D041A'
+        : '#070913';
+    document.documentElement.style.backgroundColor = themeCanvasBg;
+    document.body.style.backgroundColor = themeCanvasBg;
   }, [isDark, themeId]);
 
   useEffect(() => {
@@ -1024,6 +1038,20 @@ export default function App() {
               ownerConfig={ownerConfig}
               isDark={isDark}
               themeId={themeId}
+              onExploreModules={() => handleTabChange('home')}
+              onContactOwner={() => {
+                const chatMod =
+                  modules.find(
+                    (m) =>
+                      m.id === 1 ||
+                      m.iconName === 'MessageCircle' ||
+                      m.name.toLowerCase().includes('direct chat')
+                  ) || modules[0];
+                if (chatMod) {
+                  releaseGpuLayers();
+                  setActiveChatModule(chatMod);
+                }
+              }}
             />
           </div>
 

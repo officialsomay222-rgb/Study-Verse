@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bell, Sun, Moon, Palette, Zap, Droplets } from 'lucide-react';
+import { Bell, Sun, Moon, Palette } from 'lucide-react';
 import { UserConfig, ThemeId } from '../types';
 import { THEME_OPTIONS } from '../themes';
 import { ImageWithFallback } from './ImageWithFallback';

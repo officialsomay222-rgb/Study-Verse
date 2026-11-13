@@ -15,11 +15,16 @@
 html {
   scroll-behavior: smooth;
   -webkit-overflow-scrolling: touch;
-  overscroll-behavior-y: none;
+  overscroll-behavior: none;
+  background-color: #070913;
+  height: 100%;
 }
 
 body {
   overflow-x: hidden;
+  overscroll-behavior: none;
+  min-height: 100%;
+  background-color: #070913;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;

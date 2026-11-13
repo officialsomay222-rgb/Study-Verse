@@ -186,7 +186,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
       }}
     >
       <div
-        className={`w-full max-w-md rounded-[2rem] p-6 relative overflow-hidden liquid-glass-surface liquid-specular-rim shadow-2xl border ${
+        className={`w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain rounded-[2rem] p-6 relative liquid-glass-surface liquid-specular-rim shadow-2xl border ${
           isDark
             ? 'bg-gradient-to-br from-[#131C36] via-[#0B1122] to-[#080C18] border-white/15 text-white'
             : 'bg-white border-gray-200 text-gray-900'
