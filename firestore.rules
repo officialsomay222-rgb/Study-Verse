@@ -51,7 +51,8 @@ service cloud.firestore {
           'unreadByAdmin', 'unreadByUser',
           'isOnline', 'lastSeenAt', 'lastLeftAt', 'visitCount',
           'totalTimeSpentSec', 'lastSessionDurationSec',
-          'deviceLabel', 'timezone', 'screenSize', 'lastAction', 'hasSetName'
+          'deviceLabel', 'timezone', 'screenSize', 'lastAction', 'hasSetName',
+          'pinnedByAdmin', 'pinnedAt', 'adminLastReadAt', 'userLastReadAt'
         ])
         && data.userId == userId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
@@ -59,7 +60,7 @@ service cloud.firestore {
         && data.createdAt is number && data.createdAt > 0
         && data.updatedAt is number && data.updatedAt > 0
         && (!('lastMessageText' in data) || (data.lastMessageText is string && data.lastMessageText.size() <= 2000))
-        && (!('lastMessageAt' in data) || (data.lastMessageAt is number && data.lastMessageAt > 0))
+        && (!('lastMessageAt' in data) || (data.lastMessageAt is number && data.lastMessageAt >= 0))
         && (!('lastMessageSenderRole' in data) || data.lastMessageSenderRole in ['user', 'admin'])
         && (!('unreadByAdmin' in data) || (data.unreadByAdmin is number && data.unreadByAdmin >= 0 && data.unreadByAdmin <= 10000))
         && (!('unreadByUser' in data) || (data.unreadByUser is number && data.unreadByUser >= 0 && data.unreadByUser <= 10000))
@@ -73,7 +74,11 @@ service cloud.firestore {
         && (!('timezone' in data) || (data.timezone is string && data.timezone.size() <= 80))
         && (!('screenSize' in data) || (data.screenSize is string && data.screenSize.size() <= 32))
         && (!('lastAction' in data) || (data.lastAction is string && data.lastAction.size() <= 120))
-        && (!('hasSetName' in data) || data.hasSetName is bool);
+        && (!('hasSetName' in data) || data.hasSetName is bool)
+        && (!('pinnedByAdmin' in data) || data.pinnedByAdmin is bool)
+        && (!('pinnedAt' in data) || (data.pinnedAt is number && data.pinnedAt >= 0))
+        && (!('adminLastReadAt' in data) || (data.adminLastReadAt is number && data.adminLastReadAt >= 0))
+        && (!('userLastReadAt' in data) || (data.userLastReadAt is number && data.userLastReadAt >= 0));
     }
 
     function isValidChatMessage(data, messageId) {
@@ -107,11 +112,11 @@ service cloud.firestore {
         && isValidChatUser(incoming(), userId)
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt;
-      allow delete: if false;
+      allow delete: if isValidId(userId);
     }
 
     // ===============================================================
-    // Private 1-on-1 Messages (User <-> Admin, Immutable History)
+    // Private 1-on-1 Messages (User <-> Admin)
     // ===============================================================
     match /chats/{chatId}/messages/{messageId} {
       allow list: if isValidId(chatId);
@@ -120,7 +125,8 @@ service cloud.firestore {
         && isValidId(messageId)
         && isValidChatMessage(incoming(), messageId)
         && exists(/databases/$(database)/documents/chat_users/$(chatId));
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isValidId(chatId) && isValidId(messageId);
     }
   }
 }

@@ -8,7 +8,11 @@ import {
   limit,
   onSnapshot,
   setDoc,
+  updateDoc,
+  deleteDoc,
+  deleteField,
   getDoc,
+  getDocs,
   getDocFromServer,
   getDocsFromServer,
   increment,
@@ -375,6 +379,22 @@ export async function syncVisitorTelemetryToFirestore(params: {
   }
 }
 
+function sortChatUsers(list: ChatUserProfile[]): ChatUserProfile[] {
+  return [...list].sort((a, b) => {
+    const aPinned = a.pinnedByAdmin ? 1 : 0;
+    const bPinned = b.pinnedByAdmin ? 1 : 0;
+    if (aPinned !== bPinned) return bPinned - aPinned;
+    if (aPinned && bPinned) {
+      const pinDiff = (b.pinnedAt || 0) - (a.pinnedAt || 0);
+      if (pinDiff !== 0) return pinDiff;
+    }
+    return (
+      (b.lastMessageAt || b.lastSeenAt || b.updatedAt || b.createdAt || 0) -
+      (a.lastMessageAt || a.lastSeenAt || a.updatedAt || a.createdAt || 0)
+    );
+  });
+}
+
 function mapDocToChatUserProfile(uid: string, data: Partial<ChatUserProfile>): ChatUserProfile {
   return {
     userId: uid,
@@ -402,6 +422,10 @@ function mapDocToChatUserProfile(uid: string, data: Partial<ChatUserProfile>): C
     screenSize: data?.screenSize,
     lastAction: data?.lastAction,
     hasSetName: typeof data?.hasSetName === 'boolean' ? data.hasSetName : undefined,
+    pinnedByAdmin: typeof data?.pinnedByAdmin === 'boolean' ? data.pinnedByAdmin : undefined,
+    pinnedAt: typeof data?.pinnedAt === 'number' ? data.pinnedAt : undefined,
+    adminLastReadAt: typeof data?.adminLastReadAt === 'number' ? data.adminLastReadAt : undefined,
+    userLastReadAt: typeof data?.userLastReadAt === 'number' ? data.userLastReadAt : undefined,
   };
 }
 
@@ -427,12 +451,7 @@ export function subscribeToAllChatUsers(
             list.push(mapDocToChatUserProfile(uid, data));
           }
         });
-        list.sort(
-          (a, b) =>
-            (b.lastMessageAt || b.lastSeenAt || b.updatedAt || b.createdAt || 0) -
-            (a.lastMessageAt || a.lastSeenAt || a.updatedAt || a.createdAt || 0)
-        );
-        onData(list);
+        onData(sortChatUsers(list));
       },
       (err) => {
         handleFirestoreError(err, OperationType.LIST, path);
@@ -461,12 +480,7 @@ export async function fetchAllChatUsersFromServer(): Promise<ChatUserProfile[]> 
         list.push(mapDocToChatUserProfile(uid, data));
       }
     });
-    list.sort(
-      (a, b) =>
-        (b.lastMessageAt || b.lastSeenAt || b.updatedAt || b.createdAt || 0) -
-        (a.lastMessageAt || a.lastSeenAt || a.updatedAt || a.createdAt || 0)
-    );
-    return list;
+    return sortChatUsers(list);
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
     return [];
@@ -585,17 +599,20 @@ export function mergeChatUserLists(
       screenSize: (incomingNewer ? u.screenSize : prev.screenSize) || prev.screenSize || u.screenSize,
       lastAction: (incomingNewer ? u.lastAction : prev.lastAction) || prev.lastAction || u.lastAction,
       hasSetName: resolvedHasSetName,
+      pinnedByAdmin:
+        typeof prev.pinnedByAdmin === 'boolean' ? prev.pinnedByAdmin : u.pinnedByAdmin,
+      pinnedAt: Math.max(prev.pinnedAt || 0, u.pinnedAt || 0) || undefined,
+      adminLastReadAt:
+        Math.max(prev.adminLastReadAt || 0, u.adminLastReadAt || 0) || undefined,
+      userLastReadAt:
+        Math.max(prev.userLastReadAt || 0, u.userLastReadAt || 0) || undefined,
     });
   };
 
   firestoreUsers.forEach(upsert);
   serverUsers.forEach(upsert);
 
-  return Array.from(byId.values()).sort(
-    (a, b) =>
-      (b.lastMessageAt || b.lastSeenAt || b.updatedAt || b.createdAt || 0) -
-      (a.lastMessageAt || a.lastSeenAt || a.updatedAt || a.createdAt || 0)
-  );
+  return sortChatUsers(Array.from(byId.values()));
 }
 
 /**
@@ -775,19 +792,26 @@ export async function sendDirectChatMessage(params: {
       userUpdatePayload.createdAt = params.userFallbackProfile?.createdAt || now;
       userUpdatePayload.unreadByAdmin = params.senderRole === 'user' ? 1 : 0;
       userUpdatePayload.unreadByUser = params.senderRole === 'admin' ? 1 : 0;
+      if (params.senderRole === 'admin') {
+        userUpdatePayload.adminLastReadAt = now;
+      } else {
+        userUpdatePayload.userLastReadAt = now;
+      }
     } else {
       if (params.senderRole === 'user') {
         userUpdatePayload.unreadByAdmin = increment(1);
         userUpdatePayload.unreadByUser = 0;
+        userUpdatePayload.userLastReadAt = now;
       } else {
         userUpdatePayload.unreadByUser = increment(1);
         userUpdatePayload.unreadByAdmin = 0;
+        userUpdatePayload.adminLastReadAt = now;
       }
     }
 
     await setDoc(userRef, userUpdatePayload, { merge: true });
 
-    // 2. Write the immutable message document
+    // 2. Write the message document
     await setDoc(doc(db, 'chats', params.chatId, 'messages', messageId), {
       id: messageId,
       senderRole: params.senderRole,
@@ -804,11 +828,12 @@ export async function sendDirectChatMessage(params: {
 }
 
 /**
- * Resets unread count when either User or Admin views the conversation
+ * Resets unread count & advances peer read watermark ONLY when the reader actually views the thread
  */
 export async function markDirectChatAsRead(
   chatId: string,
-  readerRole: 'user' | 'admin'
+  readerRole: 'user' | 'admin',
+  latestPeerMessageAt?: number
 ): Promise<void> {
   const path = `chat_users/${chatId}`;
   try {
@@ -816,21 +841,129 @@ export async function markDirectChatAsRead(
     const snap = await getDoc(userRef);
     if (!snap.exists()) return;
 
-    const data = snap.data();
-    if (readerRole === 'admin' && (data.unreadByAdmin || 0) > 0) {
-      await setDoc(
-        userRef,
-        { unreadByAdmin: 0 },
-        { merge: true }
-      );
-    } else if (readerRole === 'user' && (data.unreadByUser || 0) > 0) {
-      await setDoc(
-        userRef,
-        { unreadByUser: 0 },
-        { merge: true }
-      );
+    const data = snap.data() as Partial<ChatUserProfile>;
+    const watermark = Math.max(Date.now(), latestPeerMessageAt || 0);
+
+    if (readerRole === 'admin') {
+      const prevRead = data.adminLastReadAt || 0;
+      const needsUpdate =
+        (data.unreadByAdmin || 0) > 0 ||
+        (typeof latestPeerMessageAt === 'number' && prevRead < latestPeerMessageAt);
+      if (needsUpdate) {
+        await setDoc(
+          userRef,
+          {
+            unreadByAdmin: 0,
+            adminLastReadAt: Math.max(prevRead, watermark),
+          },
+          { merge: true }
+        );
+      }
+    } else {
+      const prevRead = data.userLastReadAt || 0;
+      const needsUpdate =
+        (data.unreadByUser || 0) > 0 ||
+        (typeof latestPeerMessageAt === 'number' && prevRead < latestPeerMessageAt);
+      if (needsUpdate) {
+        await setDoc(
+          userRef,
+          {
+            unreadByUser: 0,
+            userLastReadAt: Math.max(prevRead, watermark),
+          },
+          { merge: true }
+        );
+      }
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * Owner/Admin: Pin or Unpin a chat to keep it at the top of the inbox
+ */
+export async function togglePinChatUser(
+  chatId: string,
+  pinned: boolean
+): Promise<boolean> {
+  const path = `chat_users/${chatId}`;
+  try {
+    const userRef = doc(db, 'chat_users', chatId);
+    await setDoc(
+      userRef,
+      {
+        pinnedByAdmin: pinned,
+        pinnedAt: pinned ? Date.now() : 0,
+        updatedAt: Date.now(),
+      },
+      { merge: true }
+    );
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+    return false;
+  }
+}
+
+/**
+ * Deletes a chat thread's messages:
+ * - 'sender_clear': Clears all messages for the sender while preserving their user profile
+ * - 'admin_delete': Deletes all messages + removes the chat thread from Firestore & server registry
+ */
+export async function deleteChatHistory(params: {
+  chatId: string;
+  mode: 'sender_clear' | 'admin_delete';
+  ownerToken?: string;
+}): Promise<boolean> {
+  const { chatId, mode, ownerToken } = params;
+  const msgCollPath = `chats/${chatId}/messages`;
+  const userPath = `chat_users/${chatId}`;
+
+  try {
+    // 1. Delete all message documents in /chats/{chatId}/messages
+    const snap = await getDocs(collection(db, 'chats', chatId, 'messages'));
+    if (!snap.empty) {
+      const docs = snap.docs;
+      for (let i = 0; i < docs.length; i += 25) {
+        const chunk = docs.slice(i, i + 25);
+        await Promise.all(chunk.map((d) => deleteDoc(d.ref)));
+      }
+    }
+
+    // 2. Update or delete /chat_users/{chatId}
+    const userRef = doc(db, 'chat_users', chatId);
+    if (mode === 'admin_delete') {
+      await deleteDoc(userRef);
+      if (ownerToken) {
+        try {
+          await fetch(`/api/chat-users/${encodeURIComponent(chatId)}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${ownerToken}` },
+          });
+        } catch {
+          // ignore server backup delete failure if offline
+        }
+      }
+    } else {
+      const existing = await getDoc(userRef);
+      if (existing.exists()) {
+        await updateDoc(userRef, {
+          lastMessageText: deleteField(),
+          lastMessageAt: deleteField(),
+          lastMessageSenderRole: deleteField(),
+          unreadByAdmin: 0,
+          unreadByUser: 0,
+          adminLastReadAt: 0,
+          userLastReadAt: 0,
+          updatedAt: Date.now(),
+        });
+      }
+    }
+
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `${msgCollPath} / ${userPath}`);
+    return false;
   }
 }

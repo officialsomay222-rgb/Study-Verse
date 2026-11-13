@@ -705,6 +705,26 @@ app.get("/api/chat-users", (req, res) => {
   });
 });
 
+app.delete("/api/chat-users/:userId", (req, res) => {
+  const tokenPayload = verifySessionToken(req.headers.authorization);
+  if (!tokenPayload || tokenPayload.role !== "owner") {
+    return res
+      .status(401)
+      .json({ error: "Unauthorized: Owner session required" });
+  }
+  const rawId = typeof req.params.userId === "string" ? req.params.userId.trim() : "";
+  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(rawId)) {
+    return res.status(400).json({ error: "Invalid userId" });
+  }
+
+  const store = readStore();
+  const prevList: StoredChatUser[] = Array.isArray(store.chatUsers) ? store.chatUsers : [];
+  store.chatUsers = prevList.filter((u) => u.userId !== rawId);
+  writeStore(store);
+
+  return res.json({ success: true, deletedUserId: rawId });
+});
+
 // =========================================================================
 // Hardened Authentication Endpoints
 // =========================================================================

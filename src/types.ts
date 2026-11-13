@@ -60,6 +60,10 @@ export interface ChatUserProfile {
   screenSize?: string;
   lastAction?: string;
   hasSetName?: boolean;
+  pinnedByAdmin?: boolean;
+  pinnedAt?: number;
+  adminLastReadAt?: number;
+  userLastReadAt?: number;
 }
 
 export interface ChatMessage {

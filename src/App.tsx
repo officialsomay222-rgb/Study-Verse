@@ -755,37 +755,35 @@ export default function App() {
   };
 
   const handleResetDefaults = async () => {
-    if (confirm('Are you sure you want to reset modules and owner settings to default for ALL users?')) {
-      const timestamp = Date.now();
-      const safeDefaultOwner = normalizeSecureOwnerConfig(DEFAULT_OWNER);
-      try {
-        const res = await fetch('/api/admin/reset', {
-          method: 'POST',
-          headers: getAdminAuthHeaders(),
-          body: JSON.stringify({ updatedAt: timestamp }),
-        });
-        const data = await res.json();
-        if (res.ok && data.success) {
-          const safeOwner = normalizeSecureOwnerConfig(data.ownerConfig);
-          setModules(data.modules);
-          setOwnerConfig(safeOwner);
-          setLastUpdatedAt(timestamp);
-          localStorage.setItem('app_modules', JSON.stringify(data.modules));
-          localStorage.setItem('app_owner_config', JSON.stringify(safeOwner));
-          localStorage.setItem('app_config_timestamp', String(timestamp));
-        } else {
-          setModules(INITIAL_MODULES);
-          setOwnerConfig(safeDefaultOwner);
-        }
-      } catch {
+    const timestamp = Date.now();
+    const safeDefaultOwner = normalizeSecureOwnerConfig(DEFAULT_OWNER);
+    try {
+      const res = await fetch('/api/admin/reset', {
+        method: 'POST',
+        headers: getAdminAuthHeaders(),
+        body: JSON.stringify({ updatedAt: timestamp }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        const safeOwner = normalizeSecureOwnerConfig(data.ownerConfig);
+        setModules(data.modules);
+        setOwnerConfig(safeOwner);
+        setLastUpdatedAt(timestamp);
+        localStorage.setItem('app_modules', JSON.stringify(data.modules));
+        localStorage.setItem('app_owner_config', JSON.stringify(safeOwner));
+        localStorage.setItem('app_config_timestamp', String(timestamp));
+      } else {
         setModules(INITIAL_MODULES);
         setOwnerConfig(safeDefaultOwner);
       }
-
-      saveGlobalConfigToFirestore(safeDefaultOwner, INITIAL_MODULES, timestamp).catch(err => {
-        console.error('Failed to reset config in Firestore:', err);
-      });
+    } catch {
+      setModules(INITIAL_MODULES);
+      setOwnerConfig(safeDefaultOwner);
     }
+
+    saveGlobalConfigToFirestore(safeDefaultOwner, INITIAL_MODULES, timestamp).catch(err => {
+      console.error('Failed to reset config in Firestore:', err);
+    });
   };
 
   const toggleTheme = (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -854,6 +852,7 @@ export default function App() {
       <AdminPanel
         modules={modules}
         ownerConfig={ownerConfig}
+        glassSettings={glassSettings}
         onSaveModules={handleSaveModules}
         onSaveOwnerConfig={handleSaveOwnerConfig}
         onResetDefaults={handleResetDefaults}
@@ -875,14 +874,23 @@ export default function App() {
           isSuperProfile={Boolean(superProfile?.activated)}
           superProfileToken={superProfile?.token}
           chatUsers={chatUsers}
+          myChatStatus={myChatStatus}
           glassSettings={glassSettings}
-          onUsersSynced={(syncedFirestore, syncedServer) => {
+          onUsersSynced={(syncedFirestore, syncedServer, isFullSync) => {
             if (syncedFirestore) {
-              setFirestoreChatUsers((prev) => mergeChatUserLists(prev, syncedFirestore));
+              setFirestoreChatUsers((prev) =>
+                isFullSync ? syncedFirestore : mergeChatUserLists(syncedFirestore, prev)
+              );
             }
             if (syncedServer) {
-              setServerChatUsers((prev) => mergeChatUserLists(prev, syncedServer));
+              setServerChatUsers((prev) =>
+                isFullSync ? syncedServer : mergeChatUserLists(syncedServer, prev)
+              );
             }
+          }}
+          onUserDeleted={(deletedId) => {
+            setFirestoreChatUsers((prev) => prev.filter((u) => u.userId !== deletedId));
+            setServerChatUsers((prev) => prev.filter((u) => u.userId !== deletedId));
           }}
           isDark={isDark}
           onClose={() => setActiveChatModule(null)}
@@ -989,6 +997,7 @@ export default function App() {
               isDark={isDark}
               themeId={themeId}
               isUltraLite={Boolean(glassSettings.lowEndPerformanceMode)}
+              glassSettings={glassSettings}
               onOpenDirectChat={(mod) => {
                 releaseGpuLayers();
                 setActiveChatModule(mod);

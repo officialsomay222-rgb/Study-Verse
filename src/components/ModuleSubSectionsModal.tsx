@@ -5,9 +5,10 @@ import {
   PlaySquare, GraduationCap, Globe, Video, Film, Tv, Tag,
   Music, MessageCircle, HelpCircle, FolderOpen
 } from 'lucide-react';
-import { AppModule, SubSectionItem, ThemeId } from '../types';
+import { AppModule, GlassSettings, SubSectionItem, ThemeId } from '../types';
 import { ImageWithFallback } from './ImageWithFallback';
 import { sanitizeUrl } from '../utils/security';
+import { useSafeAreaOffsets } from '../utils/safeArea';
 
 interface ModuleSubSectionsModalProps {
   module: AppModule | null;
@@ -15,6 +16,7 @@ interface ModuleSubSectionsModalProps {
   onOpenDirectChat?: (module: AppModule) => void;
   isDark: boolean;
   themeId?: ThemeId;
+  glassSettings?: GlassSettings;
 }
 
 const getIconComponent = (iconName?: string) => {
@@ -41,7 +43,12 @@ export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
   onOpenDirectChat,
   isDark,
   themeId,
+  glassSettings,
 }) => {
+  const { topSafePadding, bottomSafeOffset } = useSafeAreaOffsets(
+    glassSettings?.navBarMode || 'auto'
+  );
+
   // Lock background page scroll while Full-Screen Sub-Sections view is open, and restore on unmount
   useEffect(() => {
     if (!module) return;
@@ -98,17 +105,20 @@ export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
       aria-modal="true"
       aria-label={`${module.name.replace(/\n/g, ' ')} Sub-Sections`}
     >
-      {/* Sticky Full-Screen Top Bar */}
-      <div className={`sticky top-0 z-30 w-full border-b backdrop-blur-md transition-colors ${
-        isDark
-          ? 'bg-[#070913]/85 border-white/10'
-          : 'bg-[#F0F4F8]/90 border-gray-200/80'
-      }`}>
-        <div className="max-w-xl mx-auto w-full px-5 py-3.5 flex items-center justify-between gap-3">
+      {/* Sticky Full-Screen Top Bar with Status-Bar Safe-Area Padding */}
+      <div
+        style={{ paddingTop: topSafePadding }}
+        className={`sticky top-0 z-30 w-full border-b backdrop-blur-md transition-colors ${
+          isDark
+            ? 'bg-[#070913]/85 border-white/10'
+            : 'bg-[#F0F4F8]/90 border-gray-200/80'
+        }`}
+      >
+        <div className="max-w-xl mx-auto w-full px-5 pb-3 flex items-center justify-between gap-3">
           <button
             type="button"
             onClick={onClose}
-            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-extrabold spring-interactive liquid-glass-surface liquid-specular-rim cursor-pointer ${
+            className={`min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-extrabold spring-interactive liquid-glass-surface liquid-specular-rim cursor-pointer ${
               isDark
                 ? 'bg-[#16203D]/90 hover:bg-[#1E2B52] text-white border border-white/15 shadow-[0_6px_16px_rgba(0,0,0,0.4)]'
                 : 'bg-white hover:bg-gray-50 text-gray-900 border border-gray-200/90 shadow-sm'
@@ -118,7 +128,7 @@ export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
             <span>Back to Home</span>
           </button>
 
-          <span className={`text-xs font-bold flex items-center gap-1.5 px-3.5 py-2 rounded-2xl liquid-glass-surface ${
+          <span className={`min-h-[40px] text-xs font-bold flex items-center gap-1.5 px-3.5 py-2 rounded-2xl liquid-glass-surface tabular-nums ${
             isDark
               ? 'bg-indigo-500/15 text-indigo-200 border border-indigo-400/30'
               : 'bg-indigo-50 text-indigo-600 border border-indigo-200/80'
@@ -129,8 +139,11 @@ export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
         </div>
       </div>
 
-      {/* Scrollable Main Container matching Homepage width & spacing */}
-      <div className="max-w-xl mx-auto w-full px-5 pt-5 pb-32 space-y-6 relative z-10">
+      {/* Scrollable Main Container with Dynamic Navigation-Bar Safe-Area Bottom Clearance */}
+      <div
+        className="max-w-xl mx-auto w-full px-5 pt-5 space-y-6 relative z-10"
+        style={{ paddingBottom: `calc(${bottomSafeOffset} + 48px)` }}
+      >
         {/* Module Header Card (No Main Module Link when sub-sections exist — links are controlled strictly by sub-sections) */}
         <div className={`relative overflow-hidden rounded-[2rem] p-5 liquid-glass-surface liquid-specular-rim ${
           isFullOfGlass

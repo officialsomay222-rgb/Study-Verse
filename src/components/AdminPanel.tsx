@@ -1,6 +1,9 @@
 import React, { useState, useRef, useMemo, useEffect } from 'react';
 import {
   AppModule,
+  ChatMessage,
+  ChatUserProfile,
+  GlassSettings,
   OwnerConfig,
   SubSectionItem,
   TeamMemberAccount,
@@ -11,6 +14,7 @@ import {
   Trash2,
   Edit2,
   Check,
+  CheckCheck,
   ArrowLeft,
   Link as LinkIcon,
   Layout,
@@ -39,9 +43,37 @@ import {
   LogOut,
   UserCheck,
   UserX,
+  Bot,
+  Book,
+  PlaySquare,
+  GraduationCap,
+  Video,
+  Film,
+  Tv,
+  Tag,
+  Music,
+  MessageCircle,
+  HelpCircle,
+  RotateCcw,
+  CheckCircle2,
+  Pin,
+  PinOff,
+  Send,
 } from 'lucide-react';
 import { ImageWithFallback } from './ImageWithFallback';
-import { saveGlobalConfigToFirestore } from '../firebase';
+import {
+  deleteChatHistory,
+  fetchAllChatUsersFromServer,
+  fetchChatUsersFromServerApi,
+  markDirectChatAsRead,
+  mergeChatUserLists,
+  saveGlobalConfigToFirestore,
+  sendDirectChatMessage,
+  subscribeToAllChatUsers,
+  subscribeToChatMessages,
+  togglePinChatUser,
+} from '../firebase';
+import { useSafeAreaOffsets } from '../utils/safeArea';
 import {
   clearAuthFailures,
   DEFAULT_OWNER_PASSWORD_HASH,
@@ -58,6 +90,7 @@ import {
 interface AdminPanelProps {
   modules: AppModule[];
   ownerConfig: OwnerConfig;
+  glassSettings?: GlassSettings;
   onSaveModules: (modules: AppModule[]) => void;
   onSaveOwnerConfig: (config: OwnerConfig) => void;
   onResetDefaults: () => void;
@@ -129,15 +162,79 @@ const TAG_COLOR_OPTIONS = [
   { label: 'Purple', value: 'bg-[#9333EA]' },
 ];
 
+const ICON_BG_OPTIONS = [
+  { label: 'Slate', value: 'bg-[#1A1D27] text-white' },
+  { label: 'Indigo', value: 'bg-indigo-600 text-white' },
+  { label: 'Blue', value: 'bg-blue-600 text-white' },
+  { label: 'Cyan', value: 'bg-gradient-to-br from-indigo-500 to-cyan-500 text-white' },
+  { label: 'Emerald', value: 'bg-emerald-600 text-white' },
+  { label: 'Rose', value: 'bg-rose-600 text-white' },
+  { label: 'Amber', value: 'bg-amber-500 text-white' },
+  { label: 'Purple', value: 'bg-purple-600 text-white' },
+];
+
+const ICON_CHOICES = [
+  { name: 'Sparkles', label: 'Sparkles', Icon: Sparkles },
+  { name: 'Bot', label: 'Bot', Icon: Bot },
+  { name: 'Book', label: 'Book', Icon: Book },
+  { name: 'PlaySquare', label: 'Batch', Icon: PlaySquare },
+  { name: 'GraduationCap', label: 'Course', Icon: GraduationCap },
+  { name: 'Globe', label: 'Web', Icon: Globe },
+  { name: 'Video', label: 'Video', Icon: Video },
+  { name: 'Film', label: 'Film', Icon: Film },
+  { name: 'Tv', label: 'TV', Icon: Tv },
+  { name: 'Tag', label: 'Tag', Icon: Tag },
+  { name: 'Music', label: 'Music', Icon: Music },
+  { name: 'MessageCircle', label: 'Chat', Icon: MessageCircle },
+  { name: 'HelpCircle', label: 'Help', Icon: HelpCircle },
+] as const;
+
+const QUOTE_PRESETS = [
+  {
+    quote: 'Small daily improvements over time lead to stunning results.',
+    author: 'Robin Sharma',
+  },
+  {
+    quote: 'Discipline is choosing between what you want now and what you want most.',
+    author: 'Abraham Lincoln',
+  },
+  {
+    quote: 'Consistency beats intensity when building mastery step by step.',
+    author: 'StudyVerse Official',
+  },
+];
+
+const getAdminIconComponent = (iconName?: string) => {
+  const matched = ICON_CHOICES.find((c) => c.name === iconName);
+  return matched ? matched.Icon : Sparkles;
+};
+
+const normalizeUserUrl = (raw?: string): string => {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  if (
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('#') ||
+    /^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(trimmed)
+  ) {
+    return sanitizeUrl(trimmed);
+  }
+  return sanitizeUrl(`https://${trimmed}`);
+};
+
 export const AdminPanel: React.FC<AdminPanelProps> = ({
   modules,
   ownerConfig,
+  glassSettings,
   onSaveModules,
   onSaveOwnerConfig,
   onResetDefaults,
   onClose,
   isDark,
 }) => {
+  const { topSafePadding, bottomSafeOffset } = useSafeAreaOffsets(
+    glassSettings?.navBarMode || 'auto'
+  );
   // Authentication & Role Session State
   const [session, setSession] = useState<AdminSession | null>(() => {
     try {
@@ -173,12 +270,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }, []);
 
   // Active Workspace Tab (Team members are strictly locked to 'modules')
-  const [activeSubTab, setActiveSubTab] = useState<'modules' | 'team' | 'owner' | 'settings'>('modules');
+  const [activeSubTab, setActiveSubTab] = useState<'modules' | 'chats' | 'team' | 'owner' | 'settings'>('modules');
   const currentRole: AdminRole = session?.role || 'team';
   const effectiveTab = currentRole === 'owner' ? activeSubTab : 'modules';
 
-  // Search filter for modules
+  // Search & filter for modules
   const [moduleSearch, setModuleSearch] = useState('');
+  const [moduleFilter, setModuleFilter] = useState<'all' | 'sub' | 'direct' | 'chat'>('all');
 
   // Owner Profile & Credentials State
   const [ownerName, setOwnerName] = useState(ownerConfig.name);
@@ -191,6 +289,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [newAdminPin, setNewAdminPin] = useState('');
   const [ownerCredentialError, setOwnerCredentialError] = useState('');
   const [savedSuccess, setSavedSuccess] = useState(false);
+
+  // Sync local form state if ownerConfig updates externally (e.g., Reset to Defaults or initial cloud sync)
+  useEffect(() => {
+    setOwnerName(ownerConfig.name || '');
+    setOwnerAvatarUrl(ownerConfig.avatarUrl || '');
+    setOwnerTitle(ownerConfig.title || '');
+    setOwnerBio(ownerConfig.bio || '');
+    setQuote(ownerConfig.quote || '');
+    setQuoteAuthor(ownerConfig.quoteAuthor || '');
+    setCustomOwnerId(ownerConfig.ownerId || 'owner');
+  }, [
+    ownerConfig.name,
+    ownerConfig.avatarUrl,
+    ownerConfig.title,
+    ownerConfig.bio,
+    ownerConfig.quote,
+    ownerConfig.quoteAuthor,
+    ownerConfig.ownerId,
+  ]);
 
   // Team Member Creation & Management State
   const teamMembers: TeamMemberAccount[] = Array.isArray(ownerConfig.teamMembers)
@@ -206,6 +323,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     userId: string;
     password: string;
   } | null>(null);
+  const [resetPasswordMemberId, setResetPasswordMemberId] = useState<string | null>(null);
+  const [resetPasswordValue, setResetPasswordValue] = useState('');
+  const [resetPasswordError, setResetPasswordError] = useState('');
+
+  // Two-step inline delete/reset confirmations (avoids window.confirm traps on iframes/WebViews)
+  const [confirmDeleteModuleId, setConfirmDeleteModuleId] = useState<number | null>(null);
+  const [confirmDeleteSubId, setConfirmDeleteSubId] = useState<number | null>(null);
+  const [confirmDeleteMemberId, setConfirmDeleteMemberId] = useState<string | null>(null);
+  const [confirmResetAll, setConfirmResetAll] = useState(false);
+
+  // Owner-Only Chats Management State (Pin Chat, Delete Chat, Strict Read Receipts)
+  const [adminChatUsersFirestore, setAdminChatUsersFirestore] = useState<ChatUserProfile[]>([]);
+  const [adminChatUsersServer, setAdminChatUsersServer] = useState<ChatUserProfile[]>([]);
+  const [chatSearch, setChatSearch] = useState('');
+  const [chatFilter, setChatFilter] = useState<'all' | 'pinned' | 'unread' | 'online'>('all');
+  const [adminPinBusyId, setAdminPinBusyId] = useState<string | null>(null);
+  const [confirmDeleteAdminChatId, setConfirmDeleteAdminChatId] = useState<string | null>(null);
+  const [isDeletingAdminChat, setIsDeletingAdminChat] = useState(false);
+  const [activeAdminChatId, setActiveAdminChatId] = useState<string | null>(null);
+  const [adminThreadMessages, setAdminThreadMessages] = useState<ChatMessage[]>([]);
+  const [adminReplyText, setAdminReplyText] = useState('');
+  const [isSendingAdminReply, setIsSendingAdminReply] = useState(false);
+  const [isSyncingChats, setIsSyncingChats] = useState(false);
 
   // Module Modal State
   const [isAddingModule, setIsAddingModule] = useState(false);
@@ -215,6 +355,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     desc: string;
     tag: string;
     tagBg: string;
+    iconName: string;
+    iconBg: string;
     url: string;
     imageUrl: string;
   }>({
@@ -222,6 +364,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     desc: '',
     tag: 'NEW',
     tagBg: 'bg-[#5B63E6]',
+    iconName: 'Sparkles',
+    iconBg: 'bg-[#1A1D27] text-white',
     url: '',
     imageUrl: '',
   });
@@ -235,6 +379,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     desc: string;
     tag: string;
     tagBg: string;
+    iconName: string;
+    iconBg: string;
     url: string;
     imageUrl: string;
   }>({
@@ -242,6 +388,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     desc: '',
     tag: 'SUB',
     tagBg: 'bg-[#5B63E6]',
+    iconName: 'Sparkles',
+    iconBg: 'bg-indigo-600 text-white',
     url: '',
     imageUrl: '',
   });
@@ -266,18 +414,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // Filtered Modules
   const filteredModules = useMemo(() => {
     const q = moduleSearch.trim().toLowerCase();
-    if (!q) return modules;
-    return modules.filter(
-      (m) =>
+    return modules.filter((m) => {
+      const subCount = Array.isArray(m.subSections) ? m.subSections.length : 0;
+      const isChatMod =
+        m.id === 1 ||
+        m.iconName === 'MessageCircle' ||
+        m.name.toLowerCase().includes('direct chat');
+
+      if (moduleFilter === 'sub' && subCount === 0) return false;
+      if (moduleFilter === 'direct' && (subCount > 0 || !m.url)) return false;
+      if (moduleFilter === 'chat' && !isChatMod) return false;
+
+      if (!q) return true;
+      return (
         m.name.toLowerCase().includes(q) ||
         m.desc.toLowerCase().includes(q) ||
         m.tag.toLowerCase().includes(q)
-    );
-  }, [modules, moduleSearch]);
+      );
+    });
+  }, [modules, moduleSearch, moduleFilter]);
 
   const totalSubSections = useMemo(
     () => modules.reduce((acc, m) => acc + (Array.isArray(m.subSections) ? m.subSections.length : 0), 0),
     [modules]
+  );
+
+  const activeTeamCount = useMemo(
+    () => teamMembers.filter((m) => m.active).length,
+    [teamMembers]
   );
 
   // Handle Login (Strict ID + 8-Digit/Strong Password with Brute-Force Protection)
@@ -456,6 +620,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (!file) return;
     if (file.size > 8 * 1024 * 1024) {
       showToast('Selected photo is too large (max 8MB).');
+      e.target.value = '';
       return;
     }
     try {
@@ -465,6 +630,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       console.error(err);
       showToast('Failed to process image.');
     }
+    e.target.value = '';
   };
 
   const handleModuleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -472,6 +638,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (!file) return;
     if (file.size > 8 * 1024 * 1024) {
       showToast('Selected image is too large (max 8MB).');
+      e.target.value = '';
       return;
     }
     try {
@@ -481,6 +648,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       console.error(err);
       showToast('Failed to process image.');
     }
+    e.target.value = '';
   };
 
   const handleSubSectionImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -488,6 +656,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (!file) return;
     if (file.size > 8 * 1024 * 1024) {
       showToast('Selected image is too large (max 8MB).');
+      e.target.value = '';
       return;
     }
     try {
@@ -507,7 +676,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setOwnerCredentialError('');
 
     const prevOwnerId = (ownerConfig.ownerId || 'owner').trim().toLowerCase();
-    const cleanOwnerId = customOwnerId.trim().toLowerCase() || 'owner';
+    const cleanOwnerId = customOwnerId.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '') || 'owner';
     const rawNewPass = newAdminPin.trim();
 
     let nextHash = ownerConfig.ownerPasswordHash || DEFAULT_OWNER_PASSWORD_HASH;
@@ -527,17 +696,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     const updated: OwnerConfig = sanitizeOwnerConfigForPublicSync({
       ...ownerConfig,
-      name: ownerName,
+      name: ownerName.trim() || ownerConfig.name,
       avatarUrl: ownerAvatarUrl,
-      title: ownerTitle,
-      bio: ownerBio,
-      quote: quote,
-      quoteAuthor: quoteAuthor,
+      title: ownerTitle.trim(),
+      bio: ownerBio.trim(),
+      quote: quote.trim(),
+      quoteAuthor: quoteAuthor.trim(),
       ownerId: cleanOwnerId,
       ownerPasswordHash: nextHash,
       teamMembers,
     });
     onSaveOwnerConfig(updated);
+
+    if (session && session.role === 'owner' && session.userId !== cleanOwnerId) {
+      const nextSession: AdminSession = { ...session, userId: cleanOwnerId };
+      setSession(nextSession);
+      try {
+        sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(nextSession));
+      } catch {
+        // ignore
+      }
+    }
+
+    setCustomOwnerId(cleanOwnerId);
     setNewAdminPin('');
     setSavedSuccess(true);
     showToast('Settings saved with SHA-256 security!');
@@ -617,15 +798,252 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const handleDeleteTeamMember = (id: string, name: string) => {
     if (currentRole !== 'owner') return;
-    if (confirm(`Remove team access for "${name}"?`)) {
-      const updatedMembers = teamMembers.filter((m) => m.id !== id);
-      onSaveOwnerConfig(
-        sanitizeOwnerConfigForPublicSync({
-          ...ownerConfig,
-          teamMembers: updatedMembers,
-        })
+    const updatedMembers = teamMembers.filter((m) => m.id !== id);
+    onSaveOwnerConfig(
+      sanitizeOwnerConfigForPublicSync({
+        ...ownerConfig,
+        teamMembers: updatedMembers,
+      })
+    );
+    setConfirmDeleteMemberId(null);
+    if (resetPasswordMemberId === id) {
+      setResetPasswordMemberId(null);
+      setResetPasswordValue('');
+    }
+    showToast(`Removed ${name} from team.`);
+  };
+
+  const handleResetTeamMemberPassword = async (member: TeamMemberAccount) => {
+    if (currentRole !== 'owner') return;
+    setResetPasswordError('');
+    const cleanPass = resetPasswordValue.trim();
+    const strength = validateStrongPassword(cleanPass);
+    if (!strength.valid) {
+      setResetPasswordError(strength.reason || 'Password must be at least 8 characters.');
+      return;
+    }
+    const passwordHash = await hashCredential(member.userId, cleanPass);
+    const updatedMembers = teamMembers.map((m) =>
+      m.id === member.id ? { ...m, passwordHash } : m
+    );
+    onSaveOwnerConfig(
+      sanitizeOwnerConfigForPublicSync({
+        ...ownerConfig,
+        teamMembers: updatedMembers,
+      })
+    );
+    setLastCreatedCreds({
+      id: member.id,
+      userId: member.userId,
+      password: cleanPass,
+    });
+    setResetPasswordMemberId(null);
+    setResetPasswordValue('');
+    showToast(`Password updated for @${member.userId}.`);
+  };
+
+  // Owner-Only Chats Subscription (doomloaded: only active when Owner opens 'chats' tab)
+  useEffect(() => {
+    if (!session?.authenticated || currentRole !== 'owner' || effectiveTab !== 'chats') {
+      return;
+    }
+
+    let cancelled = false;
+    setIsSyncingChats(true);
+
+    const unsubUsers = subscribeToAllChatUsers((users) => {
+      if (!cancelled) {
+        setAdminChatUsersFirestore(users);
+        setIsSyncingChats(false);
+      }
+    });
+
+    const loadServerChats = async () => {
+      try {
+        const [fsUsers, apiResult] = await Promise.all([
+          fetchAllChatUsersFromServer(),
+          fetchChatUsersFromServerApi(session.token),
+        ]);
+        if (!cancelled) {
+          if (fsUsers.length > 0) setAdminChatUsersFirestore(fsUsers);
+          if (apiResult.users.length > 0) setAdminChatUsersServer(apiResult.users);
+        }
+      } catch {
+        // ignore network hiccup
+      } finally {
+        if (!cancelled) setIsSyncingChats(false);
+      }
+    };
+
+    void loadServerChats();
+
+    return () => {
+      cancelled = true;
+      unsubUsers();
+    };
+  }, [session?.authenticated, session?.token, currentRole, effectiveTab]);
+
+  // Active Chat Thread Subscription inside Owner Chats Tab
+  useEffect(() => {
+    if (
+      !session?.authenticated ||
+      currentRole !== 'owner' ||
+      effectiveTab !== 'chats' ||
+      !activeAdminChatId
+    ) {
+      setAdminThreadMessages([]);
+      return;
+    }
+
+    const unsubThread = subscribeToChatMessages(activeAdminChatId, (msgs) => {
+      setAdminThreadMessages(msgs);
+      if (document.visibilityState === 'visible') {
+        const latestPeerMsgAt = msgs.reduce(
+          (max, m) => (m.senderRole === 'user' && m.createdAt > max ? m.createdAt : max),
+          0
+        );
+        void markDirectChatAsRead(activeAdminChatId, 'admin', latestPeerMsgAt);
+      }
+    });
+
+    const onVisChange = () => {
+      if (document.visibilityState === 'visible' && activeAdminChatId) {
+        void markDirectChatAsRead(activeAdminChatId, 'admin');
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisChange);
+      unsubThread();
+    };
+  }, [session?.authenticated, currentRole, effectiveTab, activeAdminChatId]);
+
+  const mergedAdminChatUsers = useMemo(
+    () => mergeChatUserLists(adminChatUsersFirestore, adminChatUsersServer),
+    [adminChatUsersFirestore, adminChatUsersServer]
+  );
+
+  const filteredAdminChatUsers = useMemo(() => {
+    const q = chatSearch.trim().toLowerCase();
+    return mergedAdminChatUsers.filter((u) => {
+      if (chatFilter === 'pinned' && !u.pinnedByAdmin) return false;
+      if (chatFilter === 'unread' && (u.unreadByAdmin || 0) <= 0) return false;
+      if (chatFilter === 'online' && !u.isOnline) return false;
+      if (!q) return true;
+      return (
+        u.name.toLowerCase().includes(q) ||
+        u.userId.toLowerCase().includes(q) ||
+        (u.lastMessageText || '').toLowerCase().includes(q)
       );
-      showToast(`Removed ${name} from team.`);
+    });
+  }, [mergedAdminChatUsers, chatSearch, chatFilter]);
+
+  const activeAdminChatUser = useMemo(
+    () => mergedAdminChatUsers.find((u) => u.userId === activeAdminChatId) || null,
+    [mergedAdminChatUsers, activeAdminChatId]
+  );
+
+  const totalAdminUnreadCount = useMemo(
+    () => mergedAdminChatUsers.reduce((acc, u) => acc + (u.unreadByAdmin || 0), 0),
+    [mergedAdminChatUsers]
+  );
+
+  const handleAdminRefreshChats = async () => {
+    if (currentRole !== 'owner') return;
+    setIsSyncingChats(true);
+    try {
+      const [fsUsers, apiResult] = await Promise.all([
+        fetchAllChatUsersFromServer(),
+        fetchChatUsersFromServerApi(session?.token),
+      ]);
+      setAdminChatUsersFirestore(fsUsers);
+      setAdminChatUsersServer(apiResult.users);
+      showToast('Chats synced!');
+    } catch {
+      showToast('Failed to sync chats.');
+    } finally {
+      setIsSyncingChats(false);
+    }
+  };
+
+  const handleAdminTogglePinChat = async (user: ChatUserProfile) => {
+    if (currentRole !== 'owner' || adminPinBusyId === user.userId) return;
+    const nextPinned = !user.pinnedByAdmin;
+    setAdminPinBusyId(user.userId);
+    try {
+      await togglePinChatUser(user.userId, nextPinned);
+      setAdminChatUsersFirestore((prev) =>
+        prev.map((u) =>
+          u.userId === user.userId
+            ? { ...u, pinnedByAdmin: nextPinned, pinnedAt: nextPinned ? Date.now() : 0 }
+            : u
+        )
+      );
+      setAdminChatUsersServer((prev) =>
+        prev.map((u) =>
+          u.userId === user.userId
+            ? { ...u, pinnedByAdmin: nextPinned, pinnedAt: nextPinned ? Date.now() : 0 }
+            : u
+        )
+      );
+      showToast(nextPinned ? `Pinned ${user.name}'s chat to top!` : `Unpinned ${user.name}`);
+    } catch {
+      showToast('Could not update pin state.');
+    } finally {
+      setAdminPinBusyId(null);
+    }
+  };
+
+  const handleAdminDeleteChat = async (chatId: string) => {
+    if (currentRole !== 'owner' || isDeletingAdminChat) return;
+    setIsDeletingAdminChat(true);
+    try {
+      await deleteChatHistory({
+        chatId,
+        mode: 'admin_delete',
+        ownerToken: session?.token,
+      });
+      setAdminChatUsersFirestore((prev) => prev.filter((u) => u.userId !== chatId));
+      setAdminChatUsersServer((prev) => prev.filter((u) => u.userId !== chatId));
+      if (activeAdminChatId === chatId) {
+        setActiveAdminChatId(null);
+        setAdminThreadMessages([]);
+      }
+      setConfirmDeleteAdminChatId(null);
+      showToast('Chat & messages permanently deleted.');
+    } catch {
+      showToast('Failed to delete chat.');
+    } finally {
+      setIsDeletingAdminChat(false);
+    }
+  };
+
+  const handleAdminSendQuickReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (
+      currentRole !== 'owner' ||
+      !activeAdminChatId ||
+      !adminReplyText.trim() ||
+      isSendingAdminReply
+    ) {
+      return;
+    }
+    const textToSend = adminReplyText.trim();
+    setAdminReplyText('');
+    setIsSendingAdminReply(true);
+    try {
+      await sendDirectChatMessage({
+        chatId: activeAdminChatId,
+        text: textToSend,
+        senderName: ownerConfig.name || 'Owner',
+        senderRole: 'admin',
+      });
+    } catch {
+      setAdminReplyText(textToSend);
+      showToast('Failed to send reply.');
+    } finally {
+      setIsSendingAdminReply(false);
     }
   };
 
@@ -644,7 +1062,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     e.preventDefault();
     if (!moduleForm.name.trim()) return;
 
-    const safeModuleUrl = sanitizeUrl(moduleForm.url);
+    const safeModuleUrl = normalizeUserUrl(moduleForm.url);
 
     let updatedModules: AppModule[];
     if (editingModuleId !== null) {
@@ -653,12 +1071,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           const hasSubSections = Array.isArray(m.subSections) && m.subSections.length > 0;
           return {
             ...m,
-            name: moduleForm.name,
-            desc: moduleForm.desc,
-            tag: moduleForm.tag,
+            name: moduleForm.name.trim(),
+            desc: moduleForm.desc.trim(),
+            tag: moduleForm.tag.trim() || 'MODULE',
             tagBg: moduleForm.tagBg,
+            iconName: moduleForm.iconName || m.iconName || 'Sparkles',
+            iconBg: moduleForm.iconBg || m.iconBg || 'bg-[#1A1D27] text-white',
             url: hasSubSections ? '' : safeModuleUrl,
-            imageUrl: moduleForm.imageUrl,
+            imageUrl: moduleForm.imageUrl.trim(),
           };
         }
         return m;
@@ -666,34 +1086,64 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } else {
       const newModule: AppModule = {
         id: Date.now(),
-        name: moduleForm.name,
-        desc: moduleForm.desc || 'New Study Module',
-        tag: moduleForm.tag || 'NEW',
+        name: moduleForm.name.trim(),
+        desc: moduleForm.desc.trim() || 'New Study Module',
+        tag: moduleForm.tag.trim() || 'NEW',
         tagBg: moduleForm.tagBg || 'bg-[#5B63E6]',
+        iconName: moduleForm.iconName || 'Sparkles',
+        iconBg: moduleForm.iconBg || 'bg-[#1A1D27] text-white',
         url: safeModuleUrl,
-        imageUrl: moduleForm.imageUrl,
-        iconBg: 'bg-[#1A1D27] text-white',
+        imageUrl: moduleForm.imageUrl.trim(),
         subSections: [],
       };
       updatedModules = [...modules, newModule];
     }
 
     onSaveModules(updatedModules);
-    setModuleForm({ name: '', desc: '', tag: 'NEW', tagBg: 'bg-[#5B63E6]', url: '', imageUrl: '' });
+    setModuleForm({
+      name: '',
+      desc: '',
+      tag: 'NEW',
+      tagBg: 'bg-[#5B63E6]',
+      iconName: 'Sparkles',
+      iconBg: 'bg-[#1A1D27] text-white',
+      url: '',
+      imageUrl: '',
+    });
     setIsAddingModule(false);
     setEditingModuleId(null);
     showToast(editingModuleId !== null ? 'Module updated.' : 'New module added.');
   };
 
+  const handleDuplicateModule = (mod: AppModule) => {
+    const baseId = Date.now();
+    const clonedSubs: SubSectionItem[] = Array.isArray(mod.subSections)
+      ? mod.subSections.map((sub, idx) => ({
+          ...sub,
+          id: baseId + idx + 1,
+        }))
+      : [];
+    const cloned: AppModule = {
+      ...mod,
+      id: baseId,
+      name: `${mod.name.replace(/\n/g, ' ')} Copy`,
+      subSections: clonedSubs,
+    };
+    const index = modules.findIndex((m) => m.id === mod.id);
+    const updated = [...modules];
+    updated.splice(index >= 0 ? index + 1 : updated.length, 0, cloned);
+    onSaveModules(updated);
+    showToast(`Duplicated "${mod.name.replace(/\n/g, ' ')}".`);
+  };
+
   const handleDeleteModule = (id: number) => {
-    if (confirm('Are you sure you want to delete this module?')) {
-      const filtered = modules.filter((m) => m.id !== id);
-      if (managingSubSectionsModuleId === id) {
-        setManagingSubSectionsModuleId(null);
-      }
-      onSaveModules(filtered);
-      showToast('Module deleted.');
+    const filtered = modules.filter((m) => m.id !== id);
+    if (managingSubSectionsModuleId === id) {
+      setManagingSubSectionsModuleId(null);
     }
+    setConfirmDeleteModuleId(null);
+    onSaveModules(filtered);
+    showToast('Module deleted.');
   };
 
   const handleMoveModule = (index: number, direction: 'up' | 'down') => {
@@ -715,6 +1165,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       desc: mod.desc,
       tag: mod.tag,
       tagBg: mod.tagBg || 'bg-[#5B63E6]',
+      iconName: mod.iconName || 'Sparkles',
+      iconBg: mod.iconBg || 'bg-[#1A1D27] text-white',
       url: mod.url || '',
       imageUrl: mod.imageUrl || '',
     });
@@ -731,7 +1183,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     e.preventDefault();
     if (!managingModule || !subSectionForm.name.trim()) return;
 
-    const safeSubUrl = sanitizeUrl(subSectionForm.url);
+    const safeSubUrl = normalizeUserUrl(subSectionForm.url);
 
     const currentSubs: SubSectionItem[] = Array.isArray(managingModule.subSections)
       ? managingModule.subSections
@@ -743,12 +1195,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         if (sub.id === editingSubSectionId) {
           return {
             ...sub,
-            name: subSectionForm.name,
-            desc: subSectionForm.desc,
-            tag: subSectionForm.tag,
+            name: subSectionForm.name.trim(),
+            desc: subSectionForm.desc.trim(),
+            tag: subSectionForm.tag.trim() || 'SUB',
             tagBg: subSectionForm.tagBg,
+            iconName: subSectionForm.iconName || sub.iconName || managingModule.iconName || 'Sparkles',
+            iconBg: subSectionForm.iconBg || sub.iconBg || managingModule.iconBg || 'bg-indigo-600 text-white',
             url: safeSubUrl,
-            imageUrl: subSectionForm.imageUrl,
+            imageUrl: subSectionForm.imageUrl.trim(),
           };
         }
         return sub;
@@ -756,12 +1210,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } else {
       const newSub: SubSectionItem = {
         id: Date.now(),
-        name: subSectionForm.name,
-        desc: subSectionForm.desc || '',
-        tag: subSectionForm.tag || 'NEW',
+        name: subSectionForm.name.trim(),
+        desc: subSectionForm.desc.trim() || '',
+        tag: subSectionForm.tag.trim() || 'SUB',
         tagBg: subSectionForm.tagBg || 'bg-[#5B63E6]',
+        iconName: subSectionForm.iconName || managingModule.iconName || 'Sparkles',
+        iconBg: subSectionForm.iconBg || managingModule.iconBg || 'bg-indigo-600 text-white',
         url: safeSubUrl,
-        imageUrl: subSectionForm.imageUrl,
+        imageUrl: subSectionForm.imageUrl.trim(),
       };
       updatedSubs = [...currentSubs, newSub];
     }
@@ -770,23 +1226,48 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       m.id === managingModule.id ? { ...m, url: '', subSections: updatedSubs } : m
     );
     onSaveModules(updatedModules);
-    setSubSectionForm({ name: '', desc: '', tag: 'SUB', tagBg: 'bg-[#5B63E6]', url: '', imageUrl: '' });
+    setSubSectionForm({
+      name: '',
+      desc: '',
+      tag: 'SUB',
+      tagBg: managingModule.tagBg || 'bg-[#5B63E6]',
+      iconName: managingModule.iconName || 'Sparkles',
+      iconBg: managingModule.iconBg || 'bg-indigo-600 text-white',
+      url: '',
+      imageUrl: '',
+    });
     setIsAddingSubSection(false);
     setEditingSubSectionId(null);
     showToast('Sub-section saved.');
   };
 
+  const handleDuplicateSubSection = (sub: SubSectionItem) => {
+    if (!managingModule) return;
+    const currentSubs = Array.isArray(managingModule.subSections) ? [...managingModule.subSections] : [];
+    const idx = currentSubs.findIndex((s) => s.id === sub.id);
+    const cloned: SubSectionItem = {
+      ...sub,
+      id: Date.now() + Math.floor(Math.random() * 1000) + 1,
+      name: `${sub.name.replace(/\n/g, ' ')} Copy`,
+    };
+    currentSubs.splice(idx >= 0 ? idx + 1 : currentSubs.length, 0, cloned);
+    const updatedModules = modules.map((m) =>
+      m.id === managingModule.id ? { ...m, url: '', subSections: currentSubs } : m
+    );
+    onSaveModules(updatedModules);
+    showToast(`Duplicated "${sub.name.replace(/\n/g, ' ')}".`);
+  };
+
   const handleDeleteSubSection = (subId: number) => {
     if (!managingModule) return;
-    if (confirm('Delete this sub-section?')) {
-      const currentSubs = Array.isArray(managingModule.subSections) ? managingModule.subSections : [];
-      const updatedSubs = currentSubs.filter((s) => s.id !== subId);
-      const updatedModules = modules.map((m) =>
-        m.id === managingModule.id ? { ...m, subSections: updatedSubs } : m
-      );
-      onSaveModules(updatedModules);
-      showToast('Sub-section removed.');
-    }
+    const currentSubs = Array.isArray(managingModule.subSections) ? managingModule.subSections : [];
+    const updatedSubs = currentSubs.filter((s) => s.id !== subId);
+    const updatedModules = modules.map((m) =>
+      m.id === managingModule.id ? { ...m, subSections: updatedSubs } : m
+    );
+    setConfirmDeleteSubId(null);
+    onSaveModules(updatedModules);
+    showToast('Sub-section removed.');
   };
 
   const handleMoveSubSection = (index: number, direction: 'up' | 'down') => {
@@ -812,6 +1293,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       desc: sub.desc,
       tag: sub.tag || 'SUB',
       tagBg: sub.tagBg || 'bg-[#5B63E6]',
+      iconName: sub.iconName || managingModule?.iconName || 'Sparkles',
+      iconBg: sub.iconBg || managingModule?.iconBg || 'bg-indigo-600 text-white',
       url: sub.url || '',
       imageUrl: sub.imageUrl || '',
     });
@@ -929,7 +1412,8 @@ export const DEFAULT_USER: UserConfig = {
   if (!session || !session.authenticated) {
     return (
       <div
-        className={`min-h-screen flex items-center justify-center p-4 font-sans ${
+        style={{ paddingTop: topSafePadding, paddingBottom: bottomSafeOffset }}
+        className={`min-h-screen flex items-center justify-center px-4 font-sans ${
           isDark ? 'bg-[#090D16] text-slate-100' : 'bg-[#F8FAFC] text-slate-900'
         }`}
       >
@@ -1075,17 +1559,18 @@ export const DEFAULT_USER: UserConfig = {
   // ============================================================================
   return (
     <div
-      className={`min-h-screen font-sans pb-24 ${
+      className={`min-h-screen font-sans ${
         isDark ? 'bg-[#090D16] text-slate-100' : 'bg-[#F8FAFC] text-slate-900'
       }`}
     >
-      {/* Top Bar Contract: 3 Clean Zones */}
+      {/* Top Bar Contract: 3 Clean Zones with Status-Bar Safe-Area Padding */}
       <header
+        style={{ paddingTop: topSafePadding }}
         className={`sticky top-0 z-30 border-b backdrop-blur-md ${
           isDark ? 'bg-[#090D16]/90 border-slate-800' : 'bg-white/90 border-slate-200'
         }`}
       >
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3.5 flex items-center justify-between gap-4">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 pb-3 pt-1 flex items-center justify-between gap-4">
           {/* Zone 1: Back + Title + Role Context */}
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -1178,6 +1663,23 @@ export const DEFAULT_USER: UserConfig = {
               </button>
 
               <button
+                onClick={() => setActiveSubTab('chats')}
+                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  effectiveTab === 'chats'
+                    ? 'bg-indigo-600 text-white'
+                    : isDark
+                    ? 'text-slate-400 hover:text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <MessageCircle size={14} />
+                <span>
+                  Chats
+                  {totalAdminUnreadCount > 0 ? ` (${totalAdminUnreadCount})` : ''}
+                </span>
+              </button>
+
+              <button
                 onClick={() => setActiveSubTab('team')}
                 className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   effectiveTab === 'team'
@@ -1238,8 +1740,11 @@ export const DEFAULT_USER: UserConfig = {
         </div>
       </header>
 
-      {/* Main Content Container */}
-      <main className="max-w-5xl mx-auto px-4 sm:px-6 pt-6 space-y-6">
+      {/* Main Content Container with Navigation-Bar Safe-Area Bottom Clearance */}
+      <main
+        className="max-w-5xl mx-auto px-4 sm:px-6 pt-6 space-y-6"
+        style={{ paddingBottom: `calc(${bottomSafeOffset} + 56px)` }}
+      >
         {/* Toast Banner */}
         {statusBanner && (
           <div
@@ -1268,7 +1773,7 @@ export const DEFAULT_USER: UserConfig = {
               <div>
                 <h2 className="text-base font-bold tracking-tight">Home Page Modules</h2>
                 <p className={`text-xs tabular-nums ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                  {modules.length} Modules · {totalSubSections} Sub-Sections · Changes sync immediately
+                  {modules.length} Modules · {totalSubSections} Sub-Sections · Showing {filteredModules.length}
                 </p>
               </div>
 
@@ -1276,19 +1781,29 @@ export const DEFAULT_USER: UserConfig = {
                 <div className="relative flex-1 sm:w-60">
                   <Search
                     size={14}
-                    className={`absolute left-3 top-2.5 ${isDark ? 'text-slate-500' : 'text-slate-400'}`}
+                    className={`absolute left-3 top-1/2 -translate-y-1/2 ${isDark ? 'text-slate-500' : 'text-slate-400'}`}
                   />
                   <input
                     type="text"
                     placeholder="Filter modules..."
                     value={moduleSearch}
                     onChange={(e) => setModuleSearch(e.target.value)}
-                    className={`w-full border rounded-xl pl-8 pr-3 py-2 text-xs transition-colors focus:outline-none ${
+                    className={`w-full border rounded-xl pl-8 pr-8 py-2 text-xs transition-colors focus:outline-none ${
                       isDark
                         ? 'bg-[#0F172A] border-slate-800 text-white placeholder:text-slate-500 focus:border-indigo-500'
                         : 'bg-white border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-indigo-600'
                     }`}
                   />
+                  {moduleSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setModuleSearch('')}
+                      aria-label="Clear filter"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
                 </div>
 
                 <button
@@ -1299,35 +1814,77 @@ export const DEFAULT_USER: UserConfig = {
                       desc: '',
                       tag: 'NEW',
                       tagBg: 'bg-[#5B63E6]',
+                      iconName: 'Sparkles',
+                      iconBg: 'bg-[#1A1D27] text-white',
                       url: '',
                       imageUrl: '',
                     });
                     setIsAddingModule(true);
                   }}
-                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="min-h-[38px] px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Plus size={15} /> Add Module
                 </button>
               </div>
             </div>
 
+            {/* Category Filter Tabs */}
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+              {(
+                [
+                  ['all', 'All Modules'],
+                  ['sub', 'With Sub-Sections'],
+                  ['direct', 'Direct Links'],
+                  ['chat', 'Direct Chat'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setModuleFilter(key)}
+                  className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-semibold border whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    moduleFilter === key
+                      ? 'bg-indigo-600 border-indigo-500 text-white'
+                      : isDark
+                      ? 'bg-[#0F172A] border-slate-800 text-slate-400 hover:text-white'
+                      : 'bg-white border-slate-200 text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
             {/* Clean Modules List */}
             {filteredModules.length === 0 ? (
               <div
-                className={`p-10 rounded-2xl border text-center space-y-2 ${
+                className={`p-10 rounded-2xl border text-center space-y-3 ${
                   isDark ? 'bg-[#0F172A] border-slate-800' : 'bg-white border-slate-200'
                 }`}
               >
-                <p className="text-sm font-semibold">No modules match your search</p>
+                <p className="text-sm font-semibold">No modules match your filters</p>
                 <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                  Try clearing the search box or create a new module.
+                  Try clearing the search query or switching filters.
                 </p>
+                {(moduleSearch || moduleFilter !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModuleSearch('');
+                      setModuleFilter('all');
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Clear Filters
+                  </button>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                 {filteredModules.map((mod) => {
                   const realIndex = modules.findIndex((m) => m.id === mod.id);
                   const subCount = Array.isArray(mod.subSections) ? mod.subSections.length : 0;
+                  const ModIcon = getAdminIconComponent(mod.iconName);
                   return (
                     <div
                       key={mod.id}
@@ -1372,7 +1929,11 @@ export const DEFAULT_USER: UserConfig = {
                           {/* Module Thumbnail */}
                           <div
                             className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 overflow-hidden border ${
-                              isDark ? 'bg-slate-900 border-slate-800' : 'bg-slate-100 border-slate-200'
+                              mod.imageUrl
+                                ? isDark
+                                  ? 'bg-slate-900 border-slate-800'
+                                  : 'bg-slate-100 border-slate-200'
+                                : `${mod.iconBg || 'bg-indigo-600 text-white'} border-white/15`
                             }`}
                           >
                             {mod.imageUrl ? (
@@ -1381,7 +1942,7 @@ export const DEFAULT_USER: UserConfig = {
                                 className="w-12 h-12 rounded-xl object-cover"
                               />
                             ) : (
-                              <Sparkles size={18} className="text-indigo-400" />
+                              <ModIcon size={20} />
                             )}
                           </div>
 
@@ -1442,7 +2003,7 @@ export const DEFAULT_USER: UserConfig = {
 
                       {/* Clean Action Bar */}
                       <div
-                        className={`flex items-center justify-between gap-2 pt-2.5 border-t ${
+                        className={`flex items-center justify-between gap-2 pt-2.5 border-t flex-wrap ${
                           isDark ? 'border-slate-800/80' : 'border-slate-100'
                         }`}
                       >
@@ -1452,22 +2013,35 @@ export const DEFAULT_USER: UserConfig = {
                             setManagingSubSectionsModuleId(mod.id);
                             setIsAddingSubSection(false);
                             setEditingSubSectionId(null);
+                            setConfirmDeleteSubId(null);
                           }}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                          className={`min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
                             isDark
                               ? 'bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-300 border-indigo-500/25'
                               : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
                           }`}
                         >
                           <Layers size={13} />
-                          <span className="tabular-nums">Manage Sub-Sections ({subCount})</span>
+                          <span className="tabular-nums">Sub-Sections ({subCount})</span>
                         </button>
 
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
+                            onClick={() => handleDuplicateModule(mod)}
+                            title="Duplicate Module"
+                            className={`p-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                              isDark
+                                ? 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-800'
+                                : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                            }`}
+                          >
+                            <Copy size={13} />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => startEditModule(mod)}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors inline-flex items-center gap-1 cursor-pointer ${
+                            className={`min-h-[34px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors inline-flex items-center gap-1 cursor-pointer ${
                               isDark
                                 ? 'bg-slate-900 hover:bg-slate-800 text-slate-200 border-slate-800'
                                 : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
@@ -1475,19 +2049,438 @@ export const DEFAULT_USER: UserConfig = {
                           >
                             <Edit2 size={12} /> Edit
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteModule(mod.id)}
-                            className="p-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 transition-colors cursor-pointer"
-                            title="Delete Module"
-                          >
-                            <Trash2 size={14} />
-                          </button>
+
+                          {confirmDeleteModuleId === mod.id ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteModule(mod.id)}
+                                className="px-2.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer"
+                              >
+                                Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteModuleId(null)}
+                                className="px-2 py-1.5 rounded-xl bg-slate-800 text-slate-300 text-[11px] font-semibold cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteModuleId(mod.id)}
+                              className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 transition-colors cursor-pointer"
+                              title="Delete Module"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
                   );
                 })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ===================================================================
+            TAB 1B: DIRECT CHATS MANAGEMENT — PIN CHAT & DELETE CHAT (OWNER ONLY)
+           =================================================================== */}
+        {effectiveTab === 'chats' && currentRole === 'owner' && (
+          <div className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold tracking-tight">Direct Chats Manager</h2>
+                <p className={`text-xs tabular-nums ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  {mergedAdminChatUsers.length} tracked chats ·{' '}
+                  {mergedAdminChatUsers.filter((u) => u.pinnedByAdmin).length} pinned · Pin priority threads to top or delete chats permanently.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1 sm:w-64">
+                  <Search
+                    size={14}
+                    className={`absolute left-3 top-1/2 -translate-y-1/2 ${
+                      isDark ? 'text-slate-500' : 'text-slate-400'
+                    }`}
+                  />
+                  <input
+                    type="text"
+                    placeholder="Search user name, ID, message..."
+                    value={chatSearch}
+                    onChange={(e) => setChatSearch(e.target.value)}
+                    className={`w-full border rounded-xl pl-8 pr-8 py-2 text-xs transition-colors focus:outline-none ${
+                      isDark
+                        ? 'bg-[#0F172A] border-slate-800 text-white placeholder:text-slate-500 focus:border-indigo-500'
+                        : 'bg-white border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-indigo-600'
+                    }`}
+                  />
+                  {chatSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setChatSearch('')}
+                      aria-label="Clear search"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleAdminRefreshChats}
+                  disabled={isSyncingChats}
+                  className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                    isDark
+                      ? 'bg-[#0F172A] border-slate-800 text-slate-200 hover:border-slate-700'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <RotateCcw size={13} className={isSyncingChats ? 'animate-spin' : ''} />
+                  <span>{isSyncingChats ? 'Syncing...' : 'Sync'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Filter Bar */}
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+              {(
+                [
+                  ['all', 'All Chats'],
+                  ['pinned', 'Pinned'],
+                  ['unread', 'Unread'],
+                  ['online', 'Online Now'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setChatFilter(key)}
+                  className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-semibold border whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    chatFilter === key
+                      ? 'bg-indigo-600 border-indigo-500 text-white'
+                      : isDark
+                      ? 'bg-[#0F172A] border-slate-800 text-slate-400 hover:text-white'
+                      : 'bg-white border-slate-200 text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {filteredAdminChatUsers.length === 0 ? (
+              <div
+                className={`p-10 rounded-2xl border border-dashed text-center space-y-2 ${
+                  isDark ? 'border-slate-800 text-slate-400' : 'border-slate-200 text-slate-500'
+                }`}
+              >
+                <MessageCircle size={26} className="mx-auto text-indigo-400 opacity-80" />
+                <p className="text-sm font-semibold">No chats match this filter</p>
+                <p className="text-xs">
+                  Users and site visitors appear here automatically as soon as they visit or message.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                {/* Left Column: Chat List */}
+                <div className={`${activeAdminChatUser ? 'lg:col-span-6' : 'lg:col-span-12'} space-y-2.5`}>
+                  {filteredAdminChatUsers.map((u) => {
+                    const isSelected = activeAdminChatId === u.userId;
+                    const isConfirming = confirmDeleteAdminChatId === u.userId;
+                    const unreadCount = u.unreadByAdmin || 0;
+
+                    return (
+                      <div
+                        key={u.userId}
+                        className={`p-3.5 rounded-2xl border transition-colors space-y-2.5 ${
+                          isSelected
+                            ? isDark
+                              ? 'bg-indigo-500/10 border-indigo-500/40'
+                              : 'bg-indigo-50/70 border-indigo-300'
+                            : u.pinnedByAdmin
+                            ? isDark
+                              ? 'bg-[#0F172A] border-amber-500/30'
+                              : 'bg-amber-50/35 border-amber-200'
+                            : isDark
+                            ? 'bg-[#0F172A] border-slate-800'
+                            : 'bg-white border-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setActiveAdminChatId(isSelected ? null : u.userId)
+                            }
+                            className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                          >
+                            <div className="relative shrink-0">
+                              <ImageWithFallback
+                                src={u.avatarUrl}
+                                alt={u.name}
+                                fallbackText={u.name}
+                                className="w-11 h-11 rounded-full object-cover border border-indigo-500/35"
+                                containerClassName="w-11 h-11 rounded-full"
+                              />
+                              {u.isOnline && (
+                                <span
+                                  title="Online"
+                                  className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-400 border-2 border-[#0F172A]"
+                                />
+                              )}
+                            </div>
+
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-bold text-sm truncate">{u.name}</span>
+                                {u.pinnedByAdmin && (
+                                  <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-400">
+                                    <Pin size={10} /> Pinned
+                                  </span>
+                                )}
+                                {unreadCount > 0 && (
+                                  <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-indigo-600 text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
+                                    {unreadCount}
+                                  </span>
+                                )}
+                              </div>
+                              <p
+                                className={`text-[11px] font-mono truncate ${
+                                  isDark ? 'text-slate-400' : 'text-slate-500'
+                                }`}
+                              >
+                                @{u.userId} · {u.deviceLabel || 'Device'} · {u.visitCount || 1} visits
+                              </p>
+                              <p
+                                className={`text-xs mt-1 truncate ${
+                                  isDark ? 'text-slate-300' : 'text-slate-700'
+                                }`}
+                              >
+                                {u.lastMessageText || 'No messages yet'}
+                              </p>
+                            </div>
+                          </button>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleAdminTogglePinChat(u)}
+                              disabled={adminPinBusyId === u.userId}
+                              title={u.pinnedByAdmin ? 'Unpin chat' : 'Pin chat'}
+                              aria-label={u.pinnedByAdmin ? 'Unpin chat' : 'Pin chat'}
+                              className={`min-h-[40px] min-w-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                                u.pinnedByAdmin
+                                  ? 'bg-amber-500/15 border-amber-400/35 text-amber-400'
+                                  : isDark
+                                  ? 'bg-[#090D16] border-slate-800 text-slate-300 hover:border-slate-700'
+                                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              {u.pinnedByAdmin ? <PinOff size={13} /> : <Pin size={13} />}
+                              <span className="hidden sm:inline">
+                                {u.pinnedByAdmin ? 'Unpin' : 'Pin'}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setActiveAdminChatId(isSelected ? null : u.userId)
+                              }
+                              title="View & Reply"
+                              className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                                isSelected
+                                  ? 'bg-indigo-600 text-white'
+                                  : isDark
+                                  ? 'bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 hover:bg-indigo-500/25'
+                                  : 'bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100'
+                              }`}
+                            >
+                              <MessageCircle size={13} />
+                              <span className="hidden sm:inline">
+                                {isSelected ? 'Close' : 'Open'}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmDeleteAdminChatId(isConfirming ? null : u.userId)
+                              }
+                              title="Delete chat"
+                              aria-label="Delete chat"
+                              className={`min-h-[40px] min-w-[40px] rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
+                                isConfirming
+                                  ? 'bg-rose-600 border-rose-500 text-white'
+                                  : isDark
+                                  ? 'bg-rose-500/10 border-rose-500/20 text-rose-300 hover:bg-rose-500/20'
+                                  : 'bg-rose-50 border-rose-200 text-rose-600 hover:bg-rose-100'
+                              }`}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        </div>
+
+                        {isConfirming && (
+                          <div
+                            className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                              isDark
+                                ? 'bg-rose-950/60 border-rose-500/30 text-rose-200'
+                                : 'bg-rose-50 border-rose-200 text-rose-800'
+                            }`}
+                          >
+                            <span className="font-semibold truncate">
+                              Delete {u.name} &amp; all messages?
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={isDeletingAdminChat}
+                                onClick={() => handleAdminDeleteChat(u.userId)}
+                                className="min-h-[34px] px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer"
+                              >
+                                {isDeletingAdminChat ? 'Deleting...' : 'Delete'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteAdminChatId(null)}
+                                className={`min-h-[34px] px-2.5 rounded-lg font-semibold cursor-pointer ${
+                                  isDark
+                                    ? 'bg-slate-800 text-slate-200'
+                                    : 'bg-white border border-slate-200 text-slate-700'
+                                }`}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Right Column: Live Thread Inspector & Quick Reply */}
+                {activeAdminChatUser && (
+                  <div
+                    className={`lg:col-span-6 p-4 rounded-2xl border flex flex-col space-y-3 ${
+                      isDark ? 'bg-[#0F172A] border-slate-800' : 'bg-white border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b pb-3 border-slate-800/60">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-sm font-bold truncate">
+                            {activeAdminChatUser.name}
+                          </h3>
+                          {activeAdminChatUser.pinnedByAdmin && (
+                            <span className="text-[10px] font-bold text-amber-400 inline-flex items-center gap-0.5">
+                              <Pin size={10} /> Pinned
+                            </span>
+                          )}
+                        </div>
+                        <p className={`text-[11px] font-mono ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                          @{activeAdminChatUser.userId}
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setActiveAdminChatId(null)}
+                        aria-label="Close thread"
+                        className={`min-h-[36px] min-w-[36px] rounded-xl flex items-center justify-center cursor-pointer ${
+                          isDark ? 'bg-slate-800 text-slate-300' : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+
+                    <div className="max-h-[340px] overflow-y-auto space-y-2 pr-1">
+                      {adminThreadMessages.length === 0 ? (
+                        <p className={`text-xs text-center py-8 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                          No messages in this thread yet. Send a message below to start chatting.
+                        </p>
+                      ) : (
+                        adminThreadMessages.map((msg) => {
+                          const isOwnerMsg = msg.senderRole === 'admin';
+                          const peerLastReadAt = activeAdminChatUser.userLastReadAt || 0;
+                          const isSeen =
+                            isOwnerMsg && peerLastReadAt > 0 && msg.createdAt <= peerLastReadAt;
+
+                          return (
+                            <div
+                              key={msg.id}
+                              className={`flex flex-col ${isOwnerMsg ? 'items-end' : 'items-start'}`}
+                            >
+                              <div
+                                className={`max-w-[85%] px-3.5 py-2 rounded-2xl text-xs leading-relaxed ${
+                                  isOwnerMsg
+                                    ? 'bg-indigo-600 text-white'
+                                    : isDark
+                                    ? 'bg-[#090D16] border border-slate-800 text-slate-200'
+                                    : 'bg-slate-100 text-slate-900'
+                                }`}
+                              >
+                                <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+                              </div>
+                              <div
+                                className={`flex items-center gap-1 mt-0.5 px-1 text-[10px] tabular-nums ${
+                                  isDark ? 'text-slate-500' : 'text-slate-400'
+                                }`}
+                              >
+                                <span>
+                                  {new Date(msg.createdAt).toLocaleTimeString([], {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </span>
+                                {isOwnerMsg &&
+                                  (isSeen ? (
+                                    <CheckCheck size={12} className="text-sky-400" />
+                                  ) : (
+                                    <Check size={11} className="opacity-75" />
+                                  ))}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    <form onSubmit={handleAdminSendQuickReply} className="flex items-center gap-2 pt-2 border-t border-slate-800/60">
+                      <input
+                        type="text"
+                        enterKeyHint="send"
+                        maxLength={2000}
+                        placeholder={`Reply to ${activeAdminChatUser.name}...`}
+                        value={adminReplyText}
+                        onChange={(e) => setAdminReplyText(e.target.value)}
+                        className={`flex-1 min-h-[42px] border rounded-xl px-3.5 py-2 text-xs focus:outline-none ${
+                          isDark
+                            ? 'bg-[#090D16] border-slate-800 text-white placeholder:text-slate-500 focus:border-indigo-500'
+                            : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-indigo-600'
+                        }`}
+                      />
+                      <button
+                        type="submit"
+                        disabled={isSendingAdminReply || !adminReplyText.trim()}
+                        className="min-h-[42px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                      >
+                        <Send size={13} />
+                        <span>Send</span>
+                      </button>
+                    </form>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1574,18 +2567,18 @@ export const DEFAULT_USER: UserConfig = {
                     <button
                       type="button"
                       onClick={() => {
-                        const randomPass = `team${Math.floor(1000 + Math.random() * 9000)}`;
+                        const randomPass = `tm${Math.floor(100000 + Math.random() * 900000)}`;
                         setNewMemberPassword(randomPass);
                       }}
                       className="text-[11px] font-semibold text-indigo-400 hover:underline cursor-pointer"
                     >
-                      Generate Password
+                      Generate 8-Char Password
                     </button>
                   </div>
                   <input
                     type="text"
                     required
-                    placeholder="Enter password for this member"
+                    placeholder="Enter 8+ char password"
                     value={newMemberPassword}
                     onChange={(e) => setNewMemberPassword(e.target.value)}
                     className={`w-full border rounded-xl px-3.5 py-2 text-xs font-mono focus:outline-none ${
@@ -1623,7 +2616,7 @@ export const DEFAULT_USER: UserConfig = {
                     Team Accounts ({teamMembers.length})
                   </h3>
                   <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                    Copy login details to share with your team, or pause/revoke access anytime.
+                    Reset passwords, copy login IDs, or pause/revoke access anytime.
                   </p>
                 </div>
               </div>
@@ -1632,10 +2625,10 @@ export const DEFAULT_USER: UserConfig = {
                 <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-3">
                   <div className="text-xs space-y-0.5 min-w-0">
                     <p className="font-bold text-emerald-300">
-                      Team Account Ready (@{lastCreatedCreds.userId})
+                      Credentials Ready (@{lastCreatedCreds.userId})
                     </p>
-                    <p className="text-[11px] opacity-80 truncate">
-                      Password is SHA-256 hashed on save. Copy credentials now:
+                    <p className="text-[11px] opacity-80 truncate font-mono">
+                      Password: {lastCreatedCreds.password} (SHA-256 hashed)
                     </p>
                   </div>
                   <button
@@ -1668,87 +2661,164 @@ export const DEFAULT_USER: UserConfig = {
               ) : (
                 <div className="space-y-2.5">
                   {teamMembers.map((member) => {
+                    const isResetting = resetPasswordMemberId === member.id;
                     return (
                       <div
                         key={member.id}
-                        className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                        className={`p-3.5 rounded-xl border space-y-3 ${
                           isDark
                             ? 'bg-[#090D16] border-slate-800'
                             : 'bg-slate-50 border-slate-200'
                         }`}
                       >
-                        <div className="space-y-1 min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-sm truncate">{member.name}</span>
-                            <span className={isDark ? 'text-slate-600' : 'text-slate-300'}>·</span>
-                            <span
-                              className={`text-xs font-mono ${
-                                isDark ? 'text-indigo-400' : 'text-indigo-600'
-                              }`}
-                            >
-                              @{member.userId}
-                            </span>
-                            <span className={isDark ? 'text-slate-600' : 'text-slate-300'}>·</span>
-                            <span
-                              className={`text-[11px] font-semibold ${
-                                member.active ? 'text-emerald-400' : 'text-amber-400'
-                              }`}
-                            >
-                              {member.active ? 'Active' : 'Paused'}
-                            </span>
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-sm truncate">{member.name}</span>
+                              <span className={isDark ? 'text-slate-600' : 'text-slate-300'}>·</span>
+                              <span
+                                className={`text-xs font-mono ${
+                                  isDark ? 'text-indigo-400' : 'text-indigo-600'
+                                }`}
+                              >
+                                @{member.userId}
+                              </span>
+                              <span className={isDark ? 'text-slate-600' : 'text-slate-300'}>·</span>
+                              <span
+                                className={`text-[11px] font-semibold ${
+                                  member.active ? 'text-emerald-400' : 'text-amber-400'
+                                }`}
+                              >
+                                {member.active ? 'Active' : 'Paused'}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-2 text-xs">
+                              <span className="inline-flex items-center gap-1 font-mono text-[11px] px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                                <Shield size={11} /> SHA-256 Protected
+                              </span>
+                            </div>
                           </div>
 
-                          <div className="flex items-center gap-2 text-xs">
-                            <span className={isDark ? 'text-slate-500' : 'text-slate-500'}>
-                              Security:
-                            </span>
-                            <span className="inline-flex items-center gap-1 font-mono text-[11px] px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                              <Shield size={11} /> SHA-256 Hashed
-                            </span>
+                          <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopyMemberCredentials(member.userId, undefined, member.id)
+                              }
+                              className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                                copiedMemberId === member.id
+                                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+                                  : isDark
+                                  ? 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white'
+                                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              {copiedMemberId === member.id ? <Check size={12} /> : <Copy size={12} />}
+                              <span>{copiedMemberId === member.id ? 'Copied' : 'Copy ID'}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isResetting) {
+                                  setResetPasswordMemberId(null);
+                                  setResetPasswordValue('');
+                                  setResetPasswordError('');
+                                } else {
+                                  setResetPasswordMemberId(member.id);
+                                  setResetPasswordValue(`tm${Math.floor(100000 + Math.random() * 900000)}`);
+                                  setResetPasswordError('');
+                                }
+                              }}
+                              className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                                isResetting
+                                  ? 'bg-indigo-600 border-indigo-500 text-white'
+                                  : isDark
+                                  ? 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white'
+                                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                              }`}
+                              title="Reset Password"
+                            >
+                              <Key size={12} />
+                              <span>Reset Key</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleToggleTeamMemberActive(member.id)}
+                              className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                                member.active
+                                  ? 'bg-amber-500/10 border-amber-500/25 text-amber-300 hover:bg-amber-500/20'
+                                  : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300 hover:bg-emerald-500/20'
+                              }`}
+                              title={member.active ? 'Pause Member Access' : 'Activate Member Access'}
+                            >
+                              {member.active ? <UserX size={12} /> : <UserCheck size={12} />}
+                              <span>{member.active ? 'Pause' : 'Enable'}</span>
+                            </button>
+
+                            {confirmDeleteMemberId === member.id ? (
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteTeamMember(member.id, member.name)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer"
+                                >
+                                  Confirm
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteMemberId(null)}
+                                  className="px-2 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteMemberId(member.id)}
+                                className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 cursor-pointer"
+                                title="Delete Member"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            )}
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleCopyMemberCredentials(member.userId, undefined, member.id)
-                            }
-                            className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
-                              copiedMemberId === member.id
-                                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
-                                : isDark
-                                ? 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white'
-                                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                        {isResetting && (
+                          <div
+                            className={`pt-2.5 border-t flex flex-col sm:flex-row items-stretch sm:items-center gap-2 ${
+                              isDark ? 'border-slate-800' : 'border-slate-200'
                             }`}
                           >
-                            {copiedMemberId === member.id ? <Check size={12} /> : <Copy size={12} />}
-                            <span>{copiedMemberId === member.id ? 'Copied' : 'Copy ID'}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleToggleTeamMemberActive(member.id)}
-                            className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
-                              member.active
-                                ? 'bg-amber-500/10 border-amber-500/25 text-amber-300 hover:bg-amber-500/20'
-                                : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300 hover:bg-emerald-500/20'
-                            }`}
-                            title={member.active ? 'Pause Member Access' : 'Activate Member Access'}
-                          >
-                            {member.active ? <UserX size={12} /> : <UserCheck size={12} />}
-                            <span>{member.active ? 'Pause' : 'Enable'}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteTeamMember(member.id, member.name)}
-                            className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 cursor-pointer"
-                            title="Delete Member"
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </div>
+                            <input
+                              type="text"
+                              value={resetPasswordValue}
+                              onChange={(e) => setResetPasswordValue(e.target.value)}
+                              placeholder="New 8+ char password"
+                              className={`flex-1 border rounded-lg px-3 py-1.5 text-xs font-mono focus:outline-none ${
+                                isDark
+                                  ? 'bg-[#0F172A] border-slate-800 text-white focus:border-indigo-500'
+                                  : 'bg-white border-slate-300 text-slate-900 focus:border-indigo-600'
+                              }`}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleResetTeamMemberPassword(member)}
+                              className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer"
+                            >
+                              Save Password
+                            </button>
+                            {resetPasswordError && (
+                              <span className="text-[11px] text-rose-400 font-medium">
+                                {resetPasswordError}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -1804,13 +2874,24 @@ export const DEFAULT_USER: UserConfig = {
                 <div className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
                   {ownerTitle}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => ownerAvatarFileRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs cursor-pointer"
-                >
-                  <Upload size={13} /> Change Avatar Photo
-                </button>
+                <div className="flex items-center justify-center sm:justify-start gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => ownerAvatarFileRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs cursor-pointer"
+                  >
+                    <Upload size={13} /> Change Avatar Photo
+                  </button>
+                  {ownerAvatarUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setOwnerAvatarUrl('')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 text-xs font-semibold cursor-pointer"
+                    >
+                      <X size={13} /> Remove Photo
+                    </button>
+                  )}
+                </div>
                 <input
                   ref={ownerAvatarFileRef}
                   type="file"
@@ -1865,10 +2946,34 @@ export const DEFAULT_USER: UserConfig = {
                 />
               </div>
 
-              <div className="md:col-span-2">
-                <label className="text-xs font-semibold block mb-1">
-                  Home Page Motivational Quote
-                </label>
+              <div className="md:col-span-2 space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="text-xs font-semibold block">
+                    Home Page Motivational Quote
+                  </label>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className={`text-[11px] ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
+                      Quick Fill:
+                    </span>
+                    {QUOTE_PRESETS.map((qp, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => {
+                          setQuote(qp.quote);
+                          setQuoteAuthor(qp.author);
+                        }}
+                        className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                          isDark
+                            ? 'bg-[#090D16] border-slate-800 text-indigo-300 hover:border-indigo-500/40'
+                            : 'bg-slate-50 border-slate-200 text-indigo-600 hover:bg-indigo-50'
+                        }`}
+                      >
+                        Preset {idx + 1}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <textarea
                   rows={2}
                   value={quote}
@@ -1909,148 +3014,213 @@ export const DEFAULT_USER: UserConfig = {
             TAB 4: SECURITY CREDENTIALS & BACKUP (OWNER ONLY)
            =================================================================== */}
         {effectiveTab === 'settings' && currentRole === 'owner' && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-            {/* Owner Login Credentials */}
-            <form
-              onSubmit={handleSaveOwner}
-              className={`p-6 rounded-2xl border space-y-4 ${
-                isDark ? 'bg-[#0F172A] border-slate-800' : 'bg-white border-slate-200'
-              }`}
-            >
-              <div>
-                <h2 className="text-base font-bold tracking-tight flex items-center gap-2">
-                  <Key size={17} className="text-indigo-400" />
-                  Owner Login Credentials
-                </h2>
-                <p className={`text-xs mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                  Update your master Owner ID and Password used to sign in with full administrative privileges.
-                </p>
-              </div>
-
-              <div className="space-y-3">
-                <div>
-                  <label className="text-xs font-semibold block mb-1">Owner Login ID</label>
-                  <input
-                    type="text"
-                    required
-                    value={customOwnerId}
-                    onChange={(e) =>
-                      setCustomOwnerId(e.target.value.toLowerCase().replace(/\s+/g, ''))
-                    }
-                    placeholder="owner"
-                    className={`w-full border rounded-xl px-3.5 py-2.5 text-xs font-mono focus:outline-none ${
-                      isDark
-                        ? 'bg-[#090D16] border-slate-800 text-white focus:border-indigo-500'
-                        : 'bg-slate-50 border-slate-300 text-slate-900 focus:border-indigo-600'
-                    }`}
-                  />
-                </div>
-
-                <div>
-                  <label className="text-xs font-semibold block mb-1">
-                    New 8-Digit+ Master Password
-                  </label>
-                  <input
-                    type="password"
-                    value={newAdminPin}
-                    onChange={(e) => setNewAdminPin(e.target.value)}
-                    placeholder="Leave blank to keep current 8-digit password"
-                    className={`w-full border rounded-xl px-3.5 py-2.5 text-xs font-mono focus:outline-none ${
-                      isDark
-                        ? 'bg-[#090D16] border-slate-800 text-white focus:border-indigo-500'
-                        : 'bg-slate-50 border-slate-300 text-slate-900 focus:border-indigo-600'
-                    }`}
-                  />
-                </div>
-              </div>
-
-              {ownerCredentialError && (
-                <div className="flex items-center gap-2 p-2.5 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs font-medium">
-                  <AlertCircle size={14} className="shrink-0" />
-                  <span>{ownerCredentialError}</span>
-                </div>
-              )}
-
-              <button
-                type="submit"
-                className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs cursor-pointer"
-              >
-                Update Owner Credentials
-              </button>
-            </form>
-
-            {/* Backup, Restore & Reset */}
+          <div className="space-y-6">
+            {/* Security & System Summary Card */}
             <div
-              className={`p-6 rounded-2xl border space-y-4 ${
+              className={`p-5 rounded-2xl border grid grid-cols-2 sm:grid-cols-4 gap-4 ${
                 isDark ? 'bg-[#0F172A] border-slate-800' : 'bg-white border-slate-200'
               }`}
             >
               <div>
-                <h2 className="text-base font-bold tracking-tight flex items-center gap-2">
-                  <Database size={17} className="text-cyan-400" />
-                  Cloud Backup & Restore
-                </h2>
-                <p className={`text-xs mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                  Export a JSON snapshot of all modules, sub-sections, and team accounts, or restore from a file.
-                </p>
+                <span className={`text-[11px] font-semibold block ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  Auth Protection
+                </span>
+                <span className="text-sm font-bold text-emerald-400 inline-flex items-center gap-1 mt-0.5">
+                  <CheckCircle2 size={14} /> SHA-256 + HMAC
+                </span>
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={handleExportBackup}
-                  className={`p-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer ${
-                    isDark
-                      ? 'bg-[#090D16] border-slate-800 hover:border-slate-700 text-slate-200'
-                      : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-800'
-                  }`}
-                >
-                  <Download size={14} className="text-indigo-400" />
-                  <span>Export Backup (.json)</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => importFileRef.current?.click()}
-                  className={`p-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer ${
-                    isDark
-                      ? 'bg-[#090D16] border-slate-800 hover:border-slate-700 text-slate-200'
-                      : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-800'
-                  }`}
-                >
-                  <FileUp size={14} className="text-emerald-400" />
-                  <span>Restore Backup (.json)</span>
-                </button>
-                <input
-                  ref={importFileRef}
-                  type="file"
-                  accept=".json,application/json"
-                  onChange={handleImportBackup}
-                  className="hidden"
-                />
+              <div>
+                <span className={`text-[11px] font-semibold block ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  Home Modules
+                </span>
+                <span className="text-sm font-bold tabular-nums block mt-0.5">
+                  {modules.length} ({totalSubSections} Sub-Sections)
+                </span>
               </div>
+              <div>
+                <span className={`text-[11px] font-semibold block ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  Team Accounts
+                </span>
+                <span className="text-sm font-bold tabular-nums block mt-0.5">
+                  {activeTeamCount} Active / {teamMembers.length} Total
+                </span>
+              </div>
+              <div>
+                <span className={`text-[11px] font-semibold block ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  Admin URL Route
+                </span>
+                <span className="text-sm font-bold font-mono text-indigo-400 block mt-0.5">
+                  /admin Locked
+                </span>
+              </div>
+            </div>
 
-              <div className="flex items-center justify-between pt-3 border-t border-slate-800/60">
-                <button
-                  type="button"
-                  onClick={handleCopyConfig}
-                  className={`px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
-                    isDark
-                      ? 'bg-[#090D16] border-slate-800 text-slate-300 hover:text-white'
-                      : 'bg-slate-50 border-slate-200 text-slate-700'
-                  }`}
-                >
-                  {copySuccess ? <Check size={13} /> : <Copy size={13} />}
-                  <span>{copySuccess ? 'Copied Source' : 'Copy data.ts Config'}</span>
-                </button>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+              {/* Owner Login Credentials */}
+              <form
+                onSubmit={handleSaveOwner}
+                className={`p-6 rounded-2xl border space-y-4 ${
+                  isDark ? 'bg-[#0F172A] border-slate-800' : 'bg-white border-slate-200'
+                }`}
+              >
+                <div>
+                  <h2 className="text-base font-bold tracking-tight flex items-center gap-2">
+                    <Key size={17} className="text-indigo-400" />
+                    Owner Login Credentials
+                  </h2>
+                  <p className={`text-xs mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    Update your master Owner ID and Password used to sign in with full administrative privileges.
+                  </p>
+                </div>
+
+                <div className="space-y-3">
+                  <div>
+                    <label className="text-xs font-semibold block mb-1">Owner Login ID</label>
+                    <input
+                      type="text"
+                      required
+                      value={customOwnerId}
+                      onChange={(e) =>
+                        setCustomOwnerId(e.target.value.toLowerCase().replace(/\s+/g, ''))
+                      }
+                      placeholder="owner"
+                      className={`w-full border rounded-xl px-3.5 py-2.5 text-xs font-mono focus:outline-none ${
+                        isDark
+                          ? 'bg-[#090D16] border-slate-800 text-white focus:border-indigo-500'
+                          : 'bg-slate-50 border-slate-300 text-slate-900 focus:border-indigo-600'
+                      }`}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-semibold block mb-1">
+                      New 8-Digit+ Master Password
+                    </label>
+                    <input
+                      type="password"
+                      value={newAdminPin}
+                      onChange={(e) => setNewAdminPin(e.target.value)}
+                      placeholder="Leave blank to keep current 8-digit password"
+                      className={`w-full border rounded-xl px-3.5 py-2.5 text-xs font-mono focus:outline-none ${
+                        isDark
+                          ? 'bg-[#090D16] border-slate-800 text-white focus:border-indigo-500'
+                          : 'bg-slate-50 border-slate-300 text-slate-900 focus:border-indigo-600'
+                      }`}
+                    />
+                  </div>
+                </div>
+
+                {ownerCredentialError && (
+                  <div className="flex items-center gap-2 p-2.5 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs font-medium">
+                    <AlertCircle size={14} className="shrink-0" />
+                    <span>{ownerCredentialError}</span>
+                  </div>
+                )}
 
                 <button
-                  type="button"
-                  onClick={onResetDefaults}
-                  className="px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 text-xs font-semibold cursor-pointer"
+                  type="submit"
+                  className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs cursor-pointer"
                 >
-                  Reset to Defaults
+                  Update Owner Credentials
                 </button>
+              </form>
+
+              {/* Backup, Restore & Reset */}
+              <div
+                className={`p-6 rounded-2xl border space-y-4 ${
+                  isDark ? 'bg-[#0F172A] border-slate-800' : 'bg-white border-slate-200'
+                }`}
+              >
+                <div>
+                  <h2 className="text-base font-bold tracking-tight flex items-center gap-2">
+                    <Database size={17} className="text-cyan-400" />
+                    Cloud Backup & Restore
+                  </h2>
+                  <p className={`text-xs mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    Export a JSON snapshot of all modules, sub-sections, and team accounts, or restore from a file.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={handleExportBackup}
+                    className={`p-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer ${
+                      isDark
+                        ? 'bg-[#090D16] border-slate-800 hover:border-slate-700 text-slate-200'
+                        : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-800'
+                    }`}
+                  >
+                    <Download size={14} className="text-indigo-400" />
+                    <span>Export Backup (.json)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => importFileRef.current?.click()}
+                    className={`p-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer ${
+                      isDark
+                        ? 'bg-[#090D16] border-slate-800 hover:border-slate-700 text-slate-200'
+                        : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-800'
+                    }`}
+                  >
+                    <FileUp size={14} className="text-emerald-400" />
+                    <span>Restore Backup (.json)</span>
+                  </button>
+                  <input
+                    ref={importFileRef}
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={handleImportBackup}
+                    className="hidden"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2 flex-wrap pt-3 border-t border-slate-800/60">
+                  <button
+                    type="button"
+                    onClick={handleCopyConfig}
+                    className={`px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                      isDark
+                        ? 'bg-[#090D16] border-slate-800 text-slate-300 hover:text-white'
+                        : 'bg-slate-50 border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {copySuccess ? <Check size={13} /> : <Copy size={13} />}
+                    <span>{copySuccess ? 'Copied Source' : 'Copy data.ts Config'}</span>
+                  </button>
+
+                  {confirmResetAll ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmResetAll(false);
+                          onResetDefaults();
+                          showToast('Portal reset to defaults!');
+                        }}
+                        className="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+                      >
+                        Confirm Full Reset
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmResetAll(false)}
+                        className="px-3 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs font-semibold cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetAll(true)}
+                      className="px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RotateCcw size={13} /> Reset to Defaults
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -2061,10 +3231,13 @@ export const DEFAULT_USER: UserConfig = {
           MODAL 1: CREATE / EDIT MODULE MODAL
          ===================================================================== */}
       {isAddingModule && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+        <div
+          style={{ paddingTop: topSafePadding, paddingBottom: bottomSafeOffset }}
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center px-4 overflow-y-auto"
+        >
           <form
             onSubmit={handleAddOrUpdateModule}
-            className={`w-full max-w-lg rounded-2xl border p-6 space-y-4 shadow-2xl my-auto ${
+            className={`w-full max-w-lg rounded-2xl border p-6 space-y-4 shadow-2xl my-auto max-h-[90dvh] overflow-y-auto ${
               isDark ? 'bg-[#0F172A] border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
             }`}
           >
@@ -2093,14 +3266,24 @@ export const DEFAULT_USER: UserConfig = {
                   key={i}
                   type="button"
                   onClick={() =>
-                    setModuleForm({
+                    setModuleForm((prev) => ({
+                      ...prev,
                       name: p.name,
                       desc: p.desc,
                       tag: p.tag,
                       tagBg: p.tagBg,
+                      iconName: p.name.includes('Chat')
+                        ? 'MessageCircle'
+                        : p.name.includes('YouTube')
+                        ? 'Video'
+                        : p.name.includes('Drive')
+                        ? 'Book'
+                        : p.name.includes('Telegram')
+                        ? 'Globe'
+                        : 'GraduationCap',
                       url: p.url,
                       imageUrl: p.imageUrl,
-                    })
+                    }))
                   }
                   className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 border cursor-pointer ${
                     isDark
@@ -2146,7 +3329,7 @@ export const DEFAULT_USER: UserConfig = {
               </div>
 
               <div className="sm:col-span-2">
-                <label className="text-xs font-semibold block mb-1.5">Accent Color</label>
+                <label className="text-xs font-semibold block mb-1.5">Tag Color</label>
                 <div className="flex flex-wrap items-center gap-2">
                   {TAG_COLOR_OPTIONS.map((c) => (
                     <button
@@ -2162,6 +3345,49 @@ export const DEFAULT_USER: UserConfig = {
                       }`}
                     >
                       {c.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="text-xs font-semibold block mb-1.5">
+                  Card Icon & Background (used when no photo is set)
+                </label>
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {ICON_CHOICES.map(({ name, label, Icon }) => (
+                    <button
+                      key={name}
+                      type="button"
+                      title={label}
+                      onClick={() => setModuleForm({ ...moduleForm, iconName: name })}
+                      className={`p-2 rounded-xl border transition-colors cursor-pointer ${
+                        moduleForm.iconName === name
+                          ? 'bg-indigo-600 border-indigo-400 text-white'
+                          : isDark
+                          ? 'bg-[#090D16] border-slate-800 text-slate-300 hover:border-slate-700'
+                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Icon size={15} />
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {ICON_BG_OPTIONS.map((bg) => (
+                    <button
+                      key={bg.value}
+                      type="button"
+                      onClick={() => setModuleForm({ ...moduleForm, iconBg: bg.value })}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                        bg.value
+                      } ${
+                        moduleForm.iconBg === bg.value
+                          ? 'ring-2 ring-indigo-400'
+                          : 'opacity-70 hover:opacity-100'
+                      }`}
+                    >
+                      {bg.label}
                     </button>
                   ))}
                 </div>
@@ -2194,13 +3420,13 @@ export const DEFAULT_USER: UserConfig = {
                 ) : (
                   <>
                     <label className="text-xs font-semibold block mb-1">
-                      Target URL (Leave blank for internal AI Tutor or if adding Sub-Sections)
+                      Target URL (Leave blank for Direct Chat or if adding Sub-Sections)
                     </label>
                     <div className="relative">
                       <LinkIcon size={14} className="absolute left-3 top-2.5 text-slate-400" />
                       <input
-                        type="url"
-                        placeholder="https://..."
+                        type="text"
+                        placeholder="https://... or /path"
                         value={moduleForm.url}
                         onChange={(e) => setModuleForm({ ...moduleForm, url: e.target.value })}
                         className={`w-full border rounded-xl pl-9 pr-3 py-2 text-xs focus:outline-none ${
@@ -2215,7 +3441,7 @@ export const DEFAULT_USER: UserConfig = {
               </div>
 
               <div className="sm:col-span-2 space-y-2">
-                <label className="text-xs font-semibold block">Module Photo</label>
+                <label className="text-xs font-semibold block">Module Photo (Optional)</label>
                 <div className="flex items-center gap-3">
                   {moduleForm.imageUrl && (
                     <div className="w-12 h-12 rounded-xl overflow-hidden border border-slate-700 shrink-0">
@@ -2252,7 +3478,7 @@ export const DEFAULT_USER: UserConfig = {
                       className="hidden"
                     />
                     <input
-                      type="url"
+                      type="text"
                       placeholder="Or paste image URL (https://...)"
                       value={moduleForm.imageUrl}
                       onChange={(e) => setModuleForm({ ...moduleForm, imageUrl: e.target.value })}
@@ -2297,9 +3523,12 @@ export const DEFAULT_USER: UserConfig = {
           MODAL 2: DEDICATED SUB-SECTIONS MANAGER MODAL
          ===================================================================== */}
       {managingModule && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+        <div
+          style={{ paddingTop: topSafePadding, paddingBottom: bottomSafeOffset }}
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center px-4 overflow-y-auto"
+        >
           <div
-            className={`w-full max-w-2xl rounded-2xl border p-6 space-y-5 shadow-2xl my-auto max-h-[90vh] overflow-y-auto ${
+            className={`w-full max-w-2xl rounded-2xl border p-6 space-y-5 shadow-2xl my-auto max-h-[88dvh] overflow-y-auto ${
               isDark ? 'bg-[#0F172A] border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
             }`}
           >
@@ -2337,6 +3566,8 @@ export const DEFAULT_USER: UserConfig = {
                         desc: '',
                         tag: 'SUB',
                         tagBg: managingModule.tagBg || 'bg-[#5B63E6]',
+                        iconName: managingModule.iconName || 'Sparkles',
+                        iconBg: managingModule.iconBg || 'bg-indigo-600 text-white',
                         url: '',
                         imageUrl: '',
                       });
@@ -2353,8 +3584,13 @@ export const DEFAULT_USER: UserConfig = {
                     setManagingSubSectionsModuleId(null);
                     setIsAddingSubSection(false);
                     setEditingSubSectionId(null);
+                    setConfirmDeleteSubId(null);
                   }}
-                  className="p-2 rounded-xl border border-slate-800 text-slate-400 hover:text-white cursor-pointer"
+                  className={`p-2 rounded-xl border cursor-pointer transition-colors ${
+                    isDark
+                      ? 'border-slate-800 text-slate-400 hover:text-white'
+                      : 'border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-50'
+                  }`}
                 >
                   <X size={16} />
                 </button>
@@ -2379,7 +3615,7 @@ export const DEFAULT_USER: UserConfig = {
                       setIsAddingSubSection(false);
                       setEditingSubSectionId(null);
                     }}
-                    className="text-xs text-slate-400 hover:text-white"
+                    className="text-xs text-slate-400 hover:text-white cursor-pointer"
                   >
                     Cancel
                   </button>
@@ -2422,6 +3658,75 @@ export const DEFAULT_USER: UserConfig = {
                   </div>
 
                   <div className="sm:col-span-2">
+                    <label className="text-xs font-semibold block mb-1.5">Tag Color</label>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {TAG_COLOR_OPTIONS.map((c) => (
+                        <button
+                          key={c.value}
+                          type="button"
+                          onClick={() => setSubSectionForm({ ...subSectionForm, tagBg: c.value })}
+                          className={`px-2 py-1 rounded-lg text-[10px] font-bold text-white cursor-pointer ${
+                            c.value
+                          } ${
+                            subSectionForm.tagBg === c.value
+                              ? 'ring-2 ring-white scale-105'
+                              : 'opacity-65 hover:opacity-100'
+                          }`}
+                        >
+                          {c.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="text-xs font-semibold block mb-1.5">
+                      Sub-Section Icon & Accent (used when no photo is set)
+                    </label>
+                    <div className="flex flex-wrap gap-1.5 mb-2">
+                      {ICON_CHOICES.map(({ name, label, Icon }) => (
+                        <button
+                          key={name}
+                          type="button"
+                          title={label}
+                          onClick={() =>
+                            setSubSectionForm({ ...subSectionForm, iconName: name })
+                          }
+                          className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                            subSectionForm.iconName === name
+                              ? 'bg-indigo-600 border-indigo-400 text-white'
+                              : isDark
+                              ? 'bg-[#0F172A] border-slate-800 text-slate-300 hover:border-slate-700'
+                              : 'bg-white border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          <Icon size={14} />
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {ICON_BG_OPTIONS.map((bg) => (
+                        <button
+                          key={bg.value}
+                          type="button"
+                          onClick={() =>
+                            setSubSectionForm({ ...subSectionForm, iconBg: bg.value })
+                          }
+                          className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold cursor-pointer ${
+                            bg.value
+                          } ${
+                            subSectionForm.iconBg === bg.value
+                              ? 'ring-2 ring-indigo-400'
+                              : 'opacity-70 hover:opacity-100'
+                          }`}
+                        >
+                          {bg.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="sm:col-span-2">
                     <label className="text-xs font-semibold block mb-1">Description</label>
                     <input
                       type="text"
@@ -2443,8 +3748,8 @@ export const DEFAULT_USER: UserConfig = {
                     <div className="relative">
                       <LinkIcon size={13} className="absolute left-3 top-2.5 text-slate-400" />
                       <input
-                        type="url"
-                        placeholder="https://..."
+                        type="text"
+                        placeholder="https://... or /path"
                         value={subSectionForm.url}
                         onChange={(e) =>
                           setSubSectionForm({ ...subSectionForm, url: e.target.value })
@@ -2498,7 +3803,7 @@ export const DEFAULT_USER: UserConfig = {
                           className="hidden"
                         />
                         <input
-                          type="url"
+                          type="text"
                           placeholder="Or paste image URL (https://...)"
                           value={subSectionForm.imageUrl}
                           onChange={(e) =>
@@ -2522,7 +3827,11 @@ export const DEFAULT_USER: UserConfig = {
                       setIsAddingSubSection(false);
                       setEditingSubSectionId(null);
                     }}
-                    className="px-3.5 py-1.5 rounded-xl bg-slate-800 text-slate-200 text-xs font-semibold cursor-pointer"
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+                      isDark
+                        ? 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                        : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-100'
+                    }`}
                   >
                     Cancel
                   </button>
@@ -2550,83 +3859,135 @@ export const DEFAULT_USER: UserConfig = {
               </div>
             ) : (
               <div className="space-y-2.5">
-                {(managingModule.subSections || []).map((sub, sIdx) => (
-                  <div
-                    key={sub.id}
-                    className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 ${
-                      isDark ? 'bg-[#090D16] border-slate-800' : 'bg-slate-50 border-slate-200'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="flex flex-col gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleMoveSubSection(sIdx, 'up')}
-                          disabled={sIdx === 0}
-                          className="p-1 rounded bg-slate-800/70 disabled:opacity-25 text-slate-300 cursor-pointer"
-                        >
-                          <ArrowUp size={11} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleMoveSubSection(sIdx, 'down')}
-                          disabled={sIdx === (managingModule.subSections || []).length - 1}
-                          className="p-1 rounded bg-slate-800/70 disabled:opacity-25 text-slate-300 cursor-pointer"
-                        >
-                          <ArrowDown size={11} />
-                        </button>
-                      </div>
+                {(managingModule.subSections || []).map((sub, sIdx) => {
+                  const SubIcon = getAdminIconComponent(sub.iconName || managingModule.iconName);
+                  return (
+                    <div
+                      key={sub.id}
+                      className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 ${
+                        isDark ? 'bg-[#090D16] border-slate-800' : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="flex flex-col gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleMoveSubSection(sIdx, 'up')}
+                            disabled={sIdx === 0}
+                            className={`p-1 rounded disabled:opacity-25 cursor-pointer ${
+                              isDark ? 'bg-slate-800/70 text-slate-300' : 'bg-white border border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            <ArrowUp size={11} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleMoveSubSection(sIdx, 'down')}
+                            disabled={sIdx === (managingModule.subSections || []).length - 1}
+                            className={`p-1 rounded disabled:opacity-25 cursor-pointer ${
+                              isDark ? 'bg-slate-800/70 text-slate-300' : 'bg-white border border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            <ArrowDown size={11} />
+                          </button>
+                        </div>
 
-                      <div className="w-10 h-10 rounded-xl bg-indigo-500/10 border border-slate-800 flex items-center justify-center shrink-0 overflow-hidden">
-                        {sub.imageUrl ? (
-                          <ImageWithFallback
-                            src={sub.imageUrl}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <Layers size={16} className="text-indigo-400" />
-                        )}
-                      </div>
-
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 text-xs">
-                          <span className="font-bold truncate">{sub.name}</span>
-                          {sub.tag && (
-                            <>
-                              <span className="text-slate-600">·</span>
-                              <span className="text-[11px] font-semibold text-indigo-400">
-                                {sub.tag}
-                              </span>
-                            </>
+                        <div
+                          className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 overflow-hidden border ${
+                            sub.imageUrl
+                              ? 'bg-indigo-500/10 border-slate-800'
+                              : `${sub.iconBg || managingModule.iconBg || 'bg-indigo-600 text-white'} border-white/15`
+                          }`}
+                        >
+                          {sub.imageUrl ? (
+                            <ImageWithFallback
+                              src={sub.imageUrl}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <SubIcon size={16} />
                           )}
                         </div>
-                        <p className="text-[11px] text-slate-400 truncate">{sub.desc}</p>
-                        {sub.url && (
-                          <p className="text-[10px] text-indigo-400 truncate">{sub.url}</p>
+
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-xs">
+                            <span className="font-bold truncate">{sub.name}</span>
+                            {sub.tag && (
+                              <>
+                                <span className="text-slate-600">·</span>
+                                <span className="text-[11px] font-semibold text-indigo-400">
+                                  {sub.tag}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-400 truncate">{sub.desc}</p>
+                          {sub.url && (
+                            <p className="text-[10px] text-indigo-400 truncate">{sub.url}</p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleDuplicateSubSection(sub)}
+                          className={`p-2 rounded-lg cursor-pointer transition-colors ${
+                            isDark
+                              ? 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                              : 'bg-white border border-slate-200 hover:bg-slate-100 text-slate-700'
+                          }`}
+                          title="Duplicate Sub-Section"
+                        >
+                          <Copy size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => startEditSubSection(sub)}
+                          className={`p-2 rounded-lg cursor-pointer transition-colors ${
+                            isDark
+                              ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                              : 'bg-white border border-slate-200 hover:bg-slate-100 text-slate-700'
+                          }`}
+                          title="Edit Sub-Section"
+                        >
+                          <Edit2 size={13} />
+                        </button>
+                        {confirmDeleteSubId === sub.id ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSubSection(sub.id)}
+                              className="px-2 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer"
+                            >
+                              Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteSubId(null)}
+                              className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                                isDark
+                                  ? 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                              }`}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteSubId(sub.id)}
+                            className="p-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 cursor-pointer"
+                            title="Delete Sub-Section"
+                          >
+                            <Trash2 size={13} />
+                          </button>
                         )}
                       </div>
                     </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => startEditSubSection(sub)}
-                        className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
-                        title="Edit Sub-Section"
-                      >
-                        <Edit2 size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteSubSection(sub.id)}
-                        className="p-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 cursor-pointer"
-                        title="Delete Sub-Section"
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

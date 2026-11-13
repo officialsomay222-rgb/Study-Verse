@@ -4,7 +4,7 @@ import {
   Globe, Video, Film, Tv, Tag, Music, MessageCircle,
   HelpCircle
 } from 'lucide-react';
-import { AppModule, OwnerConfig, ThemeId } from '../types';
+import { AppModule, GlassSettings, OwnerConfig, ThemeId } from '../types';
 import { ImageWithFallback } from './ImageWithFallback';
 import { ModuleSubSectionsModal } from './ModuleSubSectionsModal';
 import { useParallaxGpuCleanup } from '../utils/gpuLayerManager';
@@ -16,6 +16,7 @@ interface HomeTabProps {
   isDark: boolean;
   themeId?: ThemeId;
   isUltraLite?: boolean;
+  glassSettings?: GlassSettings;
   onOpenDirectChat?: (module: AppModule) => void;
   onTrackAction?: (label: string) => void;
   unreadChatCount?: number;
@@ -46,6 +47,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   isDark,
   themeId,
   isUltraLite = false,
+  glassSettings,
   onOpenDirectChat,
   onTrackAction,
   unreadChatCount = 0,
@@ -298,6 +300,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
           onOpenDirectChat={onOpenDirectChat}
           isDark={isDark}
           themeId={themeId}
+          glassSettings={glassSettings}
         />
       )}
     </main>
