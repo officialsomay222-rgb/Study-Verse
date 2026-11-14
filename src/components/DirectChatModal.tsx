@@ -31,6 +31,8 @@ import {
   Image as ImageIcon,
   FileText,
   FolderOpen,
+  Palette,
+  RotateCcw,
 } from 'lucide-react';
 import {
   AppModule,
@@ -51,11 +53,13 @@ import {
   sendDirectChatMessage,
   subscribeToChatMessages,
   togglePinChatUser,
+  updateChatUserWallpaper,
 } from '../firebase';
 import { ImageWithFallback } from './ImageWithFallback';
 import { ChatMediaAttachment } from './ChatMediaAttachment';
 import { sanitizeDisplayText } from '../utils/security';
 import { useSafeAreaOffsets } from '../utils/safeArea';
+import { compressImageFileLightweight } from '../utils/imageProcessor';
 import {
   ChatMediaType,
   ChatStorageQuotaInfo,
@@ -74,6 +78,7 @@ interface DirectChatModalProps {
   module?: AppModule | null;
   user: UserConfig;
   ownerConfig: OwnerConfig;
+  onSaveOwnerConfig?: (newConfig: OwnerConfig) => Promise<void> | void;
   isSuperProfile: boolean;
   superProfileToken?: string;
   chatUsers: ChatUserProfile[];
@@ -88,6 +93,98 @@ interface DirectChatModalProps {
   onOpenNameModal: () => void;
   onOpenSuperProfile?: () => void;
   isDark: boolean;
+}
+
+const CHAT_WALLPAPER_PRESETS: Array<{
+  id: string;
+  label: string;
+  previewBg: string;
+  darkCss: string;
+  lightCss: string;
+}> = [
+  {
+    id: 'preset:default',
+    label: 'Default Clean',
+    previewBg: 'linear-gradient(135deg, #060913 0%, #10172C 100%)',
+    darkCss: '',
+    lightCss: '',
+  },
+  {
+    id: 'preset:midnight-aurora',
+    label: 'Midnight Aurora',
+    previewBg: 'linear-gradient(135deg, #1E1B4B 0%, #064E3B 100%)',
+    darkCss:
+      'radial-gradient(circle at 18% 18%, rgba(79,70,229,0.34), transparent 55%), radial-gradient(circle at 82% 78%, rgba(16,185,129,0.26), transparent 55%), linear-gradient(160deg, #050814 0%, #0B132B 55%, #06121E 100%)',
+    lightCss:
+      'radial-gradient(circle at 18% 18%, rgba(99,102,241,0.18), transparent 55%), radial-gradient(circle at 82% 78%, rgba(16,185,129,0.16), transparent 55%), linear-gradient(160deg, #EEF2FF 0%, #ECFEFF 55%, #F0FDF4 100%)',
+  },
+  {
+    id: 'preset:royal-nebula',
+    label: 'Royal Nebula',
+    previewBg: 'linear-gradient(135deg, #3B0764 0%, #1E3A8A 100%)',
+    darkCss:
+      'radial-gradient(circle at 78% 20%, rgba(168,85,247,0.32), transparent 52%), radial-gradient(circle at 22% 80%, rgba(59,130,246,0.28), transparent 55%), linear-gradient(145deg, #090516 0%, #170E30 55%, #070C1F 100%)',
+    lightCss:
+      'radial-gradient(circle at 78% 20%, rgba(168,85,247,0.18), transparent 52%), radial-gradient(circle at 22% 80%, rgba(59,130,246,0.16), transparent 55%), linear-gradient(145deg, #FAF5FF 0%, #EEF2FF 55%, #F0F9FF 100%)',
+  },
+  {
+    id: 'preset:emerald-matrix',
+    label: 'Emerald Matrix',
+    previewBg: 'linear-gradient(135deg, #022C22 0%, #0F766E 100%)',
+    darkCss:
+      'radial-gradient(circle at 50% 18%, rgba(16,185,129,0.28), transparent 56%), radial-gradient(circle at 80% 82%, rgba(6,182,212,0.22), transparent 52%), linear-gradient(180deg, #03110E 0%, #071F1A 55%, #040C10 100%)',
+    lightCss:
+      'radial-gradient(circle at 50% 18%, rgba(16,185,129,0.18), transparent 56%), linear-gradient(180deg, #ECFDF5 0%, #F0FDFA 55%, #F8FAFC 100%)',
+  },
+  {
+    id: 'preset:sunset-silk',
+    label: 'Sunset Dusk',
+    previewBg: 'linear-gradient(135deg, #4C0519 0%, #78350F 100%)',
+    darkCss:
+      'radial-gradient(circle at 80% 24%, rgba(244,63,94,0.28), transparent 52%), radial-gradient(circle at 22% 76%, rgba(245,158,11,0.22), transparent 55%), linear-gradient(155deg, #16060F 0%, #1F1022 55%, #090A14 100%)',
+    lightCss:
+      'radial-gradient(circle at 80% 24%, rgba(244,63,94,0.15), transparent 52%), radial-gradient(circle at 22% 76%, rgba(245,158,11,0.14), transparent 55%), linear-gradient(155deg, #FFF1F2 0%, #FFFBEB 55%, #F8FAFC 100%)',
+  },
+  {
+    id: 'preset:oled-cosmos',
+    label: 'OLED Pitch Black',
+    previewBg: 'linear-gradient(135deg, #000000 0%, #111827 100%)',
+    darkCss:
+      'radial-gradient(circle at 50% 30%, rgba(99,102,241,0.14), transparent 60%), #000000',
+    lightCss:
+      'radial-gradient(circle at 50% 30%, rgba(99,102,241,0.10), transparent 60%), #E2E8F0',
+  },
+];
+
+function resolveChatWallpaperStyle(
+  wallpaperUrl: string | undefined,
+  isDark: boolean
+): React.CSSProperties | undefined {
+  const clean = (wallpaperUrl || '').trim();
+  if (!clean || clean === 'preset:default') return undefined;
+
+  if (clean.startsWith('preset:')) {
+    const preset = CHAT_WALLPAPER_PRESETS.find((p) => p.id === clean);
+    if (!preset) return undefined;
+    const bg = isDark ? preset.darkCss : preset.lightCss;
+    return bg ? { background: bg } : undefined;
+  }
+
+  if (
+    /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(clean) ||
+    /^https?:\/\//i.test(clean)
+  ) {
+    const overlay = isDark
+      ? 'linear-gradient(180deg, rgba(6,9,19,0.62) 0%, rgba(6,9,19,0.74) 100%)'
+      : 'linear-gradient(180deg, rgba(242,245,250,0.66) 0%, rgba(242,245,250,0.78) 100%)';
+    return {
+      backgroundImage: `${overlay}, url("${clean}")`,
+      backgroundSize: 'cover',
+      backgroundPosition: 'center',
+      backgroundRepeat: 'no-repeat',
+    };
+  }
+  return undefined;
 }
 
 function formatTimeShort(ts?: number): string {
@@ -155,6 +252,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   module,
   user,
   ownerConfig,
+  onSaveOwnerConfig,
   isSuperProfile,
   superProfileToken,
   chatUsers,
@@ -167,6 +265,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   isDark,
 }) => {
   const myUserId = useMemo(() => getOrCreateDeviceUserId(user.userId), [user.userId]);
+  const isLowEnd = Boolean(glassSettings?.lowEndPerformanceMode);
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [chatViewMode, setChatViewMode] = useState<'chats' | 'console'>('chats');
   const [searchQuery, setSearchQuery] = useState('');
@@ -176,6 +275,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   >('all');
   const [showThreadTelemetry, setShowThreadTelemetry] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [visibleMessageLimit, setVisibleMessageLimit] = useState<number>(60);
   const [inputText, setInputText] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [sendError, setSendError] = useState('');
@@ -197,6 +297,9 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   const [isPreparingMedia, setIsPreparingMedia] = useState(false);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [storageQuotaInfo, setStorageQuotaInfo] = useState<ChatStorageQuotaInfo | null>(null);
+  const [showWallpaperModal, setShowWallpaperModal] = useState(false);
+  const [isSavingWallpaper, setIsSavingWallpaper] = useState(false);
+  const [wallpaperUrlDraft, setWallpaperUrlDraft] = useState('');
 
   const messagesScrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -204,6 +307,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   const photoVideoInputRef = useRef<HTMLInputElement>(null);
   const documentInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
+  const wallpaperFileInputRef = useRef<HTMLInputElement>(null);
   const attachMenuRef = useRef<HTMLDivElement>(null);
   const composerBoxRef = useRef<HTMLDivElement>(null);
   const bottomSpacerRef = useRef<HTMLDivElement>(null);
@@ -658,13 +762,126 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
       setShowThreadTelemetry(false);
       setConfirmDeleteChatId(null);
       setStagedMedia(null);
+      setShowWallpaperModal(false);
     }
   }, [isOpen]);
 
   useEffect(() => {
     setStagedMedia(null);
     setSendError('');
+    setVisibleMessageLimit(60);
   }, [activeChatId]);
+
+  // Active wallpaper resolution:
+  // 1) Per-user wallpaper set by Owner on /chat_users/{userId}
+  // 2) Global default wallpaper set by Owner on /config/global (ownerConfig.defaultChatWallpaperUrl)
+  // 3) Clean default Direct Chat background if neither is set
+  const mySyncedWallpaper = useMemo(() => {
+    if (myChatStatus?.wallpaperUrl) return myChatStatus.wallpaperUrl;
+    const found = chatUsers.find((u) => u.userId === myUserId);
+    return found?.wallpaperUrl || '';
+  }, [myChatStatus?.wallpaperUrl, chatUsers, myUserId]);
+
+  const activeThreadWallpaper = useMemo(() => {
+    const perUserWall = isSuperProfile
+      ? selectedChatUser?.wallpaperUrl || ''
+      : mySyncedWallpaper;
+    const cleanPerUser =
+      perUserWall && perUserWall !== 'preset:default' ? perUserWall : '';
+    const cleanDefault =
+      ownerConfig.defaultChatWallpaperUrl &&
+      ownerConfig.defaultChatWallpaperUrl !== 'preset:default'
+        ? ownerConfig.defaultChatWallpaperUrl
+        : '';
+    return cleanPerUser || cleanDefault || '';
+  }, [
+    isSuperProfile,
+    selectedChatUser?.wallpaperUrl,
+    mySyncedWallpaper,
+    ownerConfig.defaultChatWallpaperUrl,
+  ]);
+
+  const activeWallpaperStyle = useMemo(
+    () => resolveChatWallpaperStyle(activeThreadWallpaper, isDark),
+    [activeThreadWallpaper, isDark]
+  );
+
+  const handleApplyUserWallpaper = async (nextWall: string) => {
+    if (!isSuperProfile || !selectedChatUser || isSavingWallpaper) return;
+    setIsSavingWallpaper(true);
+    const cleanWall = nextWall === 'preset:default' ? '' : nextWall.trim();
+    const ok = await updateChatUserWallpaper(selectedChatUser.userId, cleanWall, {
+      name: selectedChatUser.name,
+      avatarUrl: selectedChatUser.avatarUrl,
+      createdAt: selectedChatUser.createdAt,
+    });
+    if (ok && onUsersSynced) {
+      onUsersSynced(
+        [
+          {
+            ...selectedChatUser,
+            wallpaperUrl: cleanWall,
+            updatedAt: Date.now(),
+          },
+        ],
+        undefined,
+        false
+      );
+      setSyncNotice(
+        cleanWall
+          ? `Wallpaper set for ${selectedChatUser.name}`
+          : `${selectedChatUser.name} reset to default wallpaper`
+      );
+      setTimeout(() => setSyncNotice(''), 2500);
+    }
+    setIsSavingWallpaper(false);
+  };
+
+  const handleApplyGlobalDefaultWallpaper = async (nextWall: string) => {
+    if (!isSuperProfile || !onSaveOwnerConfig || isSavingWallpaper) return;
+    setIsSavingWallpaper(true);
+    const cleanWall = nextWall === 'preset:default' ? '' : nextWall.trim();
+    await onSaveOwnerConfig({
+      ...ownerConfig,
+      defaultChatWallpaperUrl: cleanWall,
+    });
+    setSyncNotice(
+      cleanWall
+        ? 'Default wallpaper updated for all users'
+        : 'Default wallpaper reset to standard'
+    );
+    setTimeout(() => setSyncNotice(''), 2500);
+    setIsSavingWallpaper(false);
+  };
+
+  const handleUploadCustomWallpaper = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    targetScope: 'user' | 'global'
+  ) => {
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
+    if (!file) return;
+    setIsSavingWallpaper(true);
+    try {
+      const compressed = await compressImageFileLightweight(file, {
+        maxDimension: 840,
+        quality: 0.65,
+        maxBytes: 170_000,
+      });
+      if (compressed) {
+        if (targetScope === 'user' && selectedChatUser) {
+          await handleApplyUserWallpaper(compressed);
+        } else {
+          await handleApplyGlobalDefaultWallpaper(compressed);
+        }
+      }
+    } catch {
+      setSendError('Could not process wallpaper image.');
+    } finally {
+      if (inputEl) inputEl.value = '';
+      setIsSavingWallpaper(false);
+    }
+  };
 
   useEffect(() => {
     if (!stagedMedia || stagedMedia.mediaType !== 'image') {
@@ -967,7 +1184,11 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     : 'bg-[#F2F5FA] text-gray-900';
 
   const headerSurface = isDark
-    ? 'bg-[#0B1022]/90 border-white/[0.08] backdrop-blur-xl'
+    ? isLowEnd
+      ? 'bg-[#0B1022] border-white/[0.08]'
+      : 'bg-[#0B1022]/90 border-white/[0.08] backdrop-blur-xl'
+    : isLowEnd
+    ? 'bg-white border-gray-200/80'
     : 'bg-white/90 border-gray-200/80 backdrop-blur-xl';
 
   const cardBg = isDark
@@ -1064,6 +1285,25 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
             <span className="sm:hidden xs:hidden">Console</span>
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setWallpaperUrlDraft('');
+            setShowWallpaperModal(true);
+          }}
+          title="Set Default Chat Wallpaper for All Users"
+          aria-label="Set Default Chat Wallpaper"
+          className={`w-10 h-10 rounded-2xl flex items-center justify-center transition-colors cursor-pointer ${
+            ownerConfig.defaultChatWallpaperUrl
+              ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-400/35'
+              : isDark
+              ? 'bg-white/[0.07] hover:bg-white/[0.13] text-gray-200'
+              : 'bg-gray-100 hover:bg-gray-200 text-gray-700'
+          }`}
+        >
+          <Palette size={15} />
+        </button>
 
         <button
           type="button"
@@ -1999,6 +2239,24 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
               <>
                 <button
                   type="button"
+                  onClick={() => {
+                    setWallpaperUrlDraft('');
+                    setShowWallpaperModal(true);
+                  }}
+                  title={`Set Wallpaper for ${selectedChatUser.name}`}
+                  aria-label="Set Chat Wallpaper"
+                  className={`min-h-[40px] min-w-[40px] rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
+                    selectedChatUser.wallpaperUrl
+                      ? 'bg-purple-500/20 border-purple-400/40 text-purple-300'
+                      : isDark
+                      ? 'bg-white/[0.05] hover:bg-white/[0.1] border-white/10 text-indigo-300'
+                      : 'bg-gray-100 hover:bg-gray-200 border-gray-200 text-indigo-700'
+                  }`}
+                >
+                  <Palette size={14} />
+                </button>
+                <button
+                  type="button"
                   onClick={() => handleTogglePin(selectedChatUser)}
                   disabled={pinBusyId === selectedChatUser.userId}
                   title={selectedChatUser.pinnedByAdmin ? 'Unpin chat' : 'Pin chat'}
@@ -2220,7 +2478,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
           </div>
         )}
 
-        {/* Messages Scroll Area (stays independent, dynamically clears lifted chatinput + keyboard + 8px gap so latest messages are never hidden) */}
+        {/* Messages Scroll Area (renders Owner-assigned user wallpaper or default wallpaper with zero GPU blur) */}
         <div
           ref={messagesScrollRef}
           onClick={() => {
@@ -2234,10 +2492,11 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
             const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
             setShowScrollBottom(distanceFromBottom > 140);
           }}
-          className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-3.5 sm:px-6 pt-4"
+          className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-3.5 sm:px-6 pt-4 transition-colors duration-200"
           style={{
             WebkitOverflowScrolling: 'touch',
             paddingBottom: `${viewportMetrics.messagesBottomPaddingPx}px`,
+            ...(activeWallpaperStyle || {}),
           }}
         >
           <div className="max-w-3xl mx-auto">
@@ -2318,10 +2577,30 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
               </div>
             )}
 
+            {/* Low-End Phone Windowing: Load Older Messages Button */}
+            {messages.length > visibleMessageLimit && (
+              <div className="flex justify-center my-3">
+                <button
+                  type="button"
+                  onClick={() => setVisibleMessageLimit((prev) => prev + 60)}
+                  className={`px-3.5 py-1.5 rounded-full text-[11px] font-bold border cursor-pointer transition-colors ${
+                    isDark
+                      ? 'bg-[#10172C]/90 hover:bg-[#16203D] border-white/15 text-indigo-300'
+                      : 'bg-white/90 hover:bg-gray-100 border-gray-200 text-indigo-700'
+                  }`}
+                >
+                  Load earlier messages ({messages.length - visibleMessageLimit} older)
+                </button>
+              </div>
+            )}
+
             {/* Grouped Message Bubbles with Day Dividers & Strict Seen Receipts */}
-            {messages.map((msg, idx) => {
-              const prevMsg = idx > 0 ? messages[idx - 1] : null;
-              const nextMsg = idx < messages.length - 1 ? messages[idx + 1] : null;
+            {(messages.length > visibleMessageLimit
+              ? messages.slice(messages.length - visibleMessageLimit)
+              : messages
+            ).map((msg, idx, visibleArr) => {
+              const prevMsg = idx > 0 ? visibleArr[idx - 1] : null;
+              const nextMsg = idx < visibleArr.length - 1 ? visibleArr[idx + 1] : null;
 
               const isMine = isSuperProfile
                 ? msg.senderRole === 'admin'
@@ -2490,10 +2769,12 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
             {/* Compact Capsule ChatInput with Just Bubble Preview */}
             <div
               data-chatinput-box="true"
-              className={`pointer-events-auto max-w-3xl mx-auto rounded-[28px] p-1.5 pl-2 flex items-end gap-2 transition-all duration-150 backdrop-blur-2xl border ${
+              className={`pointer-events-auto max-w-3xl mx-auto rounded-[28px] p-1.5 pl-2 flex items-end gap-2 transition-all duration-150 border ${
+                isLowEnd ? '' : 'backdrop-blur-2xl'
+              } ${
                 isDark
-                  ? 'bg-[#0F172F]/90 border-white/16 shadow-[0_16px_42px_rgba(0,0,0,0.60),inset_0_1px_1px_rgba(255,255,255,0.14)] focus-within:border-indigo-400/65'
-                  : 'bg-white/95 border-gray-200/95 shadow-[0_14px_34px_rgba(15,23,42,0.16),inset_0_1px_1px_rgba(255,255,255,0.95)] focus-within:border-indigo-400'
+                  ? 'bg-[#0F172F]/95 border-white/16 shadow-[0_12px_32px_rgba(0,0,0,0.55)] focus-within:border-indigo-400/65'
+                  : 'bg-white/98 border-gray-200/95 shadow-[0_12px_28px_rgba(15,23,42,0.14)] focus-within:border-indigo-400'
               }`}
             >
               {isMediaEnabled && (
@@ -2835,6 +3116,241 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
           </>
         )}
       </div>
+
+      {/* Owner Wallpaper Studio Modal (Per-User Wallpaper + Default Wallpaper for All Users) */}
+      {isSuperProfile && showWallpaperModal && (
+        <div
+          onClick={() => setShowWallpaperModal(false)}
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md rounded-3xl border p-4 sm:p-5 space-y-4 shadow-2xl max-h-[88dvh] overflow-y-auto ${
+              isDark
+                ? 'bg-[#0C1224] border-white/15 text-white'
+                : 'bg-white border-gray-200 text-gray-900'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-9 h-9 rounded-2xl bg-indigo-500/20 text-indigo-400 border border-indigo-400/30 flex items-center justify-center shrink-0">
+                  <Palette size={17} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold truncate">
+                    Chat Wallpaper Studio
+                  </h3>
+                  <p className={`text-[11px] truncate ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
+                    {selectedChatUser
+                      ? `Assign for ${selectedChatUser.name} or set default for all users`
+                      : 'Set default wallpaper for all users (when no user wallpaper is set)'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowWallpaperModal(false)}
+                className={`w-8 h-8 rounded-full flex items-center justify-center cursor-pointer ${
+                  isDark ? 'bg-white/10 hover:bg-white/20' : 'bg-gray-100 hover:bg-gray-200'
+                }`}
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            {/* Active Status Badges */}
+            <div
+              className={`p-3 rounded-2xl border text-[11px] space-y-1 ${
+                isDark ? 'bg-white/[0.04] border-white/10' : 'bg-gray-50 border-gray-200'
+              }`}
+            >
+              {selectedChatUser && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-gray-400">
+                    {selectedChatUser.name}&apos;s Wallpaper:
+                  </span>
+                  <span className="font-bold text-indigo-400 truncate">
+                    {selectedChatUser.wallpaperUrl
+                      ? CHAT_WALLPAPER_PRESETS.find((p) => p.id === selectedChatUser.wallpaperUrl)?.label ||
+                        'Custom Image'
+                      : 'Using Default'}
+                  </span>
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-gray-400">
+                  Global Default (All Users):
+                </span>
+                <span className="font-bold text-emerald-400 truncate">
+                  {ownerConfig.defaultChatWallpaperUrl
+                    ? CHAT_WALLPAPER_PRESETS.find((p) => p.id === ownerConfig.defaultChatWallpaperUrl)?.label ||
+                      'Custom Image'
+                    : 'Default Clean'}
+                </span>
+              </div>
+            </div>
+
+            {/* Built-in Zero-Lag Presets */}
+            <div className="space-y-2">
+              <span className="text-[11px] font-extrabold uppercase tracking-wider text-gray-400 block">
+                Instant Low-End Friendly Presets (0 KB Net)
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                {CHAT_WALLPAPER_PRESETS.map((preset) => {
+                  const isUserActive =
+                    selectedChatUser &&
+                    (selectedChatUser.wallpaperUrl || 'preset:default') === preset.id;
+                  const isGlobalActive =
+                    (ownerConfig.defaultChatWallpaperUrl || 'preset:default') === preset.id;
+
+                  return (
+                    <div
+                      key={preset.id}
+                      className={`p-2 rounded-2xl border space-y-2 ${
+                        isUserActive || isGlobalActive
+                          ? 'border-indigo-400 bg-indigo-500/10'
+                          : isDark
+                          ? 'border-white/10 bg-white/[0.03]'
+                          : 'border-gray-200 bg-gray-50'
+                      }`}
+                    >
+                      <div
+                        className="h-11 rounded-xl border border-white/15 flex items-end p-2"
+                        style={{ background: preset.previewBg }}
+                      >
+                        <span className="text-[11px] font-bold text-white drop-shadow">
+                          {preset.label}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        {selectedChatUser && (
+                          <button
+                            type="button"
+                            disabled={isSavingWallpaper}
+                            onClick={() => void handleApplyUserWallpaper(preset.id)}
+                            className="flex-1 min-h-[30px] px-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-bold truncate cursor-pointer disabled:opacity-50"
+                          >
+                            For User
+                          </button>
+                        )}
+                        {onSaveOwnerConfig && (
+                          <button
+                            type="button"
+                            disabled={isSavingWallpaper}
+                            onClick={() => void handleApplyGlobalDefaultWallpaper(preset.id)}
+                            className={`flex-1 min-h-[30px] px-2 rounded-lg text-[10px] font-bold truncate cursor-pointer disabled:opacity-50 ${
+                              isDark
+                                ? 'bg-white/10 hover:bg-white/20 text-emerald-300'
+                                : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200'
+                            }`}
+                          >
+                            All Default
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Custom Gallery Image Upload */}
+            <div className="space-y-2 pt-1 border-t border-white/10">
+              <span className="text-[11px] font-extrabold uppercase tracking-wider text-gray-400 block">
+                Custom Image Wallpaper
+              </span>
+              <input
+                ref={wallpaperFileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={(e) =>
+                  void handleUploadCustomWallpaper(
+                    e,
+                    selectedChatUser ? 'user' : 'global'
+                  )
+                }
+                className="sr-only"
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isSavingWallpaper}
+                  onClick={() => wallpaperFileInputRef.current?.click()}
+                  className="flex-1 min-h-[38px] px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingWallpaper ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <ImageIcon size={14} />
+                  )}
+                  <span>
+                    {selectedChatUser
+                      ? `Upload Photo for ${selectedChatUser.name}`
+                      : 'Upload Default Photo for All Users'}
+                  </span>
+                </button>
+
+                {selectedChatUser && selectedChatUser.wallpaperUrl && (
+                  <button
+                    type="button"
+                    disabled={isSavingWallpaper}
+                    onClick={() => void handleApplyUserWallpaper('')}
+                    className={`min-h-[38px] px-3 rounded-xl text-xs font-bold flex items-center gap-1 cursor-pointer ${
+                      isDark
+                        ? 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30'
+                        : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200'
+                    }`}
+                  >
+                    <RotateCcw size={13} />
+                    <span>Reset User</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Optional Image URL Input */}
+              <div className="flex items-center gap-1.5 pt-1">
+                <input
+                  type="url"
+                  placeholder="Or paste https:// image URL..."
+                  value={wallpaperUrlDraft}
+                  onChange={(e) => setWallpaperUrlDraft(e.target.value)}
+                  className={`flex-1 min-h-[36px] rounded-xl px-3 text-xs border focus:outline-none ${
+                    isDark
+                      ? 'bg-[#070B16] border-white/15 text-white placeholder-gray-500'
+                      : 'bg-gray-50 border-gray-200 text-gray-900 placeholder-gray-400'
+                  }`}
+                />
+                {selectedChatUser && (
+                  <button
+                    type="button"
+                    disabled={!wallpaperUrlDraft.trim() || isSavingWallpaper}
+                    onClick={() => {
+                      void handleApplyUserWallpaper(wallpaperUrlDraft.trim());
+                      setWallpaperUrlDraft('');
+                    }}
+                    className="min-h-[36px] px-2.5 rounded-xl bg-indigo-600 text-white text-[11px] font-bold cursor-pointer disabled:opacity-40"
+                  >
+                    Set User
+                  </button>
+                )}
+                {onSaveOwnerConfig && (
+                  <button
+                    type="button"
+                    disabled={!wallpaperUrlDraft.trim() || isSavingWallpaper}
+                    onClick={() => {
+                      void handleApplyGlobalDefaultWallpaper(wallpaperUrlDraft.trim());
+                      setWallpaperUrlDraft('');
+                    }}
+                    className="min-h-[36px] px-2.5 rounded-xl bg-emerald-600 text-white text-[11px] font-bold cursor-pointer disabled:opacity-40"
+                  >
+                    Set Default
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

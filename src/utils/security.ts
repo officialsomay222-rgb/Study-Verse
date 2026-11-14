@@ -225,6 +225,10 @@ export function sanitizeOwnerConfigForPublicSync(config: OwnerConfig): OwnerConf
     ownerId: (config.ownerId || DEFAULT_OWNER_ID).trim().toLowerCase(),
     ownerPasswordHash: config.ownerPasswordHash || DEFAULT_OWNER_PASSWORD_HASH,
     teamMembers: cleanTeam,
+    ...(typeof config.defaultChatWallpaperUrl === 'string' &&
+    config.defaultChatWallpaperUrl.length <= 340_000
+      ? { defaultChatWallpaperUrl: config.defaultChatWallpaperUrl }
+      : {}),
   };
 }
 
@@ -259,6 +263,10 @@ export function normalizeSecureOwnerConfig(raw?: Partial<OwnerConfig> | null): O
     ownerId,
     ownerPasswordHash: hasStrongHash ? base.ownerPasswordHash : DEFAULT_OWNER_PASSWORD_HASH,
     teamMembers: cleanTeam,
+    ...(typeof base.defaultChatWallpaperUrl === 'string' &&
+    base.defaultChatWallpaperUrl.length <= 340_000
+      ? { defaultChatWallpaperUrl: base.defaultChatWallpaperUrl }
+      : {}),
   };
 }
 

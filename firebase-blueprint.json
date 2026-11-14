@@ -130,6 +130,10 @@
         "userLastReadAt": {
           "type": "number",
           "description": "Latest message/read timestamp seen by the User"
+        },
+        "wallpaperUrl": {
+          "type": "string",
+          "description": "Custom chat wallpaper set by the Owner/Admin for this user thread (preset ID, image URL, or compressed JPEG data URL)"
         }
       },
       "required": ["userId", "name", "avatarUrl", "createdAt", "updatedAt"]

@@ -65,6 +65,7 @@ export interface ChatUserProfile {
   pinnedAt?: number;
   adminLastReadAt?: number;
   userLastReadAt?: number;
+  wallpaperUrl?: string;
 }
 
 export interface ChatMessage {
@@ -129,6 +130,7 @@ export interface OwnerConfig {
   ownerPassword?: string;
   ownerPasswordHash?: string;
   teamMembers?: TeamMemberAccount[];
+  defaultChatWallpaperUrl?: string;
 }
 
 export type NavBarMode = 'auto' | 'island-swipe' | 'three-button';

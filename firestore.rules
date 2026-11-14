@@ -52,7 +52,8 @@ service cloud.firestore {
           'isOnline', 'lastSeenAt', 'lastLeftAt', 'visitCount',
           'totalTimeSpentSec', 'lastSessionDurationSec',
           'deviceLabel', 'timezone', 'screenSize', 'lastAction', 'hasSetName',
-          'pinnedByAdmin', 'pinnedAt', 'adminLastReadAt', 'userLastReadAt'
+          'pinnedByAdmin', 'pinnedAt', 'adminLastReadAt', 'userLastReadAt',
+          'wallpaperUrl'
         ])
         && data.userId == userId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
@@ -78,7 +79,8 @@ service cloud.firestore {
         && (!('pinnedByAdmin' in data) || data.pinnedByAdmin is bool)
         && (!('pinnedAt' in data) || (data.pinnedAt is number && data.pinnedAt >= 0))
         && (!('adminLastReadAt' in data) || (data.adminLastReadAt is number && data.adminLastReadAt >= 0))
-        && (!('userLastReadAt' in data) || (data.userLastReadAt is number && data.userLastReadAt >= 0));
+        && (!('userLastReadAt' in data) || (data.userLastReadAt is number && data.userLastReadAt >= 0))
+        && (!('wallpaperUrl' in data) || (data.wallpaperUrl is string && data.wallpaperUrl.size() <= 350000));
     }
 
     function isValidChatMessage(data, messageId) {

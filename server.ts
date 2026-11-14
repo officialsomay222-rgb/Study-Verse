@@ -62,6 +62,7 @@ interface StoredChatUser {
   screenSize?: string;
   lastAction?: string;
   hasSetName?: boolean;
+  wallpaperUrl?: string;
 }
 
 const INITIAL_STORE = {
@@ -88,6 +89,20 @@ function safeEqualHexOrUtf8(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+function sanitizeWallpaperValueForServer(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 340000) return "";
+  if (
+    /^preset:[a-z0-9_-]{2,40}$/i.test(trimmed) ||
+    /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed) ||
+    /^https?:\/\//i.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return "";
+}
+
 function sanitizeOwnerConfigForPublic(cfg: any) {
   const src = cfg || {};
   const cleanTeam = Array.isArray(src.teamMembers)
@@ -101,6 +116,8 @@ function sanitizeOwnerConfigForPublic(cfg: any) {
       }))
     : [];
 
+  const defaultWall = sanitizeWallpaperValueForServer(src.defaultChatWallpaperUrl);
+
   return {
     name: src.name || "Owner_Official",
     avatarUrl: src.avatarUrl || "",
@@ -111,6 +128,7 @@ function sanitizeOwnerConfigForPublic(cfg: any) {
     ownerId: (src.ownerId || DEFAULT_OWNER_ID).trim().toLowerCase(),
     ownerPasswordHash: src.ownerPasswordHash || DEFAULT_OWNER_PASSWORD_HASH,
     teamMembers: cleanTeam,
+    ...(defaultWall ? { defaultChatWallpaperUrl: defaultWall } : {}),
   };
 }
 
@@ -229,6 +247,9 @@ function sanitizeStoredChatUsers(list: unknown): StoredChatUser[] {
       ...(typeof item.hasSetName === "boolean"
         ? { hasSetName: item.hasSetName }
         : {}),
+      ...(sanitizeWallpaperValueForServer(item.wallpaperUrl)
+        ? { wallpaperUrl: sanitizeWallpaperValueForServer(item.wallpaperUrl) }
+        : {}),
     };
 
     const prev = byId.get(rawId);
@@ -248,6 +269,11 @@ function sanitizeStoredChatUsers(list: unknown): StoredChatUser[] {
         avatarUrl: preferIncoming
           ? cleanEntry.avatarUrl || prev.avatarUrl
           : prev.avatarUrl || cleanEntry.avatarUrl,
+        wallpaperUrl: preferIncoming
+          ? cleanEntry.wallpaperUrl !== undefined
+            ? cleanEntry.wallpaperUrl
+            : prev.wallpaperUrl
+          : prev.wallpaperUrl || cleanEntry.wallpaperUrl,
         createdAt: Math.min(prev.createdAt, cleanEntry.createdAt),
         updatedAt: Math.max(prev.updatedAt, cleanEntry.updatedAt),
         visitCount: Math.max(prev.visitCount || 0, cleanEntry.visitCount || 0),
@@ -913,7 +939,7 @@ function savePersistedChatMedia(): void {
 
 function saveBinaryMediaIndex(): void {
   try {
-    const entries = Array.from(chatMediaBinaryMap.values()).slice(-60);
+    const entries = Array.from(chatMediaBinaryMap.values()).slice(-120);
     fs.writeFileSync(
       CHAT_MEDIA_BINARY_INDEX_PATH,
       JSON.stringify(entries),
@@ -1090,6 +1116,30 @@ function streamOctetRequestToFile(
   destPath: string,
   maxBytes: number
 ): Promise<{ bytes: number } | { errorStatus: number; errorMessage: string }> {
+  if (
+    req.body &&
+    (Buffer.isBuffer(req.body) || req.body instanceof Uint8Array) &&
+    req.body.length > 0
+  ) {
+    const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body);
+    if (buf.length > maxBytes) {
+      return Promise.resolve({
+        errorStatus: 413,
+        errorMessage: `File exceeds ${Math.round(maxBytes / (1024 * 1024))}MB limit`,
+      });
+    }
+    try {
+      fs.writeFileSync(destPath, buf);
+      return Promise.resolve({ bytes: buf.length });
+    } catch {
+      safeUnlinkFile(destPath);
+      return Promise.resolve({
+        errorStatus: 500,
+        errorMessage: "Failed to persist media file",
+      });
+    }
+  }
+
   return new Promise((resolve) => {
     let bytes = 0;
     let settled = false;
@@ -1188,7 +1238,7 @@ app.post(
     const mimeType = inferMimeTypeFromFileName(fileName, rawMime);
 
     if (
-      chatMediaBinaryMap.size >= 45 &&
+      chatMediaBinaryMap.size >= 120 &&
       !chatMediaBinaryMap.has(cleanMediaId)
     ) {
       const oldestKey = chatMediaBinaryMap.keys().next().value;
@@ -1255,8 +1305,8 @@ app.post(
       rawMediaId = parsed.fields.mediaId || "";
       rawChatId = parsed.fields.chatId || "";
       rawMediaType = parsed.fields.mediaType || "";
-      rawFileName = parsed.fileName || "attachment";
-      rawMimeType = parsed.mimeType || "application/octet-stream";
+      rawFileName = parsed.fields.fileName || parsed.fileName || "attachment";
+      rawMimeType = parsed.fields.mimeType || parsed.mimeType || "application/octet-stream";
       if (parsed.fields.createdAt) {
         const ts = Number(parsed.fields.createdAt);
         if (Number.isFinite(ts) && ts > 0) rawCreatedAt = ts;
@@ -1295,7 +1345,7 @@ app.post(
     const mimeType = inferMimeTypeFromFileName(fileName, rawMimeType);
 
     if (
-      chatMediaBinaryMap.size >= 45 &&
+      chatMediaBinaryMap.size >= 120 &&
       !chatMediaBinaryMap.has(cleanMediaId)
     ) {
       const oldestKey = chatMediaBinaryMap.keys().next().value;
@@ -1709,11 +1759,13 @@ app.post(
       if (parsed.fileBuffer && parsed.fileBuffer.length > 0) {
         fileBuffer = parsed.fileBuffer;
       }
-      if (parsed.fileName) {
-        fileName = sanitizeDownloadFileName(parsed.fileName);
+      const chosenName = parsed.fields.fileName || parsed.fileName;
+      if (chosenName) {
+        fileName = sanitizeDownloadFileName(chosenName);
       }
-      if (parsed.mimeType) {
-        rawMimeType = parsed.mimeType;
+      const chosenMime = parsed.fields.mimeType || parsed.mimeType;
+      if (chosenMime) {
+        rawMimeType = chosenMime;
       }
     } else if (req.body && typeof req.body === "object") {
       const bodyObj = req.body as {

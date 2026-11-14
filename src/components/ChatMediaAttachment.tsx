@@ -14,13 +14,14 @@ import { ChatMessage } from '../types';
 import {
   createObjectUrlForMediaRecord,
   downloadChatMedia,
+  fetchAndVerifyMediaBlob,
   formatFileSize,
   getCachedMediaSync,
   getFileExtensionBadge,
   resolveMediaFromIndexedDB,
   StoredChatMedia,
 } from '../utils/chatMediaStorage';
-import { isAndroidWebView, mediaSourceToBlob } from '../utils/downloadHelper';
+import { isAndroidWebView } from '../utils/downloadHelper';
 
 interface ChatMediaAttachmentProps {
   msg: ChatMessage;
@@ -48,6 +49,7 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
     Boolean((msg.mediaId || msg.mediaUrl) && !getCachedMediaSync(msg.mediaId))
   );
   const [isDownloading, setIsDownloading] = useState(false);
+  const [isPreparingPreview, setIsPreparingPreview] = useState(false);
   const [isLightboxOpen, setIsLightboxOpen] = useState(false);
   const [pdfPreviewBlobUrl, setPdfPreviewBlobUrl] = useState<string | null>(null);
 
@@ -105,7 +107,7 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
     onMediaLoaded,
   ]);
 
-  // Create lightweight object/stream URL only when needed (defer full-res image until Lightbox opens if thumbnail exists)
+  // Create lightweight object/stream URL only when needed
   useEffect(() => {
     let cancelled = false;
     let createdObjectUrl: string | null = null;
@@ -192,7 +194,7 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
         blob: resolved?.blob,
         dataUrl: resolved?.dataUrl || msg.mediaUrl,
         fileName: effectiveName,
-        mimeType: effectiveMime,
+        mimeType: isPdf ? 'application/pdf' : effectiveMime,
       });
     } finally {
       setIsDownloading(false);
@@ -200,27 +202,52 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
   };
 
   const handleOpenPdfPreview = async () => {
-    if (!hasDownloadableSource) return;
+    if (!hasDownloadableSource || isPreparingPreview) return;
     if (isAndroidWebView()) {
       void handleTriggerDownload();
       return;
     }
-    if (resolved?.blob instanceof Blob && resolved.blob.size > 0) {
-      setPdfPreviewBlobUrl(URL.createObjectURL(resolved.blob));
-      return;
-    }
-    if (resolved?.serverFileUrl) {
-      setPdfPreviewBlobUrl(resolved.serverFileUrl);
-      return;
-    }
-    const rawUrl = resolved?.dataUrl || msg.mediaUrl || '';
-    if (rawUrl) {
-      const blob = await mediaSourceToBlob(rawUrl, 'application/pdf');
-      if (blob) {
-        setPdfPreviewBlobUrl(URL.createObjectURL(blob));
-      } else {
-        setPdfPreviewBlobUrl(rawUrl);
+    setIsPreparingPreview(true);
+    try {
+      const verifiedPdfBlob = await fetchAndVerifyMediaBlob({
+        mediaId: msg.mediaId,
+        chatId,
+        blob: resolved?.blob,
+        dataUrl: resolved?.dataUrl || msg.mediaUrl,
+        fileName: effectiveName,
+        mimeType: 'application/pdf',
+      });
+      if (verifiedPdfBlob) {
+        if (resolved && !resolved.blob) {
+          setResolved({ ...resolved, blob: verifiedPdfBlob, isPreviewOnly: false });
+        }
+        setPdfPreviewBlobUrl(URL.createObjectURL(verifiedPdfBlob));
+        return;
       }
+      // Fallback if large (>8MB) PDF on server stream
+      if (resolved?.serverFileUrl) {
+        setPdfPreviewBlobUrl(resolved.serverFileUrl);
+      }
+    } finally {
+      setIsPreparingPreview(false);
+    }
+  };
+
+  const handleRecoverMediaStream = async () => {
+    if (!msg.mediaId) return;
+    const blob = await fetchAndVerifyMediaBlob({
+      mediaId: msg.mediaId,
+      chatId,
+      blob: resolved?.blob,
+      dataUrl: resolved?.dataUrl || msg.mediaUrl,
+      fileName: effectiveName,
+      mimeType: effectiveMime,
+    });
+    if (blob) {
+      setResolved((prev) =>
+        prev ? { ...prev, blob, isPreviewOnly: false } : prev
+      );
+      setDisplaySrc(URL.createObjectURL(blob));
     }
   };
 
@@ -252,22 +279,17 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
             decoding="async"
             onLoad={() => onMediaLoaded?.()}
             onError={() => {
-              if (
-                resolved?.serverFileUrl &&
-                bubbleThumbSrc !== resolved.serverFileUrl
-              ) {
-                setDisplaySrc(resolved.serverFileUrl);
-              }
+              void handleRecoverMediaStream();
             }}
             onClick={() => setIsLightboxOpen(true)}
-            className="max-h-[240px] w-full object-cover cursor-pointer transition-transform duration-200 hover:scale-[1.01]"
+            className="max-h-[240px] w-full object-cover cursor-pointer"
           />
           <div className="absolute bottom-2 right-2 flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => setIsLightboxOpen(true)}
               title="View full image"
-              className="w-7 h-7 rounded-full bg-black/65 hover:bg-black/85 text-white flex items-center justify-center backdrop-blur-md cursor-pointer"
+              className="w-7 h-7 rounded-full bg-black/75 hover:bg-black/90 text-white flex items-center justify-center cursor-pointer"
             >
               <Maximize2 size={12} />
             </button>
@@ -276,7 +298,7 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
               onClick={(e) => void handleTriggerDownload(e)}
               disabled={isDownloading}
               title="Download image"
-              className="w-7 h-7 rounded-full bg-black/65 hover:bg-black/85 text-white flex items-center justify-center backdrop-blur-md cursor-pointer disabled:opacity-60"
+              className="w-7 h-7 rounded-full bg-black/75 hover:bg-black/90 text-white flex items-center justify-center cursor-pointer disabled:opacity-60"
             >
               {isDownloading ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
             </button>
@@ -292,6 +314,9 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
             playsInline
             preload="none"
             onLoadedMetadata={() => onMediaLoaded?.()}
+            onError={() => {
+              void handleRecoverMediaStream();
+            }}
             className="max-h-[230px] w-full rounded-xl bg-black"
           />
           <div className="flex items-center justify-between gap-2 px-1.5 py-0.5 text-[11px]">
@@ -337,7 +362,14 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
               <span>{effectiveSize > 0 ? formatFileSize(effectiveSize) : 'Audio'}</span>
             </button>
           </div>
-          <audio src={effectiveSrc} controls className="w-full h-9" />
+          <audio
+            src={effectiveSrc}
+            controls
+            onError={() => {
+              void handleRecoverMediaStream();
+            }}
+            className="w-full h-9"
+          />
         </div>
       )}
 
@@ -381,8 +413,9 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleOpenPdfPreview()}
+                  disabled={isPreparingPreview}
                   title="Preview PDF"
-                  className={`h-7 px-2.5 rounded-full text-[10.5px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
+                  className={`h-7 px-2.5 rounded-full text-[10.5px] font-bold flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-60 ${
                     isMine
                       ? 'bg-white/15 hover:bg-white/25 text-white'
                       : isDark
@@ -390,8 +423,12 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
                       : 'bg-white hover:bg-gray-200 text-indigo-700 border border-gray-200'
                   }`}
                 >
-                  <Eye size={12} />
-                  <span>View</span>
+                  {isPreparingPreview ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <Eye size={12} />
+                  )}
+                  <span>{isPreparingPreview ? 'Opening' : 'View'}</span>
                 </button>
               )}
               <button

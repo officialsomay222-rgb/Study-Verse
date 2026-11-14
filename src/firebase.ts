@@ -748,6 +748,10 @@ function mapDocToChatUserProfile(uid: string, data: Partial<ChatUserProfile>): C
     pinnedAt: typeof data?.pinnedAt === 'number' ? data.pinnedAt : undefined,
     adminLastReadAt: typeof data?.adminLastReadAt === 'number' ? data.adminLastReadAt : undefined,
     userLastReadAt: typeof data?.userLastReadAt === 'number' ? data.userLastReadAt : undefined,
+    wallpaperUrl:
+      typeof data?.wallpaperUrl === 'string' && data.wallpaperUrl.length <= 350_000
+        ? data.wallpaperUrl
+        : undefined,
   };
 }
 
@@ -859,6 +863,10 @@ export async function fetchChatUsersFromServerApi(
         screenSize: u.screenSize,
         lastAction: u.lastAction,
         hasSetName: typeof u.hasSetName === 'boolean' ? u.hasSetName : undefined,
+        wallpaperUrl:
+          typeof u.wallpaperUrl === 'string' && u.wallpaperUrl.length <= 350_000
+            ? u.wallpaperUrl
+            : undefined,
       }));
     return { users, authExpired: false };
   } catch {
@@ -934,6 +942,13 @@ export function mergeChatUserLists(
         Math.max(prev.adminLastReadAt || 0, u.adminLastReadAt || 0) || undefined,
       userLastReadAt:
         Math.max(prev.userLastReadAt || 0, u.userLastReadAt || 0) || undefined,
+      wallpaperUrl: incomingNewer
+        ? u.wallpaperUrl !== undefined
+          ? u.wallpaperUrl
+          : prev.wallpaperUrl
+        : prev.wallpaperUrl !== undefined
+        ? prev.wallpaperUrl
+        : u.wallpaperUrl,
     });
   };
 
@@ -1298,6 +1313,59 @@ export async function togglePinChatUser(
       },
       { merge: true }
     );
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+    return false;
+  }
+}
+
+/**
+ * Owner/Admin: Set or clear a custom chat wallpaper for a specific user thread
+ */
+export async function updateChatUserWallpaper(
+  chatId: string,
+  wallpaperUrl: string,
+  fallbackProfile?: { name?: string; avatarUrl?: string; createdAt?: number }
+): Promise<boolean> {
+  const cleanId = (chatId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) return false;
+  const cleanWall = (wallpaperUrl || '').trim().slice(0, 340_000);
+  const path = `chat_users/${cleanId}`;
+  const now = Date.now();
+
+  try {
+    const userRef = doc(db, 'chat_users', cleanId);
+    const existing = await safeGetDoc(userRef);
+    if (!existing || !existing.exists()) {
+      const fallbackName = (fallbackProfile?.name || `Account ${cleanId.slice(-5)}`)
+        .trim()
+        .slice(0, 60);
+      await setDoc(
+        userRef,
+        {
+          userId: cleanId,
+          name: isValidRealDisplayName(fallbackName)
+            ? fallbackName
+            : `Account ${cleanId.slice(-5)}`,
+          avatarUrl: sanitizeAvatarForChat(fallbackProfile?.avatarUrl),
+          hasSetName: true,
+          createdAt: fallbackProfile?.createdAt || now,
+          updatedAt: now,
+          wallpaperUrl: cleanWall,
+        },
+        { merge: true }
+      );
+    } else {
+      await setDoc(
+        userRef,
+        {
+          wallpaperUrl: cleanWall,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+    }
     return true;
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);

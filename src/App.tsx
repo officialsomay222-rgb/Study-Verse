@@ -911,6 +911,7 @@ export default function App() {
           module={activeChatModule}
           user={{ ...user, userId: getOrCreateDeviceUserId(user.userId) }}
           ownerConfig={ownerConfig}
+          onSaveOwnerConfig={handleSaveOwnerConfig}
           isSuperProfile={Boolean(superProfile?.activated)}
           superProfileToken={superProfile?.token}
           chatUsers={chatUsers}
