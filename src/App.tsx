@@ -449,40 +449,47 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // Sync with Backend API to get live configuration on mount (Secondary fallback)
+  // Sync with Backend API to get live configuration on mount & whenever tab regains focus
   useEffect(() => {
-    fetch('/api/config')
-      .then(res => res.json())
-      .then(data => {
-        const incomingTime = data.updatedAt || 0;
-        // Only accept if Firestore hasn't synced yet AND incomingTime is actually newer
-        if (!hasFirestoreSyncedRef.current && incomingTime > 0 && incomingTime > lastUpdatedAtRef.current) {
-          if (data.ownerConfig) {
-            const safeOwner = normalizeSecureOwnerConfig(data.ownerConfig);
-            setOwnerConfig(safeOwner);
+    const pullServerConfig = () => {
+      fetch('/api/config')
+        .then((res) => res.json())
+        .then((data) => {
+          const incomingTime = data.updatedAt || 0;
+          // Accept whenever server config is newer than current state
+          if (incomingTime > 0 && incomingTime > lastUpdatedAtRef.current) {
+            if (data.ownerConfig) {
+              const safeOwner = normalizeSecureOwnerConfig(data.ownerConfig);
+              setOwnerConfig(safeOwner);
+              try {
+                localStorage.setItem('app_owner_config', JSON.stringify(safeOwner));
+              } catch {}
+            }
+            if (data.modules && Array.isArray(data.modules) && data.modules.length > 0) {
+              const normalized = normalizeModulesForDirectChat(data.modules);
+              setModules(normalized);
+              try {
+                localStorage.setItem('app_modules', JSON.stringify(normalized));
+              } catch {}
+            }
+            lastUpdatedAtRef.current = incomingTime;
+            setLastUpdatedAt(incomingTime);
             try {
-              localStorage.setItem('app_owner_config', JSON.stringify(safeOwner));
+              localStorage.setItem('app_config_timestamp', String(incomingTime));
             } catch {}
           }
-          if (data.modules && Array.isArray(data.modules) && data.modules.length > 0) {
-            const normalized = normalizeModulesForDirectChat(data.modules);
-            setModules(normalized);
-            try {
-              localStorage.setItem('app_modules', JSON.stringify(normalized));
-            } catch {}
-          }
-          lastUpdatedAtRef.current = incomingTime;
-          setLastUpdatedAt(incomingTime);
-          try {
-            localStorage.setItem('app_config_timestamp', String(incomingTime));
-          } catch {}
-        }
-        setIsConfigLoaded(true);
-      })
-      .catch(err => {
-        console.warn("Failed to fetch live config from server:", err);
-        setIsConfigLoaded(true);
-      });
+          setIsConfigLoaded(true);
+        })
+        .catch((err) => {
+          console.warn('Failed to fetch live config from server:', err);
+          setIsConfigLoaded(true);
+        });
+    };
+
+    pullServerConfig();
+    const handleFocus = () => pullServerConfig();
+    window.addEventListener('focus', handleFocus);
+    return () => window.removeEventListener('focus', handleFocus);
   }, []);
 
   // Validate Firestore connection on startup & push member profile on first login, boot, update push, or reconnect
@@ -575,20 +582,46 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAdminView, user.isFirstTime, user.name, user.profileSyncVersion]);
 
-  // Real-time chat subscription: Super Profile sees ALL named members; auto-purges legacy unnamed/bot entries
+  // Real-time chat subscription: Super Profile sees ALL named members via IndexedDB + Firebase + instant SSE stream
   useEffect(() => {
     if (superProfile?.activated) {
       const unsub = subscribeToAllChatUsers(setFirestoreChatUsers);
       setMyChatStatus(null);
       purgeUnnamedBotVisitors({ ownerToken: superProfile.token }).catch(() => {});
-      if (superProfile.token) {
-        fetchChatUsersFromServerApi(superProfile.token).then(({ users: srvUsers }) => {
-          if (srvUsers.length > 0) {
-            setServerChatUsers(srvUsers);
-          }
-        });
+
+      const syncFromServer = () => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        if (superProfile.token) {
+          fetchChatUsersFromServerApi(superProfile.token).then(({ users: srvUsers }) => {
+            if (srvUsers.length > 0) {
+              setServerChatUsers(srvUsers);
+            }
+          });
+        }
+      };
+
+      syncFromServer();
+      const pollTimer = setInterval(syncFromServer, 4000);
+
+      let inboxEventSource: EventSource | null = null;
+      if (typeof window !== 'undefined' && typeof EventSource !== 'undefined') {
+        try {
+          inboxEventSource = new EventSource('/api/chat-inbox-stream');
+          inboxEventSource.onmessage = () => {
+            syncFromServer();
+          };
+        } catch {
+          inboxEventSource = null;
+        }
       }
-      return () => unsub();
+
+      return () => {
+        clearInterval(pollTimer);
+        if (inboxEventSource) {
+          inboxEventSource.close();
+        }
+        unsub();
+      };
     }
     setFirestoreChatUsers([]);
     setServerChatUsers([]);

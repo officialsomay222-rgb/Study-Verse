@@ -45,12 +45,25 @@ const CHAT_MEDIA_STORE_PATH = process.env.VERCEL
   ? path.join("/tmp", "chat_media_store.json")
   : path.join(process.cwd(), "chat_media_store.json");
 
+const CHAT_MESSAGES_STORE_PATH = process.env.VERCEL
+  ? path.join("/tmp", "chat_messages_store.json")
+  : path.join(process.cwd(), "chat_messages_store.json");
+
 interface StoredChatUser {
   userId: string;
   name: string;
   avatarUrl: string;
   createdAt: number;
   updatedAt: number;
+  lastMessageText?: string;
+  lastMessageAt?: number;
+  lastMessageSenderRole?: "user" | "admin";
+  unreadByAdmin?: number;
+  unreadByUser?: number;
+  adminLastReadAt?: number;
+  userLastReadAt?: number;
+  pinnedByAdmin?: boolean;
+  pinnedAt?: number;
   isOnline?: boolean;
   lastSeenAt?: number;
   lastLeftAt?: number;
@@ -249,6 +262,33 @@ function sanitizeStoredChatUsers(list: unknown): StoredChatUser[] {
         : {}),
       ...(sanitizeWallpaperValueForServer(item.wallpaperUrl)
         ? { wallpaperUrl: sanitizeWallpaperValueForServer(item.wallpaperUrl) }
+        : {}),
+      ...(sanitizeShortText(item.lastMessageText, 2000)
+        ? { lastMessageText: sanitizeShortText(item.lastMessageText, 2000) }
+        : {}),
+      ...(typeof item.lastMessageAt === "number" && item.lastMessageAt > 0
+        ? { lastMessageAt: item.lastMessageAt }
+        : {}),
+      ...(item.lastMessageSenderRole === "user" || item.lastMessageSenderRole === "admin"
+        ? { lastMessageSenderRole: item.lastMessageSenderRole }
+        : {}),
+      ...(clampSafeInt(item.unreadByAdmin, 9999) !== undefined
+        ? { unreadByAdmin: clampSafeInt(item.unreadByAdmin, 9999) }
+        : {}),
+      ...(clampSafeInt(item.unreadByUser, 9999) !== undefined
+        ? { unreadByUser: clampSafeInt(item.unreadByUser, 9999) }
+        : {}),
+      ...(typeof item.adminLastReadAt === "number" && item.adminLastReadAt >= 0
+        ? { adminLastReadAt: item.adminLastReadAt }
+        : {}),
+      ...(typeof item.userLastReadAt === "number" && item.userLastReadAt >= 0
+        ? { userLastReadAt: item.userLastReadAt }
+        : {}),
+      ...(typeof item.pinnedByAdmin === "boolean"
+        ? { pinnedByAdmin: item.pinnedByAdmin }
+        : {}),
+      ...(typeof item.pinnedAt === "number" && item.pinnedAt >= 0
+        ? { pinnedAt: item.pinnedAt }
         : {}),
     };
 
@@ -829,6 +869,477 @@ app.post("/api/chat-users/purge-unnamed", (req, res) => {
   writeStore(store);
 
   return res.json({ success: true, removedCount });
+});
+
+// =========================================================================
+// Server-Side Direct Chat Messages & Realtime Fallback Store
+// =========================================================================
+interface ServerChatMessage {
+  id: string;
+  senderRole: "user" | "admin";
+  senderName: string;
+  text: string;
+  createdAt: number;
+  mediaId?: string;
+  mediaType?: "image" | "video" | "audio" | "file";
+  mediaName?: string;
+  mediaMimeType?: string;
+  mediaSize?: number;
+  mediaUrl?: string;
+}
+
+const chatMessagesByChatId = new Map<string, ServerChatMessage[]>();
+
+function loadPersistedChatMessages(): void {
+  try {
+    if (fs.existsSync(CHAT_MESSAGES_STORE_PATH)) {
+      const raw = fs.readFileSync(CHAT_MESSAGES_STORE_PATH, "utf8");
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        for (const [chatId, list] of Object.entries(parsed)) {
+          if (/^[a-zA-Z0-9_-]{3,128}$/.test(chatId) && Array.isArray(list)) {
+            chatMessagesByChatId.set(chatId, list as ServerChatMessage[]);
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt messages store
+  }
+}
+
+function savePersistedChatMessages(): void {
+  try {
+    const obj: Record<string, ServerChatMessage[]> = {};
+    for (const [chatId, list] of chatMessagesByChatId.entries()) {
+      obj[chatId] = list.slice(-100);
+    }
+    fs.writeFileSync(CHAT_MESSAGES_STORE_PATH, JSON.stringify(obj), "utf8");
+  } catch {
+    // ignore write error
+  }
+}
+
+loadPersistedChatMessages();
+
+// =========================================================================
+// Ultra-Fast Real-Time SSE (Server-Sent Events) Hub for <10ms Chat Push
+// =========================================================================
+const chatStreamClientsByChatId = new Map<string, Set<express.Response>>();
+const inboxStreamClients = new Set<express.Response>();
+
+function broadcastChatStreamEvent(chatId: string, payload: Record<string, any>): void {
+  const dataStr = `data: ${JSON.stringify(payload)}\n\n`;
+  const threadClients = chatStreamClientsByChatId.get(chatId);
+  if (threadClients && threadClients.size > 0) {
+    for (const res of Array.from(threadClients)) {
+      try {
+        res.write(dataStr);
+      } catch {
+        threadClients.delete(res);
+      }
+    }
+  }
+  if (inboxStreamClients.size > 0) {
+    for (const res of Array.from(inboxStreamClients)) {
+      try {
+        res.write(dataStr);
+      } catch {
+        inboxStreamClients.delete(res);
+      }
+    }
+  }
+}
+
+app.get("/api/chat-stream/:chatId", (req, res) => {
+  const cleanId =
+    typeof req.params.chatId === "string" ? req.params.chatId.trim() : "";
+  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
+    return res.status(400).end();
+  }
+
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders?.();
+
+  let set = chatStreamClientsByChatId.get(cleanId);
+  if (!set) {
+    set = new Set();
+    chatStreamClientsByChatId.set(cleanId, set);
+  }
+  set.add(res);
+
+  // Send initial snapshot immediately upon connection
+  const msgs = (chatMessagesByChatId.get(cleanId) || []).slice(-100);
+  const store = readStore();
+  const userStatus =
+    (Array.isArray(store.chatUsers) ? store.chatUsers : []).find(
+      (u: StoredChatUser) => u.userId === cleanId
+    ) || null;
+  res.write(
+    `data: ${JSON.stringify({
+      type: "snapshot",
+      chatId: cleanId,
+      messages: msgs,
+      userStatus,
+    })}\n\n`
+  );
+
+  const keepAliveTimer = setInterval(() => {
+    try {
+      res.write(": ping\n\n");
+    } catch {
+      clearInterval(keepAliveTimer);
+    }
+  }, 20000);
+
+  req.on("close", () => {
+    clearInterval(keepAliveTimer);
+    const currentSet = chatStreamClientsByChatId.get(cleanId);
+    if (currentSet) {
+      currentSet.delete(res);
+      if (currentSet.size === 0) {
+        chatStreamClientsByChatId.delete(cleanId);
+      }
+    }
+  });
+});
+
+app.get("/api/chat-inbox-stream", (req, res) => {
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders?.();
+
+  inboxStreamClients.add(res);
+  res.write(`data: ${JSON.stringify({ type: "connected", ts: Date.now() })}\n\n`);
+
+  const keepAliveTimer = setInterval(() => {
+    try {
+      res.write(": ping\n\n");
+    } catch {
+      clearInterval(keepAliveTimer);
+    }
+  }, 20000);
+
+  req.on("close", () => {
+    clearInterval(keepAliveTimer);
+    inboxStreamClients.delete(res);
+  });
+});
+
+app.get("/api/chat-users/status/:userId", (req, res) => {
+  const cleanId =
+    typeof req.params.userId === "string" ? req.params.userId.trim() : "";
+  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
+    return res.status(400).json({ error: "Invalid userId" });
+  }
+  const store = readStore();
+  const found =
+    (Array.isArray(store.chatUsers) ? store.chatUsers : []).find(
+      (u: StoredChatUser) => u.userId === cleanId
+    ) || null;
+  return res.json({ success: true, user: found });
+});
+
+app.post("/api/chat-users/read", (req, res) => {
+  const { chatId, readerRole, latestPeerMessageAt } = req.body || {};
+  const cleanId = typeof chatId === "string" ? chatId.trim() : "";
+  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
+    return res.status(400).json({ error: "Invalid chatId" });
+  }
+  const store = readStore();
+  const list: StoredChatUser[] = Array.isArray(store.chatUsers)
+    ? store.chatUsers
+    : [];
+  const idx = list.findIndex((u) => u.userId === cleanId);
+  if (idx >= 0) {
+    const prev = list[idx];
+    const watermark = Math.max(
+      Date.now(),
+      typeof latestPeerMessageAt === "number" ? latestPeerMessageAt : 0
+    );
+    if (readerRole === "admin") {
+      list[idx] = {
+        ...prev,
+        unreadByAdmin: 0,
+        adminLastReadAt: Math.max(prev.adminLastReadAt || 0, watermark),
+      };
+    } else {
+      list[idx] = {
+        ...prev,
+        unreadByUser: 0,
+        userLastReadAt: Math.max(prev.userLastReadAt || 0, watermark),
+      };
+    }
+    store.chatUsers = list;
+    writeStore(store);
+    broadcastChatStreamEvent(cleanId, {
+      type: "status",
+      chatId: cleanId,
+      userStatus: list[idx],
+    });
+  }
+  return res.json({ success: true });
+});
+
+app.post("/api/chat-users/meta", (req, res) => {
+  const { chatId, pinnedByAdmin, wallpaperUrl, fallbackName, avatarUrl } =
+    req.body || {};
+  const cleanId = typeof chatId === "string" ? chatId.trim() : "";
+  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
+    return res.status(400).json({ error: "Invalid chatId" });
+  }
+  const now = Date.now();
+  const store = readStore();
+  const list: StoredChatUser[] = Array.isArray(store.chatUsers)
+    ? store.chatUsers
+    : [];
+  const idx = list.findIndex((u) => u.userId === cleanId);
+  let updatedEntry: StoredChatUser;
+  if (idx >= 0) {
+    const prev = list[idx];
+    updatedEntry = {
+      ...prev,
+      updatedAt: now,
+      ...(typeof pinnedByAdmin === "boolean"
+        ? {
+            pinnedByAdmin,
+            pinnedAt: pinnedByAdmin ? now : 0,
+          }
+        : {}),
+      ...(typeof wallpaperUrl === "string"
+        ? { wallpaperUrl: sanitizeWallpaperValueForServer(wallpaperUrl) }
+        : {}),
+    };
+    list[idx] = updatedEntry;
+  } else {
+    const safeName =
+      sanitizeChatDisplayName(fallbackName) || `Account ${cleanId.slice(-5)}`;
+    updatedEntry = {
+      userId: cleanId,
+      name: safeName,
+      avatarUrl: sanitizeAvatarUrlForServer(avatarUrl),
+      hasSetName: true,
+      createdAt: now,
+      updatedAt: now,
+      ...(typeof pinnedByAdmin === "boolean"
+        ? { pinnedByAdmin, pinnedAt: pinnedByAdmin ? now : 0 }
+        : {}),
+      ...(typeof wallpaperUrl === "string"
+        ? { wallpaperUrl: sanitizeWallpaperValueForServer(wallpaperUrl) }
+        : {}),
+    };
+    list.unshift(updatedEntry);
+  }
+  store.chatUsers = list;
+  writeStore(store);
+  broadcastChatStreamEvent(cleanId, {
+    type: "status",
+    chatId: cleanId,
+    userStatus: updatedEntry,
+  });
+  return res.json({ success: true });
+});
+
+app.get("/api/chat-messages/:chatId", (req, res) => {
+  const cleanId =
+    typeof req.params.chatId === "string" ? req.params.chatId.trim() : "";
+  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
+    return res.status(400).json({ error: "Invalid chatId" });
+  }
+  const msgs = (chatMessagesByChatId.get(cleanId) || []).slice(-100);
+  const store = readStore();
+  const userStatus =
+    (Array.isArray(store.chatUsers) ? store.chatUsers : []).find(
+      (u: StoredChatUser) => u.userId === cleanId
+    ) || null;
+  return res.json({
+    success: true,
+    messages: msgs,
+    userStatus,
+  });
+});
+
+app.post("/api/chat-messages/:chatId", (req, res) => {
+  const cleanId =
+    typeof req.params.chatId === "string" ? req.params.chatId.trim() : "";
+  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
+    return res.status(400).json({ error: "Invalid chatId" });
+  }
+  const { message, userFallbackProfile } = req.body || {};
+  if (!message || typeof message.id !== "string") {
+    return res.status(400).json({ error: "Invalid message payload" });
+  }
+
+  const now = Date.now();
+  const cleanRole: "user" | "admin" =
+    message.senderRole === "admin" ? "admin" : "user";
+  const cleanSenderName =
+    sanitizeChatDisplayName(message.senderName) ||
+    (cleanRole === "admin" ? "Owner" : "Student");
+  const cleanText = sanitizeShortText(message.text, 2000);
+  if (!cleanText && !message.mediaId) {
+    return res.status(400).json({ error: "Empty message" });
+  }
+
+  const msgObj: ServerChatMessage = {
+    id: sanitizeShortText(message.id, 128),
+    senderRole: cleanRole,
+    senderName: cleanSenderName,
+    text: cleanText || "Attachment",
+    createdAt:
+      typeof message.createdAt === "number" && message.createdAt > 0
+        ? message.createdAt
+        : now,
+  };
+
+  if (typeof message.mediaId === "string" && message.mediaId.trim()) {
+    msgObj.mediaId = sanitizeShortText(message.mediaId, 128);
+    msgObj.mediaType =
+      message.mediaType === "image" ||
+      message.mediaType === "video" ||
+      message.mediaType === "audio" ||
+      message.mediaType === "file"
+        ? message.mediaType
+        : "file";
+    msgObj.mediaName = sanitizeShortText(message.mediaName || "attachment", 160);
+    msgObj.mediaMimeType = sanitizeShortText(
+      message.mediaMimeType || "application/octet-stream",
+      100
+    );
+    msgObj.mediaSize = clampSafeInt(message.mediaSize, 25_000_000) || 0;
+    if (
+      typeof message.mediaUrl === "string" &&
+      message.mediaUrl.length > 0 &&
+      message.mediaUrl.length <= 700_000
+    ) {
+      msgObj.mediaUrl = message.mediaUrl;
+    }
+  }
+
+  const existingMsgs = chatMessagesByChatId.get(cleanId) || [];
+  if (!existingMsgs.some((m) => m.id === msgObj.id)) {
+    existingMsgs.push(msgObj);
+    existingMsgs.sort((a, b) => a.createdAt - b.createdAt);
+    chatMessagesByChatId.set(cleanId, existingMsgs.slice(-100));
+    savePersistedChatMessages();
+  }
+
+  // Also update user inbox entry in store.chatUsers
+  const store = readStore();
+  const list: StoredChatUser[] = Array.isArray(store.chatUsers)
+    ? store.chatUsers
+    : [];
+  const idx = list.findIndex((u) => u.userId === cleanId);
+  let updatedUserEntry: StoredChatUser;
+  if (idx >= 0) {
+    const prev = list[idx];
+    updatedUserEntry = {
+      ...prev,
+      updatedAt: msgObj.createdAt,
+      lastMessageText: msgObj.text,
+      lastMessageAt: msgObj.createdAt,
+      lastMessageSenderRole: cleanRole,
+      unreadByAdmin:
+        cleanRole === "user"
+          ? Math.min(9999, (prev.unreadByAdmin || 0) + 1)
+          : 0,
+      unreadByUser:
+        cleanRole === "admin"
+          ? Math.min(9999, (prev.unreadByUser || 0) + 1)
+          : 0,
+      ...(cleanRole === "admin"
+        ? { adminLastReadAt: msgObj.createdAt }
+        : { userLastReadAt: msgObj.createdAt }),
+    };
+    list[idx] = updatedUserEntry;
+  } else {
+    const fallbackName =
+      sanitizeChatDisplayName(userFallbackProfile?.name) ||
+      (cleanRole === "user" ? cleanSenderName : `Account ${cleanId.slice(-5)}`);
+    updatedUserEntry = {
+      userId: cleanId,
+      name: fallbackName,
+      avatarUrl: sanitizeAvatarUrlForServer(userFallbackProfile?.avatarUrl),
+      hasSetName: true,
+      createdAt:
+        typeof userFallbackProfile?.createdAt === "number" &&
+        userFallbackProfile.createdAt > 0
+          ? userFallbackProfile.createdAt
+          : msgObj.createdAt,
+      updatedAt: msgObj.createdAt,
+      lastMessageText: msgObj.text,
+      lastMessageAt: msgObj.createdAt,
+      lastMessageSenderRole: cleanRole,
+      unreadByAdmin: cleanRole === "user" ? 1 : 0,
+      unreadByUser: cleanRole === "admin" ? 1 : 0,
+      ...(cleanRole === "admin"
+        ? { adminLastReadAt: msgObj.createdAt }
+        : { userLastReadAt: msgObj.createdAt }),
+    };
+    list.unshift(updatedUserEntry);
+  }
+  store.chatUsers = list;
+  writeStore(store);
+
+  broadcastChatStreamEvent(cleanId, {
+    type: "message",
+    chatId: cleanId,
+    message: msgObj,
+    userStatus: updatedUserEntry,
+  });
+
+  return res.json({ success: true, message: msgObj });
+});
+
+app.delete("/api/chat-messages/:chatId", (req, res) => {
+  const cleanId =
+    typeof req.params.chatId === "string" ? req.params.chatId.trim() : "";
+  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
+    return res.status(400).json({ error: "Invalid chatId" });
+  }
+  const mode = req.query.mode === "admin_delete" ? "admin_delete" : "sender_clear";
+  chatMessagesByChatId.delete(cleanId);
+  savePersistedChatMessages();
+
+  const store = readStore();
+  const list: StoredChatUser[] = Array.isArray(store.chatUsers)
+    ? store.chatUsers
+    : [];
+  let updatedUserEntry: StoredChatUser | null = null;
+  if (mode === "admin_delete") {
+    store.chatUsers = list.filter((u) => u.userId !== cleanId);
+  } else {
+    const idx = list.findIndex((u) => u.userId === cleanId);
+    if (idx >= 0) {
+      const prev = list[idx];
+      delete prev.lastMessageText;
+      delete prev.lastMessageAt;
+      delete prev.lastMessageSenderRole;
+      prev.unreadByAdmin = 0;
+      prev.unreadByUser = 0;
+      prev.adminLastReadAt = 0;
+      prev.userLastReadAt = 0;
+      prev.updatedAt = Date.now();
+      list[idx] = prev;
+      updatedUserEntry = prev;
+    }
+    store.chatUsers = list;
+  }
+  writeStore(store);
+
+  broadcastChatStreamEvent(cleanId, {
+    type: "cleared",
+    chatId: cleanId,
+    mode,
+    userStatus: updatedUserEntry,
+  });
+
+  return res.json({ success: true });
 });
 
 // =========================================================================

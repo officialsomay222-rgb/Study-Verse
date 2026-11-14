@@ -1,5 +1,4 @@
 import {
-  syncVisitorTelemetryToFirestore,
   getOrCreateDeviceUserId,
   hasCompletedFinalSyncEpoch,
   isValidRealDisplayName,
@@ -236,21 +235,4 @@ export function trackVisitorEvent(
   };
 
   postBeaconTelemetry(serverPayload, event === 'leave');
-
-  syncVisitorTelemetryToFirestore({
-    userId: uid,
-    fallbackName: cleanName,
-    avatarUrl: user.avatarUrl || '',
-    hasSetName: true,
-    isOnline: event !== 'leave',
-    lastSeenAt: now,
-    ...(event === 'leave' ? { lastLeftAt: now, lastSessionDurationSec: sessionDurationSec } : {}),
-    visitCount: Math.max(1, stats.visitCount),
-    totalTimeSpentSec: stats.totalTimeSpentSec,
-    deviceLabel: device.deviceLabel,
-    timezone: device.timezone,
-    screenSize: device.screenSize,
-    lastAction: actionText,
-    createdAt: user.createdAt || now,
-  }).catch(() => {});
 }

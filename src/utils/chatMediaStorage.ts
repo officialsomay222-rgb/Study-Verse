@@ -1233,19 +1233,11 @@ export async function prepareAndStoreChatMedia(
       const serverOk = await uploadBinaryToServer(record, payloadBlob).catch(
         () => false
       );
+      if (serverOk) {
+        return true;
+      }
 
       if (!isFullyInlined && payloadBlob.size <= FIRESTORE_CHUNK_MAX_BINARY_BYTES) {
-        if (serverOk) {
-          // Back up to Firestore chunks asynchronously after binary upload finishes (0 contention!)
-          void uploadFirestoreMediaChunks(
-            chatId,
-            mediaId,
-            payloadBlob,
-            cleanMime,
-            now
-          ).catch(() => 0);
-          return true;
-        }
         const chunks = await uploadFirestoreMediaChunks(
           chatId,
           mediaId,
@@ -1256,7 +1248,7 @@ export async function prepareAndStoreChatMedia(
         return chunks > 0;
       }
 
-      return serverOk || isFullyInlined;
+      return isFullyInlined;
     })()
       .catch(() => isFullyInlined)
       .finally(() => {
