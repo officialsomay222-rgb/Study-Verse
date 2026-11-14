@@ -8,7 +8,9 @@ interface OwnerTabProps {
   ownerConfig: OwnerConfig;
   isDark: boolean;
   themeId?: ThemeId;
+  canUseDirectChat?: boolean;
   onContactOwner?: () => void;
+  onOpenTeamChatAuth?: () => void;
   onExploreModules?: () => void;
 }
 
@@ -16,7 +18,9 @@ export const OwnerTab: React.FC<OwnerTabProps> = ({
   ownerConfig,
   isDark,
   themeId,
+  canUseDirectChat = true,
   onContactOwner,
+  onOpenTeamChatAuth,
   onExploreModules,
 }) => {
   useParallaxGpuCleanup('.parallax-float-hero, .parallax-float-badge');
@@ -104,17 +108,33 @@ export const OwnerTab: React.FC<OwnerTabProps> = ({
           >
             <Send size={14} /> Explore Modules
           </button>
-          <button
-            type="button"
-            onClick={onContactOwner}
-            className={`flex-1 font-bold py-3.5 px-4 rounded-xl text-xs spring-interactive flex items-center justify-center gap-2 liquid-glass-surface liquid-specular-rim cursor-pointer ${
-              isDark 
-                ? 'bg-gradient-to-b from-white/[0.12] to-white/[0.04] hover:from-white/[0.18] text-white border border-white/15 shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.25)]' 
-                : 'bg-white/90 hover:bg-white text-gray-900 border border-white shadow-sm'
-            }`}
-          >
-            <MessageSquare size={14} /> Direct Chat
-          </button>
+          {canUseDirectChat ? (
+            <button
+              type="button"
+              onClick={onContactOwner}
+              className={`flex-1 font-bold py-3.5 px-4 rounded-xl text-xs spring-interactive flex items-center justify-center gap-2 liquid-glass-surface liquid-specular-rim cursor-pointer ${
+                isDark 
+                  ? 'bg-gradient-to-b from-white/[0.12] to-white/[0.04] hover:from-white/[0.18] text-white border border-white/15 shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.25)]' 
+                  : 'bg-white/90 hover:bg-white text-gray-900 border border-white shadow-sm'
+              }`}
+            >
+              <MessageSquare size={14} /> Direct Chat
+            </button>
+          ) : (
+            onOpenTeamChatAuth && (
+              <button
+                type="button"
+                onClick={onOpenTeamChatAuth}
+                className={`flex-1 font-bold py-3.5 px-4 rounded-xl text-xs spring-interactive flex items-center justify-center gap-2 liquid-glass-surface liquid-specular-rim cursor-pointer ${
+                  isDark 
+                    ? 'bg-gradient-to-b from-white/[0.12] to-white/[0.04] hover:from-white/[0.18] text-indigo-200 border border-indigo-400/25 shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.25)]' 
+                    : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 shadow-sm'
+                }`}
+              >
+                <MessageSquare size={14} /> Admin Contact
+              </button>
+            )
+          )}
         </div>
       </div>
     </main>

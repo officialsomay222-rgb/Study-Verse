@@ -67,6 +67,24 @@
   ],
   "chatUsers": [
     {
+      "userId": "u_mwfxn44s_vt2kvv",
+      "name": "King",
+      "avatarUrl": "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80",
+      "createdAt": 1794632143276,
+      "updatedAt": 1794632337216,
+      "isOnline": true,
+      "lastSeenAt": 1794632337216,
+      "lastLeftAt": 1794632227334,
+      "visitCount": 3,
+      "totalTimeSpentSec": 20,
+      "lastSessionDurationSec": 0,
+      "deviceLabel": "Android · Chrome",
+      "timezone": "Asia/Calcutta",
+      "screenSize": "393x672",
+      "lastAction": "Opened Direct Chat",
+      "hasSetName": true
+    },
+    {
       "userId": "u_mwe5li5h_gwqcfe",
       "name": "Hui",
       "avatarUrl": "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80",
@@ -82,7 +100,11 @@
       "timezone": "Asia/Calcutta",
       "screenSize": "384x350",
       "lastAction": "Left Site",
-      "hasSetName": true
+      "hasSetName": true,
+      "lastMessageText": "Hi",
+      "lastMessageAt": 1794631114002,
+      "lastMessageSenderRole": "user",
+      "unreadByAdmin": 2
     }
   ]
 }

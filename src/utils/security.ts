@@ -280,7 +280,9 @@ interface LockoutRecord {
 
 const LOCKOUT_PREFIX = 'studyverse_auth_lock_v1_';
 
-export function getLockoutRemainingMs(scope: 'admin' | 'super_profile'): number {
+export type AuthLockoutScope = 'admin' | 'super_profile' | 'team_chat_access';
+
+export function getLockoutRemainingMs(scope: AuthLockoutScope): number {
   try {
     const raw = localStorage.getItem(`${LOCKOUT_PREFIX}${scope}`);
     if (!raw) return 0;
@@ -292,7 +294,7 @@ export function getLockoutRemainingMs(scope: 'admin' | 'super_profile'): number 
   }
 }
 
-export function recordAuthFailure(scope: 'admin' | 'super_profile'): {
+export function recordAuthFailure(scope: AuthLockoutScope): {
   failures: number;
   lockedUntil: number;
 } {
@@ -326,7 +328,7 @@ export function recordAuthFailure(scope: 'admin' | 'super_profile'): {
   return { failures, lockedUntil };
 }
 
-export function clearAuthFailures(scope: 'admin' | 'super_profile'): void {
+export function clearAuthFailures(scope: AuthLockoutScope): void {
   try {
     localStorage.removeItem(`${LOCKOUT_PREFIX}${scope}`);
   } catch {

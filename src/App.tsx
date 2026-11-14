@@ -8,6 +8,7 @@ import {
   GlassSettings,
   DEFAULT_GLASS_SETTINGS,
   SuperProfileState,
+  TeamChatAccessState,
   ChatUserProfile,
 } from './types';
 import { INITIAL_MODULES, DEFAULT_OWNER, DEFAULT_USER } from './data';
@@ -27,19 +28,19 @@ import {
   subscribeToGlobalConfig,
   saveGlobalConfigToFirestore,
   getOrCreateDeviceUserId,
+  getTeamAdminChatId,
   syncChatUserProfile,
   ensureChatUserSynced,
   CURRENT_PROFILE_SYNC_VERSION,
   hasCompletedFinalSyncEpoch,
   markFinalSyncEpochCompleted,
   isValidRealDisplayName,
+  isAuthorizedDirectChatUser,
   subscribeToAllChatUsers,
   subscribeToUserChatStatus,
   testFirestoreConnection,
   fetchChatUsersFromServerApi,
   mergeChatUserLists,
-  backfillMissingUsersToFirestore,
-  purgeUnnamedBotVisitors,
 } from './firebase';
 import { releaseGpuLayers, activateGpuLayers } from './utils/gpuLayerManager';
 import { markLanded, setDoomLoadingActive, purgeHeavyCache } from './utils/dynamicCache';
@@ -143,9 +144,23 @@ export default function App() {
     }
     return null;
   });
+  const [teamChatAccess, setTeamChatAccess] = useState<TeamChatAccessState | null>(() => {
+    try {
+      const saved = localStorage.getItem('studyverse_team_chat_access_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && parsed.activated && parsed.chatId) return parsed;
+      }
+    } catch (e) {
+      console.warn('Error parsing team chat access state', e);
+    }
+    return null;
+  });
   const [isSuperProfileModalOpen, setIsSuperProfileModalOpen] = useState<boolean>(false);
+  const [superProfileModalMode, setSuperProfileModalMode] = useState<'owner' | 'team_chat'>('owner');
   const [firestoreChatUsers, setFirestoreChatUsers] = useState<ChatUserProfile[]>([]);
   const [serverChatUsers, setServerChatUsers] = useState<ChatUserProfile[]>([]);
+  const [serverInboxAuthExpired, setServerInboxAuthExpired] = useState<boolean>(false);
   const [myChatStatus, setMyChatStatus] = useState<ChatUserProfile | null>(null);
 
   const chatUsers = useMemo(
@@ -509,6 +524,7 @@ export default function App() {
   const pushMemberProfile = (target: UserConfig, force = false) => {
     if (isAutomatedVisitor() || !hasCompletedNameGate(target)) return;
     const uid = getOrCreateDeviceUserId(target.userId);
+    if (!isAuthorizedDirectChatUser(uid)) return;
     const effectiveName = (target.name || '').trim().replace(/\s+/g, ' ');
     if (!isValidRealDisplayName(effectiveName)) return;
 
@@ -554,21 +570,95 @@ export default function App() {
     };
   }, []);
 
-  // Trace arrival & leave telemetry ONLY AFTER user has completed mandatory Name & ID Sync (never logs unnamed bots)
+  // Re-validate Listed Admin one-time access against Firestore-synced teamMembers
   useEffect(() => {
-    if (isAdminView || isAutomatedVisitor() || !hasCompletedNameGate(user)) {
+    if (!hasFirestoreSyncedRef.current || !teamChatAccess?.activated) return;
+    const list = Array.isArray(ownerConfig.teamMembers) ? ownerConfig.teamMembers : [];
+    const matched = list.find(
+      (m) =>
+        m.id === teamChatAccess.memberId ||
+        m.userId.toLowerCase() === teamChatAccess.userId.toLowerCase()
+    );
+    if (!matched || matched.active === false) {
+      setTeamChatAccess(null);
+      try {
+        localStorage.removeItem('studyverse_team_chat_access_v1');
+      } catch {}
       return;
     }
-    trackVisitorEvent('enter', latestUserRef.current, 'Entered Site');
+    const nextChatId = getTeamAdminChatId(matched.userId);
+    if (matched.name !== teamChatAccess.name || nextChatId !== teamChatAccess.chatId) {
+      const updated: TeamChatAccessState = {
+        ...teamChatAccess,
+        name: matched.name || matched.userId,
+        chatId: nextChatId,
+      };
+      setTeamChatAccess(updated);
+      try {
+        localStorage.setItem('studyverse_team_chat_access_v1', JSON.stringify(updated));
+      } catch {}
+    }
+  }, [ownerConfig.teamMembers, teamChatAccess]);
+
+  const authorizedAdminChatIds = useMemo(
+    () =>
+      (Array.isArray(ownerConfig.teamMembers) ? ownerConfig.teamMembers : [])
+        .map((m) => getTeamAdminChatId(m.userId))
+        .filter(Boolean),
+    [ownerConfig.teamMembers]
+  );
+
+  const effectiveChatUserId = useMemo(
+    () =>
+      teamChatAccess?.activated && teamChatAccess.chatId
+        ? teamChatAccess.chatId
+        : getOrCreateDeviceUserId(user.userId),
+    [teamChatAccess?.activated, teamChatAccess?.chatId, user.userId]
+  );
+
+  // Sync profile + arrival/leave for authorized chat participants (u_mwezhuoi_khdot8 or verified Listed Admin)
+  useEffect(() => {
+    if (!teamChatAccess?.activated || !teamChatAccess.chatId) return;
+    syncChatUserProfile({
+      userId: teamChatAccess.chatId,
+      name: teamChatAccess.name || teamChatAccess.userId,
+      avatarUrl: user.avatarUrl || '',
+      isFirstTime: false,
+      createdAt: teamChatAccess.activatedAt || Date.now(),
+      profileSyncVersion: CURRENT_PROFILE_SYNC_VERSION,
+    }).catch(() => false);
+  }, [teamChatAccess?.activated, teamChatAccess?.chatId, teamChatAccess?.name, teamChatAccess?.userId, teamChatAccess?.activatedAt, user.avatarUrl]);
+
+  // Trace arrival & leave telemetry ONLY for authorized chat participants
+  useEffect(() => {
+    const uid = effectiveChatUserId;
+    const effectiveUser: UserConfig = teamChatAccess?.activated
+      ? {
+          ...user,
+          userId: uid,
+          name: teamChatAccess.name || user.name,
+          isFirstTime: false,
+        }
+      : latestUserRef.current;
+
+    if (
+      isAdminView ||
+      isAutomatedVisitor() ||
+      (!teamChatAccess?.activated && !hasCompletedNameGate(user)) ||
+      !isAuthorizedDirectChatUser(uid)
+    ) {
+      return;
+    }
+    trackVisitorEvent('enter', effectiveUser, 'Entered Site');
 
     const handleLeave = () => {
-      trackVisitorEvent('leave', latestUserRef.current, 'Left Site');
+      trackVisitorEvent('leave', effectiveUser, 'Left Site');
     };
     const handleVisibility = () => {
       if (document.visibilityState === 'hidden') {
-        trackVisitorEvent('leave', latestUserRef.current, 'Left Site');
+        trackVisitorEvent('leave', effectiveUser, 'Left Site');
       } else {
-        trackVisitorEvent('enter', latestUserRef.current, 'Returned to Site');
+        trackVisitorEvent('enter', effectiveUser, 'Returned to Site');
       }
     };
 
@@ -581,37 +671,52 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibility);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAdminView, user.isFirstTime, user.name, user.profileSyncVersion]);
+  }, [isAdminView, effectiveChatUserId, user.userId, user.isFirstTime, user.name, user.profileSyncVersion, teamChatAccess?.activated, teamChatAccess?.name]);
 
-  // Real-time chat subscription: Super Profile sees ALL named members via IndexedDB + Firebase + instant SSE stream
+  // Real-time chat subscription: Super Profile sees u_mwezhuoi_khdot8 + Listed Admins; Verified participants watch their own status
   useEffect(() => {
     if (superProfile?.activated) {
-      const unsub = subscribeToAllChatUsers(setFirestoreChatUsers);
+      const unsub = subscribeToAllChatUsers(setFirestoreChatUsers, undefined, authorizedAdminChatIds);
       setMyChatStatus(null);
-      purgeUnnamedBotVisitors({ ownerToken: superProfile.token }).catch(() => {});
 
       const syncFromServer = () => {
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-        if (superProfile.token) {
-          fetchChatUsersFromServerApi(superProfile.token).then(({ users: srvUsers }) => {
-            if (srvUsers.length > 0) {
-              setServerChatUsers(srvUsers);
-            }
-          });
+        if (!superProfile.token) {
+          setServerInboxAuthExpired(true);
+          return;
         }
+        fetchChatUsersFromServerApi(superProfile.token).then(({ users: srvUsers, authExpired }) => {
+          setServerInboxAuthExpired(authExpired);
+          if (!authExpired) {
+            setServerChatUsers(srvUsers);
+          }
+        });
       };
 
       syncFromServer();
-      const pollTimer = setInterval(syncFromServer, 4000);
+      const pollTimer = setInterval(syncFromServer, 5000);
 
       let inboxEventSource: EventSource | null = null;
-      if (typeof window !== 'undefined' && typeof EventSource !== 'undefined') {
+      let reconnectTimer: number | null = null;
+      let isDisposed = false;
+
+      const connectInboxSse = () => {
+        if (isDisposed || typeof window === 'undefined' || typeof EventSource === 'undefined') {
+          return;
+        }
         try {
+          if (inboxEventSource) {
+            inboxEventSource.close();
+          }
           inboxEventSource = new EventSource(apiUrl('/api/chat-inbox-stream'));
           inboxEventSource.onmessage = (evt) => {
             try {
               const payload = JSON.parse(evt.data);
-              if (payload?.userStatus && typeof payload.userStatus.userId === 'string') {
+              if (
+                payload?.userStatus &&
+                typeof payload.userStatus.userId === 'string' &&
+                isAuthorizedDirectChatUser(payload.userStatus.userId)
+              ) {
                 const incomingUser = payload.userStatus as ChatUserProfile;
                 setServerChatUsers((prev) => mergeChatUserLists([incomingUser], prev));
               }
@@ -620,13 +725,45 @@ export default function App() {
             }
             syncFromServer();
           };
+          inboxEventSource.onerror = () => {
+            if (
+              inboxEventSource &&
+              inboxEventSource.readyState === EventSource.CLOSED &&
+              !isDisposed
+            ) {
+              if (reconnectTimer === null) {
+                reconnectTimer = window.setTimeout(() => {
+                  reconnectTimer = null;
+                  connectInboxSse();
+                }, 3000);
+              }
+            }
+          };
         } catch {
           inboxEventSource = null;
         }
-      }
+      };
+
+      connectInboxSse();
+
+      const handleWakeup = () => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+          syncFromServer();
+        }
+      };
+      window.addEventListener('focus', handleWakeup);
+      window.addEventListener('online', handleWakeup);
+      document.addEventListener('visibilitychange', handleWakeup);
 
       return () => {
+        isDisposed = true;
         clearInterval(pollTimer);
+        if (reconnectTimer !== null) {
+          window.clearTimeout(reconnectTimer);
+        }
+        window.removeEventListener('focus', handleWakeup);
+        window.removeEventListener('online', handleWakeup);
+        document.removeEventListener('visibilitychange', handleWakeup);
         if (inboxEventSource) {
           inboxEventSource.close();
         }
@@ -635,21 +772,29 @@ export default function App() {
     }
     setFirestoreChatUsers([]);
     setServerChatUsers([]);
-    const uid = user.userId || getOrCreateDeviceUserId();
+    setServerInboxAuthExpired(false);
+    const uid = effectiveChatUserId;
+    if (!isAuthorizedDirectChatUser(uid)) {
+      setMyChatStatus(null);
+      return;
+    }
     const unsub = subscribeToUserChatStatus(uid, setMyChatStatus);
     return () => unsub();
-  }, [superProfile?.activated, superProfile?.token, user.userId]);
+  }, [superProfile?.activated, superProfile?.token, effectiveChatUserId, authorizedAdminChatIds]);
 
-  // Lazily ensure any server-registered member also exists in Firestore /chat_users
-  useEffect(() => {
-    if (!superProfile?.activated || serverChatUsers.length === 0) return;
-    const existingIds = new Set(firestoreChatUsers.map((u) => u.userId));
-    backfillMissingUsersToFirestore(serverChatUsers, existingIds);
-  }, [superProfile?.activated, serverChatUsers, firestoreChatUsers]);
+  const canAccessDirectChat = useMemo(() => {
+    return (
+      Boolean(superProfile?.activated) ||
+      Boolean(teamChatAccess?.activated) ||
+      isAuthorizedDirectChatUser(effectiveChatUserId)
+    );
+  }, [superProfile?.activated, teamChatAccess?.activated, effectiveChatUserId]);
 
   const unreadChatCount = superProfile?.activated
     ? chatUsers.reduce((sum, u) => sum + (u.unreadByAdmin || 0), 0)
-    : myChatStatus?.unreadByUser || 0;
+    : canAccessDirectChat
+    ? myChatStatus?.unreadByUser || 0
+    : 0;
 
   // Name setup modal state (strictly enforced once until a >2-letter real name is saved)
   const mustCompleteNameSetup =
@@ -767,6 +912,35 @@ export default function App() {
     try {
       localStorage.removeItem('studyverse_super_profile_v1');
     } catch {}
+  };
+
+  const handleActivateTeamChat = (next: TeamChatAccessState) => {
+    setTeamChatAccess(next);
+    try {
+      localStorage.setItem('studyverse_team_chat_access_v1', JSON.stringify(next));
+    } catch {}
+  };
+
+  const handleDeactivateTeamChat = () => {
+    setTeamChatAccess(null);
+    try {
+      localStorage.removeItem('studyverse_team_chat_access_v1');
+    } catch {}
+  };
+
+  const openChatModuleForVerified = () => {
+    const chatMod =
+      modules.find(
+        (m) =>
+          m.id === 1 ||
+          m.iconName === 'MessageCircle' ||
+          m.name.toLowerCase().includes('direct chat')
+      ) || modules[0];
+    if (chatMod) {
+      releaseGpuLayers();
+      setActiveTab('home');
+      setActiveChatModule(chatMod);
+    }
   };
 
   const handleSaveOwnerConfig = async (newConfig: OwnerConfig) => {
@@ -956,6 +1130,8 @@ export default function App() {
           onSaveOwnerConfig={handleSaveOwnerConfig}
           isSuperProfile={Boolean(superProfile?.activated)}
           superProfileToken={superProfile?.token}
+          teamChatAccess={teamChatAccess}
+          serverAuthExpired={serverInboxAuthExpired}
           chatUsers={chatUsers}
           myChatStatus={myChatStatus}
           glassSettings={glassSettings}
@@ -978,7 +1154,14 @@ export default function App() {
           isDark={isDark}
           onClose={() => setActiveChatModule(null)}
           onOpenNameModal={() => setIsNameModalOpen(true)}
-          onOpenSuperProfile={() => setIsSuperProfileModalOpen(true)}
+          onOpenSuperProfile={() => {
+            setSuperProfileModalMode('owner');
+            setIsSuperProfileModalOpen(true);
+          }}
+          onOpenTeamChatAuth={() => {
+            setSuperProfileModalMode('team_chat');
+            setIsSuperProfileModalOpen(true);
+          }}
         />
 
         <NameSetupModal
@@ -995,13 +1178,19 @@ export default function App() {
 
         <SuperProfileModal
           isOpen={isSuperProfileModalOpen}
+          initialMode={superProfileModalMode}
           ownerConfig={ownerConfig}
           superProfile={superProfile}
+          teamChatAccess={teamChatAccess}
+          userAvatarUrl={user.avatarUrl}
           isDark={isDark}
           onClose={() => setIsSuperProfileModalOpen(false)}
           onActivate={handleActivateSuperProfile}
           onDeactivate={handleDeactivateSuperProfile}
+          onActivateTeamChat={handleActivateTeamChat}
+          onDeactivateTeamChat={handleDeactivateTeamChat}
           onOpenAdminInbox={() => setIsSuperProfileModalOpen(false)}
+          onOpenDirectChat={() => setIsSuperProfileModalOpen(false)}
         />
       </>
     );
@@ -1084,11 +1273,17 @@ export default function App() {
               themeId={themeId}
               isUltraLite={Boolean(glassSettings.lowEndPerformanceMode)}
               glassSettings={glassSettings}
+              canUseDirectChat={canAccessDirectChat}
               onOpenDirectChat={(mod) => {
+                if (!canAccessDirectChat) return;
                 releaseGpuLayers();
                 setActiveChatModule(mod);
               }}
-              onTrackAction={(label) => trackVisitorEvent('action', latestUserRef.current, label)}
+              onTrackAction={(label) => {
+                if (isAuthorizedDirectChatUser(effectiveChatUserId)) {
+                  trackVisitorEvent('action', latestUserRef.current, label);
+                }
+              }}
               unreadChatCount={unreadChatCount}
             />
           </div>
@@ -1098,19 +1293,15 @@ export default function App() {
               ownerConfig={ownerConfig}
               isDark={isDark}
               themeId={themeId}
+              canUseDirectChat={canAccessDirectChat}
               onExploreModules={() => handleTabChange('home')}
               onContactOwner={() => {
-                const chatMod =
-                  modules.find(
-                    (m) =>
-                      m.id === 1 ||
-                      m.iconName === 'MessageCircle' ||
-                      m.name.toLowerCase().includes('direct chat')
-                  ) || modules[0];
-                if (chatMod) {
-                  releaseGpuLayers();
-                  setActiveChatModule(chatMod);
-                }
+                if (!canAccessDirectChat) return;
+                openChatModuleForVerified();
+              }}
+              onOpenTeamChatAuth={() => {
+                setSuperProfileModalMode('team_chat');
+                setIsSuperProfileModalOpen(true);
               }}
             />
           </div>
@@ -1128,7 +1319,15 @@ export default function App() {
               onOpenGlassSettings={() => setIsGlassDrawerOpen(true)}
               onToggleUltraLite={handleToggleUltraLite}
               superProfile={superProfile}
-              onOpenSuperProfile={() => setIsSuperProfileModalOpen(true)}
+              onOpenSuperProfile={() => {
+                setSuperProfileModalMode('owner');
+                setIsSuperProfileModalOpen(true);
+              }}
+              teamChatAccess={teamChatAccess}
+              onOpenTeamChatAccess={() => {
+                setSuperProfileModalMode('team_chat');
+                setIsSuperProfileModalOpen(true);
+              }}
               unreadChatCount={unreadChatCount}
               registeredUsersCount={chatUsers.length}
             />
@@ -1170,29 +1369,27 @@ export default function App() {
         onPressChange={setIsDockPressed}
       />
 
-      {/* One-Time Device Super Profile Verification Modal */}
+      {/* One-Time Device Super Profile & Listed Admin Chat Verification Modal */}
       <SuperProfileModal
         isOpen={isSuperProfileModalOpen}
+        initialMode={superProfileModalMode}
         ownerConfig={ownerConfig}
         superProfile={superProfile}
+        teamChatAccess={teamChatAccess}
+        userAvatarUrl={user.avatarUrl}
         isDark={isDark}
         onClose={() => setIsSuperProfileModalOpen(false)}
         onActivate={handleActivateSuperProfile}
         onDeactivate={handleDeactivateSuperProfile}
+        onActivateTeamChat={handleActivateTeamChat}
+        onDeactivateTeamChat={handleDeactivateTeamChat}
         onOpenAdminInbox={() => {
           setIsSuperProfileModalOpen(false);
-          const chatMod =
-            modules.find(
-              (m) =>
-                m.id === 1 ||
-                m.iconName === 'MessageCircle' ||
-                m.name.toLowerCase().includes('direct chat')
-            ) || modules[0];
-          if (chatMod) {
-            releaseGpuLayers();
-            setActiveTab('home');
-            setActiveChatModule(chatMod);
-          }
+          openChatModuleForVerified();
+        }}
+        onOpenDirectChat={() => {
+          setIsSuperProfileModalOpen(false);
+          openChatModuleForVerified();
         }}
       />
     </div>

@@ -14,6 +14,7 @@ interface ModuleSubSectionsModalProps {
   module: AppModule | null;
   onClose: () => void;
   onOpenDirectChat?: (module: AppModule) => void;
+  canUseDirectChat?: boolean;
   isDark: boolean;
   themeId?: ThemeId;
   glassSettings?: GlassSettings;
@@ -41,6 +42,7 @@ export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
   module,
   onClose,
   onOpenDirectChat,
+  canUseDirectChat = true,
   isDark,
   themeId,
   glassSettings,
@@ -72,12 +74,16 @@ export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
   // DOOMLOADING: If no module is clicked, return null immediately (0 DOM nodes, 0 sub-section images loaded in RAM)
   if (!module || typeof document === 'undefined') return null;
 
-  const subSections: SubSectionItem[] = Array.isArray(module.subSections) ? module.subSections : [];
+  const rawSubSections: SubSectionItem[] = Array.isArray(module.subSections) ? module.subSections : [];
   const isFullOfGlass = themeId === 'full-of-glass';
   const isChatModule =
     module.id === 1 ||
     module.iconName === 'MessageCircle' ||
     module.name.toLowerCase().includes('direct chat');
+  const subSections =
+    isChatModule && !canUseDirectChat
+      ? rawSubSections.filter((s) => Boolean(s.url))
+      : rawSubSections;
   const ModuleIcon = getIconComponent(module.iconName);
 
   const getFullScreenBgClass = () => {
@@ -315,7 +321,7 @@ export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
                     : 'bg-gradient-to-br from-white/92 via-white/82 to-indigo-50/50 border border-white hover:border-indigo-300/80 hover:bg-white/95 shadow-[0_14px_32px_rgba(99,102,241,0.10),inset_0_2px_3px_rgba(255,255,255,1)]'
                 }`;
 
-                if (!sub.url && isChatModule) {
+                if (!sub.url && isChatModule && canUseDirectChat) {
                   return (
                     <button
                       key={sub.id}

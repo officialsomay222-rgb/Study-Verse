@@ -13,37 +13,64 @@ import {
   UserCheck,
   KeyRound,
   ShieldAlert,
+  Crown,
+  Users,
 } from 'lucide-react';
-import { OwnerConfig, SuperProfileState } from '../types';
+import {
+  OwnerConfig,
+  SuperProfileState,
+  TeamChatAccessState,
+  TeamMemberAccount,
+} from '../types';
 import {
   clearAuthFailures,
   getLockoutRemainingMs,
   recordAuthFailure,
   verifyOwnerCredentialsLocal,
+  verifyTeamCredentialsLocal,
 } from '../utils/security';
+import {
+  CURRENT_PROFILE_SYNC_VERSION,
+  fetchTeamMembersFromFirestore,
+  getTeamAdminChatId,
+  syncChatUserProfile,
+} from '../firebase';
 import { apiFetch } from '../utils/apiEndpoint';
 
 interface SuperProfileModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialMode?: 'owner' | 'team_chat';
   ownerConfig: OwnerConfig;
   superProfile: SuperProfileState | null;
   onActivate: (state: SuperProfileState) => void;
   onDeactivate: () => void;
   onOpenAdminInbox: () => void;
+  teamChatAccess?: TeamChatAccessState | null;
+  onActivateTeamChat?: (state: TeamChatAccessState) => void;
+  onDeactivateTeamChat?: () => void;
+  onOpenDirectChat?: () => void;
+  userAvatarUrl?: string;
   isDark: boolean;
 }
 
 export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
   isOpen,
   onClose,
+  initialMode = 'owner',
   ownerConfig,
   superProfile,
   onActivate,
   onDeactivate,
   onOpenAdminInbox,
+  teamChatAccess = null,
+  onActivateTeamChat,
+  onDeactivateTeamChat,
+  onOpenDirectChat,
+  userAvatarUrl = '',
   isDark,
 }) => {
+  const [mode, setMode] = useState<'owner' | 'team_chat'>(initialMode);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -51,16 +78,35 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
   const [isVerifying, setIsVerifying] = useState(false);
   const [lockSeconds, setLockSeconds] = useState(0);
 
+  // Listed Team Admin one-time form state
+  const [adminLoginId, setAdminLoginId] = useState('');
+  const [adminPassword, setAdminPassword] = useState('');
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
+  const [adminError, setAdminError] = useState('');
+  const [isVerifyingAdmin, setIsVerifyingAdmin] = useState(false);
+  const [adminLockSeconds, setAdminLockSeconds] = useState(0);
+
+  useEffect(() => {
+    if (isOpen) {
+      setMode(initialMode);
+    }
+  }, [isOpen, initialMode]);
+
   useEffect(() => {
     if (!isOpen) {
       setError('');
       setPassword('');
       setIsVerifying(false);
+      setAdminError('');
+      setAdminPassword('');
+      setIsVerifyingAdmin(false);
       return;
     }
     const checkLock = () => {
       const rem = getLockoutRemainingMs('super_profile');
       setLockSeconds(rem > 0 ? Math.ceil(rem / 1000) : 0);
+      const adminRem = getLockoutRemainingMs('team_chat_access');
+      setAdminLockSeconds(adminRem > 0 ? Math.ceil(adminRem / 1000) : 0);
     };
     checkLock();
     const timer = setInterval(checkLock, 1000);
@@ -79,6 +125,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
   if (!isOpen || typeof document === 'undefined') return null;
 
   const isActivated = Boolean(superProfile?.activated);
+  const isTeamChatActive = Boolean(teamChatAccess?.activated);
 
   const handleVerifySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -127,14 +174,12 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
           sessionToken = data.token;
         }
       } else if (res.status === 401) {
-        // Authoritative rejection unless client has a newer unsynced local hash
         const localOk = await verifyOwnerCredentialsLocal(rawUser, rawPass, ownerConfig);
         verified = localOk;
       } else {
         verified = await verifyOwnerCredentialsLocal(rawUser, rawPass, ownerConfig);
       }
     } catch {
-      // Offline / static fallback using salted SHA-256 hash
       verified = await verifyOwnerCredentialsLocal(rawUser, rawPass, ownerConfig);
     }
 
@@ -176,12 +221,124 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
     }
   };
 
+  const handleVerifyTeamAdminSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdminError('');
+
+    const rem = getLockoutRemainingMs('team_chat_access');
+    if (rem > 0) {
+      const sec = Math.ceil(rem / 1000);
+      setAdminLockSeconds(sec);
+      setAdminError(`Security lock active. Try again in ${sec}s.`);
+      return;
+    }
+
+    const rawId = adminLoginId.trim().toLowerCase().replace(/\s+/g, '');
+    const rawPass = adminPassword.trim();
+
+    if (!rawId || !rawPass) {
+      setAdminError('Enter the Listed Admin ID and Password given by the Owner.');
+      return;
+    }
+
+    setIsVerifyingAdmin(true);
+
+    let teamList: TeamMemberAccount[] = Array.isArray(ownerConfig.teamMembers)
+      ? [...ownerConfig.teamMembers]
+      : [];
+
+    // Also pull latest listed team members directly from Firestore config/global so newly created admins work immediately
+    try {
+      const fsTeam = await fetchTeamMembersFromFirestore();
+      if (Array.isArray(fsTeam) && fsTeam.length > 0) {
+        const byId = new Map<string, TeamMemberAccount>();
+        teamList.forEach((m) => {
+          if (m?.userId) byId.set(m.userId.toLowerCase(), m);
+        });
+        fsTeam.forEach((m: TeamMemberAccount) => {
+          if (m?.userId) byId.set(m.userId.toLowerCase(), m);
+        });
+        teamList = Array.from(byId.values());
+      }
+    } catch {
+      // ignore and rely on hydrated ownerConfig
+    }
+
+    const existingAccount = teamList.find(
+      (m) => (m.userId || '').trim().toLowerCase() === rawId
+    );
+
+    if (existingAccount && existingAccount.active === false) {
+      setIsVerifyingAdmin(false);
+      setAdminError('This Admin account is currently paused by the Owner.');
+      return;
+    }
+
+    const matched = await verifyTeamCredentialsLocal(rawId, rawPass, teamList);
+    if (!matched) {
+      setIsVerifyingAdmin(false);
+      const failInfo = recordAuthFailure('team_chat_access');
+      if (failInfo.lockedUntil > Date.now()) {
+        const sec = Math.ceil((failInfo.lockedUntil - Date.now()) / 1000);
+        setAdminLockSeconds(sec);
+        setAdminError(`Too many wrong attempts. Locked for ${sec}s.`);
+      } else {
+        const left = Math.max(0, 5 - failInfo.failures);
+        setAdminError(
+          left > 0
+            ? `Invalid Listed Admin ID or Password (${left} attempt${left === 1 ? '' : 's'} left).`
+            : 'Invalid Listed Admin ID or Password.'
+        );
+      }
+      return;
+    }
+
+    const chatId = getTeamAdminChatId(matched.userId);
+    if (!chatId) {
+      setIsVerifyingAdmin(false);
+      setAdminError('Invalid Admin ID format for Direct Chat.');
+      return;
+    }
+
+    // Register / update the listed admin's 1-on-1 profile in Cloud Firestore immediately
+    await syncChatUserProfile({
+      userId: chatId,
+      name: matched.name || matched.userId,
+      avatarUrl: userAvatarUrl || '',
+      isFirstTime: false,
+      createdAt: matched.createdAt || Date.now(),
+      profileSyncVersion: CURRENT_PROFILE_SYNC_VERSION,
+    }).catch(() => false);
+
+    setIsVerifyingAdmin(false);
+    clearAuthFailures('team_chat_access');
+
+    const nextAccess: TeamChatAccessState = {
+      activated: true,
+      memberId: matched.id,
+      userId: matched.userId,
+      name: matched.name || matched.userId,
+      chatId,
+      activatedAt: Date.now(),
+    };
+
+    onActivateTeamChat?.(nextAccess);
+    setAdminPassword('');
+    if (typeof navigator !== 'undefined' && navigator.vibrate) {
+      try {
+        navigator.vibrate([12, 24]);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
   const modalContent = (
     <div
       className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-in fade-in duration-150"
       role="dialog"
       aria-modal="true"
-      aria-label="Super Profile Setup"
+      aria-label="Direct Chat Access Setup"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -199,25 +356,37 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
         />
 
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 mb-5">
+        <div className="flex items-start justify-between gap-3 mb-4">
           <div className="flex items-center gap-3">
             <div
               className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 border ${
-                isActivated
+                (mode === 'owner' ? isActivated : isTeamChatActive)
                   ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                  : mode === 'team_chat'
+                  ? 'bg-indigo-500/15 text-indigo-400 border-indigo-500/30'
                   : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
               }`}
             >
-              {isActivated ? <ShieldCheck size={24} /> : <KeyRound size={24} />}
+              {(mode === 'owner' ? isActivated : isTeamChatActive) ? (
+                <ShieldCheck size={24} />
+              ) : mode === 'team_chat' ? (
+                <Users size={22} />
+              ) : (
+                <KeyRound size={24} />
+              )}
             </div>
             <div>
-              <h2 className="text-lg font-extrabold tracking-tight flex items-center gap-2">
-                Super Profile
+              <h2 className="text-lg font-extrabold tracking-tight">
+                {mode === 'owner' ? 'Super Profile' : 'Listed Admin Chat'}
               </h2>
               <p className={`text-xs ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-                {isActivated
-                  ? 'SHA-256 verified Owner access active on device'
-                  : 'One-time Owner verification (8-digit protected)'}
+                {mode === 'owner'
+                  ? isActivated
+                    ? 'SHA-256 verified Owner access active on device'
+                    : 'One-time Owner verification (8-digit protected)'
+                  : isTeamChatActive
+                  ? 'One-time Admin verification active for Owner chat'
+                  : 'One-time Admin ID login to message the Owner'}
               </p>
             </div>
           </div>
@@ -225,7 +394,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close Super Profile"
+            aria-label="Close Verification Modal"
             className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
               isDark
                 ? 'bg-white/10 hover:bg-white/20 text-gray-300'
@@ -236,7 +405,203 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
           </button>
         </div>
 
-        {isActivated ? (
+        {/* Mode Switcher: Owner vs Listed Admin */}
+        {onActivateTeamChat && (
+          <div
+            className={`grid grid-cols-2 gap-1.5 p-1 rounded-2xl mb-4 border ${
+              isDark ? 'bg-white/[0.04] border-white/10' : 'bg-gray-100 border-gray-200'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => setMode('owner')}
+              className={`min-h-[38px] px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                mode === 'owner'
+                  ? 'bg-amber-500 text-black shadow-sm'
+                  : isDark
+                  ? 'text-gray-300 hover:text-white'
+                  : 'text-gray-600 hover:text-gray-900'
+              }`}
+            >
+              <Crown size={13} />
+              <span>Owner Profile</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('team_chat')}
+              className={`min-h-[38px] px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                mode === 'team_chat'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : isDark
+                  ? 'text-gray-300 hover:text-white'
+                  : 'text-gray-600 hover:text-gray-900'
+              }`}
+            >
+              <Users size={13} />
+              <span>Listed Admin</span>
+            </button>
+          </div>
+        )}
+
+        {mode === 'owner' ? (
+          isActivated ? (
+            <div className="space-y-4">
+              <div
+                className={`p-4 rounded-2xl border flex items-start gap-3 ${
+                  isDark
+                    ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-200'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                }`}
+              >
+                <CheckCircle2 size={20} className="text-emerald-400 shrink-0 mt-0.5" />
+                <div className="text-xs leading-relaxed">
+                  <p className="font-bold text-sm mb-0.5">
+                    Device Verified ({superProfile?.username || ownerConfig.ownerId || 'owner'})
+                  </p>
+                  <p className="opacity-85">
+                    You will not be asked for username &amp; password again on this device. Private 1-on-1 Firestore chat with <span className="font-mono font-bold">u_mwezhuoi_khdot8</span> and all active listed Admins is ready.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenAdminInbox();
+                }}
+                className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-indigo-500/25 active:scale-[0.98] transition-all cursor-pointer"
+              >
+                <MessageCircle size={18} />
+                Open Private Direct Chat
+              </button>
+
+              <button
+                type="button"
+                onClick={onDeactivate}
+                className={`w-full py-3 px-4 rounded-2xl text-xs font-bold flex items-center justify-center gap-2 border transition-colors cursor-pointer ${
+                  isDark
+                    ? 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border-rose-500/25'
+                    : 'bg-rose-50 hover:bg-rose-100 text-rose-600 border-rose-200'
+                }`}
+              >
+                <LogOut size={15} />
+                Deactivate Super Profile on This Device
+              </button>
+            </div>
+          ) : (
+            <form onSubmit={handleVerifySubmit} className="space-y-4">
+              <div
+                className={`p-3.5 rounded-2xl border text-xs leading-relaxed ${
+                  isDark
+                    ? 'bg-indigo-500/10 border-indigo-400/20 text-indigo-200'
+                    : 'bg-indigo-50 border-indigo-200 text-indigo-800'
+                }`}
+              >
+                Enter your Owner username (<strong>{ownerConfig.ownerId || 'owner'}</strong>) &amp; 8-digit Password <strong>once</strong> to unlock Private 1-on-1 Direct Chat on this device.
+              </div>
+
+              {lockSeconds > 0 && (
+                <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-bold flex items-center gap-2">
+                  <ShieldAlert size={16} className="shrink-0" />
+                  <span>Brute-force guard active: wait {lockSeconds}s before trying again.</span>
+                </div>
+              )}
+
+              {error && (
+                <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-400 text-xs font-semibold flex items-center gap-2">
+                  <AlertCircle size={16} className="shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label
+                  className={`text-[11px] font-bold uppercase tracking-wider block ${
+                    isDark ? 'text-gray-400' : 'text-gray-600'
+                  }`}
+                >
+                  Owner Username
+                </label>
+                <div className="relative">
+                  <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">
+                    <UserCheck size={16} />
+                  </div>
+                  <input
+                    type="text"
+                    autoComplete="username"
+                    placeholder={`Enter "${ownerConfig.ownerId || 'owner'}"`}
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    disabled={lockSeconds > 0 || isVerifying}
+                    className={`w-full rounded-xl pl-10 pr-4 py-3 text-sm font-semibold border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 ${
+                      isDark
+                        ? 'bg-white/[0.06] border-white/15 text-white placeholder-gray-500'
+                        : 'bg-gray-50 border-gray-200 text-gray-900 placeholder-gray-400'
+                    }`}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  className={`text-[11px] font-bold uppercase tracking-wider block ${
+                    isDark ? 'text-gray-400' : 'text-gray-600'
+                  }`}
+                >
+                  8-Digit Owner Password
+                </label>
+                <div className="relative">
+                  <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">
+                    <Lock size={16} />
+                  </div>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    placeholder="Enter 8-digit password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    disabled={lockSeconds > 0 || isVerifying}
+                    className={`w-full rounded-xl pl-10 pr-11 py-3 text-sm font-semibold border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 tracking-wider ${
+                      isDark
+                        ? 'bg-white/[0.06] border-white/15 text-white placeholder-gray-500'
+                        : 'bg-gray-50 border-gray-200 text-gray-900 placeholder-gray-400'
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-gray-400 hover:text-indigo-400 cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className={`flex-1 py-3 px-4 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                    isDark
+                      ? 'bg-white/[0.06] hover:bg-white/[0.1] border-white/10 text-gray-300'
+                      : 'bg-gray-100 hover:bg-gray-200 border-gray-200 text-gray-700'
+                  }`}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={lockSeconds > 0 || isVerifying}
+                  className="flex-1 py-3 px-4 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 disabled:opacity-50 text-white font-bold text-xs shadow-lg shadow-amber-500/25 active:scale-[0.98] transition-all cursor-pointer"
+                >
+                  {isVerifying ? 'Verifying...' : 'Activate Once'}
+                </button>
+              </div>
+            </form>
+          )
+        ) : isTeamChatActive && teamChatAccess ? (
           <div className="space-y-4">
             <div
               className={`p-4 rounded-2xl border flex items-start gap-3 ${
@@ -248,10 +613,10 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
               <CheckCircle2 size={20} className="text-emerald-400 shrink-0 mt-0.5" />
               <div className="text-xs leading-relaxed">
                 <p className="font-bold text-sm mb-0.5">
-                  Device Verified ({superProfile?.username || ownerConfig.ownerId || 'owner'})
+                  Admin Verified ({teamChatAccess.name} · @{teamChatAccess.userId})
                 </p>
                 <p className="opacity-85">
-                  You will not be asked for username &amp; password again on this device. Every signed-up user appears in your Direct Chat inbox so you can message or reply to anyone.
+                  One-time device access saved. You can now open Direct Chat anytime to message <span className="font-semibold">{ownerConfig.name || 'the Owner'}</span> via Firestore (text, images &amp; docs up to 8 MB).
                 </p>
               </div>
             </div>
@@ -260,29 +625,35 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
               type="button"
               onClick={() => {
                 onClose();
-                onOpenAdminInbox();
+                if (onOpenDirectChat) {
+                  onOpenDirectChat();
+                } else {
+                  onOpenAdminInbox();
+                }
               }}
               className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-indigo-500/25 active:scale-[0.98] transition-all cursor-pointer"
             >
               <MessageCircle size={18} />
-              Open All User Chats
+              Open Direct Chat with Owner
             </button>
 
-            <button
-              type="button"
-              onClick={onDeactivate}
-              className={`w-full py-3 px-4 rounded-2xl text-xs font-bold flex items-center justify-center gap-2 border transition-colors cursor-pointer ${
-                isDark
-                  ? 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border-rose-500/25'
-                  : 'bg-rose-50 hover:bg-rose-100 text-rose-600 border-rose-200'
-              }`}
-            >
-              <LogOut size={15} />
-              Deactivate Super Profile on This Device
-            </button>
+            {onDeactivateTeamChat && (
+              <button
+                type="button"
+                onClick={onDeactivateTeamChat}
+                className={`w-full py-3 px-4 rounded-2xl text-xs font-bold flex items-center justify-center gap-2 border transition-colors cursor-pointer ${
+                  isDark
+                    ? 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border-rose-500/25'
+                    : 'bg-rose-50 hover:bg-rose-100 text-rose-600 border-rose-200'
+                }`}
+              >
+                <LogOut size={15} />
+                Remove Admin Chat Access on This Device
+              </button>
+            )}
           </div>
         ) : (
-          <form onSubmit={handleVerifySubmit} className="space-y-4">
+          <form onSubmit={handleVerifyTeamAdminSubmit} className="space-y-4">
             <div
               className={`p-3.5 rounded-2xl border text-xs leading-relaxed ${
                 isDark
@@ -290,20 +661,20 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                   : 'bg-indigo-50 border-indigo-200 text-indigo-800'
               }`}
             >
-              Enter your Owner username (<strong>{ownerConfig.ownerId || 'owner'}</strong>) &amp; 8-digit Password <strong>once</strong> to unlock all-user chat on this device.
+              Listed in the Admin Panel? Enter your <strong>Admin ID</strong> &amp; <strong>Password</strong> once on this device to unlock private Firestore chat with {ownerConfig.name || 'the Owner'}.
             </div>
 
-            {lockSeconds > 0 && (
+            {adminLockSeconds > 0 && (
               <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-bold flex items-center gap-2">
                 <ShieldAlert size={16} className="shrink-0" />
-                <span>Brute-force guard active: wait {lockSeconds}s before trying again.</span>
+                <span>Brute-force guard active: wait {adminLockSeconds}s before trying again.</span>
               </div>
             )}
 
-            {error && (
+            {adminError && (
               <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-400 text-xs font-semibold flex items-center gap-2">
                 <AlertCircle size={16} className="shrink-0" />
-                <span>{error}</span>
+                <span>{adminError}</span>
               </div>
             )}
 
@@ -313,7 +684,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                   isDark ? 'text-gray-400' : 'text-gray-600'
                 }`}
               >
-                Owner Username
+                Listed Admin ID
               </label>
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">
@@ -322,10 +693,10 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                 <input
                   type="text"
                   autoComplete="username"
-                  placeholder={`Enter "${ownerConfig.ownerId || 'owner'}"`}
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  disabled={lockSeconds > 0 || isVerifying}
+                  placeholder="e.g. rahul01"
+                  value={adminLoginId}
+                  onChange={(e) => setAdminLoginId(e.target.value)}
+                  disabled={adminLockSeconds > 0 || isVerifyingAdmin}
                   className={`w-full rounded-xl pl-10 pr-4 py-3 text-sm font-semibold border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 ${
                     isDark
                       ? 'bg-white/[0.06] border-white/15 text-white placeholder-gray-500'
@@ -341,19 +712,19 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                   isDark ? 'text-gray-400' : 'text-gray-600'
                 }`}
               >
-                8-Digit Owner Password
+                Admin Password
               </label>
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">
                   <Lock size={16} />
                 </div>
                 <input
-                  type={showPassword ? 'text' : 'password'}
+                  type={showAdminPassword ? 'text' : 'password'}
                   autoComplete="current-password"
-                  placeholder="Enter 8-digit password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  disabled={lockSeconds > 0 || isVerifying}
+                  placeholder="Enter your admin password"
+                  value={adminPassword}
+                  onChange={(e) => setAdminPassword(e.target.value)}
+                  disabled={adminLockSeconds > 0 || isVerifyingAdmin}
                   className={`w-full rounded-xl pl-10 pr-11 py-3 text-sm font-semibold border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 tracking-wider ${
                     isDark
                       ? 'bg-white/[0.06] border-white/15 text-white placeholder-gray-500'
@@ -362,11 +733,11 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                 />
                 <button
                   type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  onClick={() => setShowAdminPassword((prev) => !prev)}
+                  aria-label={showAdminPassword ? 'Hide password' : 'Show password'}
                   className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-gray-400 hover:text-indigo-400 cursor-pointer"
                 >
-                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                  {showAdminPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                 </button>
               </div>
             </div>
@@ -385,10 +756,10 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={lockSeconds > 0 || isVerifying}
-                className="flex-1 py-3 px-4 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 disabled:opacity-50 text-white font-bold text-xs shadow-lg shadow-amber-500/25 active:scale-[0.98] transition-all cursor-pointer"
+                disabled={adminLockSeconds > 0 || isVerifyingAdmin}
+                className="flex-1 py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 disabled:opacity-50 text-white font-bold text-xs shadow-lg shadow-indigo-500/25 active:scale-[0.98] transition-all cursor-pointer"
               >
-                {isVerifying ? 'Verifying...' : 'Activate Once'}
+                {isVerifyingAdmin ? 'Verifying...' : 'Verify Once & Unlock'}
               </button>
             </div>
           </form>

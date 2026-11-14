@@ -17,10 +17,16 @@ interface HomeTabProps {
   themeId?: ThemeId;
   isUltraLite?: boolean;
   glassSettings?: GlassSettings;
+  canUseDirectChat?: boolean;
   onOpenDirectChat?: (module: AppModule) => void;
   onTrackAction?: (label: string) => void;
   unreadChatCount?: number;
 }
+
+const isChatModuleItem = (mod: AppModule): boolean =>
+  mod.id === 1 ||
+  mod.iconName === 'MessageCircle' ||
+  mod.name.toLowerCase().includes('direct chat');
 
 // Icon mapper helper
 const getIconComponent = (iconName?: string) => {
@@ -48,6 +54,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   themeId,
   isUltraLite = false,
   glassSettings,
+  canUseDirectChat = true,
   onOpenDirectChat,
   onTrackAction,
   unreadChatCount = 0,
@@ -55,9 +62,13 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   // Guaranteed GPU Layer release on unmount to prevent VRAM memory leaks on low-end devices
   useParallaxGpuCleanup('.parallax-float-hero, .parallax-float-card, .parallax-float-badge', !isUltraLite);
 
+  const visibleModules = canUseDirectChat
+    ? modules
+    : modules.filter((m) => !isChatModuleItem(m));
+
   const [selectedModuleId, setSelectedModuleId] = useState<number | null>(null);
   const selectedModule = selectedModuleId !== null
-    ? modules.find((m) => m.id === selectedModuleId) || null
+    ? visibleModules.find((m) => m.id === selectedModuleId) || null
     : null;
 
   const isFullOfGlass = themeId === 'full-of-glass';
@@ -125,20 +136,17 @@ export const HomeTab: React.FC<HomeTabProps> = ({
               ? 'bg-indigo-500/15 text-indigo-200 border border-indigo-400/30 shadow-[0_4px_12px_rgba(99,102,241,0.2),inset_0_1px_1px_rgba(255,255,255,0.25)]' 
               : 'bg-indigo-50 text-indigo-600 border border-indigo-200/80 shadow-xs'
           }`}>
-            Active ({modules.length}) <Zap size={13} className="fill-current text-amber-400" />
+            Active ({visibleModules.length}) <Zap size={13} className="fill-current text-amber-400" />
           </span>
         </div>
 
         <div className="grid grid-cols-2 gap-3.5">
-          {modules.map((mod, index) => {
+          {visibleModules.map((mod, index) => {
             const IconComp = getIconComponent(mod.iconName);
             const parallaxClass = index % 2 === 0 ? 'parallax-float-card' : 'parallax-float-card-alt';
             const staggerDelay = `${Math.min(index * 45, 270)}ms`;
             
-            const isChatModule =
-              mod.id === 1 ||
-              mod.iconName === 'MessageCircle' ||
-              mod.name.toLowerCase().includes('direct chat');
+            const isChatModule = isChatModuleItem(mod);
             const subSections = Array.isArray(mod.subSections) ? mod.subSections : [];
             const hasSubSections = subSections.length > 0;
 
@@ -298,6 +306,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
           module={selectedModule}
           onClose={() => setSelectedModuleId(null)}
           onOpenDirectChat={onOpenDirectChat}
+          canUseDirectChat={canUseDirectChat}
           isDark={isDark}
           themeId={themeId}
           glassSettings={glassSettings}

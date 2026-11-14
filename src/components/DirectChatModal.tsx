@@ -2,17 +2,14 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import {
   ArrowLeft,
   Send,
-  Search,
   MessageCircle,
   ShieldCheck,
-  Users,
   CheckCheck,
   UserPlus,
   Lock,
   RefreshCw,
   Copy,
   Check,
-  Hash,
   X,
   Activity,
   Clock,
@@ -25,8 +22,6 @@ import {
   Trash2,
   ArrowDown,
   Plus,
-  Film,
-  Music,
   Loader2,
   Image as ImageIcon,
   FileText,
@@ -40,18 +35,22 @@ import {
   ChatUserProfile,
   GlassSettings,
   OwnerConfig,
+  TeamChatAccessState,
   UserConfig,
 } from '../types';
 import {
-  createOrOpenChatUserById,
+  AUTHORIZED_DIRECT_CHAT_USER_ID,
   deleteChatHistory,
   fetchAllChatUsersFromServer,
   fetchChatUsersFromServerApi,
   getCachedChatMessagesSync,
   getOrCreateDeviceUserId,
+  getTeamAdminChatId,
   hasLoadedChatMessagesOnce,
+  isAuthorizedDirectChatUser,
+  isFirestoreWriteQuotaExhausted,
+  isTeamAdminChatId,
   markDirectChatAsRead,
-  purgeUnnamedBotVisitors,
   sendDirectChatMessage,
   subscribeToChatMessages,
   togglePinChatUser,
@@ -83,6 +82,8 @@ interface DirectChatModalProps {
   onSaveOwnerConfig?: (newConfig: OwnerConfig) => Promise<void> | void;
   isSuperProfile: boolean;
   superProfileToken?: string;
+  teamChatAccess?: TeamChatAccessState | null;
+  serverAuthExpired?: boolean;
   chatUsers: ChatUserProfile[];
   myChatStatus?: ChatUserProfile | null;
   glassSettings?: GlassSettings;
@@ -94,6 +95,7 @@ interface DirectChatModalProps {
   onUserDeleted?: (userId: string) => void;
   onOpenNameModal: () => void;
   onOpenSuperProfile?: () => void;
+  onOpenTeamChatAuth?: () => void;
   isDark: boolean;
 }
 
@@ -257,6 +259,8 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   onSaveOwnerConfig,
   isSuperProfile,
   superProfileToken,
+  teamChatAccess = null,
+  serverAuthExpired: serverAuthExpiredProp = false,
   chatUsers,
   myChatStatus,
   glassSettings,
@@ -264,20 +268,46 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   onUserDeleted,
   onOpenNameModal,
   onOpenSuperProfile,
+  onOpenTeamChatAuth,
   isDark,
 }) => {
-  const myUserId = useMemo(() => getOrCreateDeviceUserId(user.userId), [user.userId]);
+  const rawDeviceUserId = useMemo(() => getOrCreateDeviceUserId(user.userId), [user.userId]);
+  const isTeamChatVerified = Boolean(
+    !isSuperProfile && teamChatAccess?.activated && teamChatAccess.chatId
+  );
+  const myUserId = useMemo(
+    () =>
+      isTeamChatVerified && teamChatAccess?.chatId
+        ? teamChatAccess.chatId
+        : rawDeviceUserId,
+    [isTeamChatVerified, teamChatAccess?.chatId, rawDeviceUserId]
+  );
+  const effectiveUserName = useMemo(
+    () =>
+      isTeamChatVerified && teamChatAccess?.name
+        ? teamChatAccess.name
+        : user.name,
+    [isTeamChatVerified, teamChatAccess?.name, user.name]
+  );
+  const isAuthorizedMember = useMemo(
+    () => isAuthorizedDirectChatUser(myUserId),
+    [myUserId]
+  );
+  const canUseDirectChat = isSuperProfile || isAuthorizedMember;
   const isLowEnd = Boolean(glassSettings?.lowEndPerformanceMode);
-  const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
+  const [selectedUserId, setSelectedUserId] = useState<string | null>(() =>
+    isSuperProfile ? AUTHORIZED_DIRECT_CHAT_USER_ID : null
+  );
   const [chatViewMode, setChatViewMode] = useState<'chats' | 'console'>('chats');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [inboxFilter, setInboxFilter] = useState<'all' | 'pinned' | 'online' | 'unread'>('all');
-  const [consoleFilter, setConsoleFilter] = useState<
-    'all' | 'online' | 'left' | 'named' | 'visitors'
-  >('all');
   const [showThreadTelemetry, setShowThreadTelemetry] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>(() =>
-    getCachedChatMessagesSync(isSuperProfile ? null : myUserId)
+    getCachedChatMessagesSync(
+      isSuperProfile
+        ? AUTHORIZED_DIRECT_CHAT_USER_ID
+        : isAuthorizedMember
+        ? myUserId
+        : null
+    )
   );
   const [isLoadingMessages, setIsLoadingMessages] = useState<boolean>(false);
   const [visibleMessageLimit, setVisibleMessageLimit] = useState<number>(200);
@@ -287,11 +317,6 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   const [isRefreshingUsers, setIsRefreshingUsers] = useState(false);
   const [serverAuthExpired, setServerAuthExpired] = useState(false);
   const [syncNotice, setSyncNotice] = useState('');
-  const [showAddById, setShowAddById] = useState(false);
-  const [manualUserId, setManualUserId] = useState('');
-  const [manualUserName, setManualUserName] = useState('');
-  const [addByIdError, setAddByIdError] = useState('');
-  const [isOpeningById, setIsOpeningById] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmDeleteChatId, setConfirmDeleteChatId] = useState<string | null>(null);
   const [isDeletingChat, setIsDeletingChat] = useState(false);
@@ -309,9 +334,8 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   const messagesScrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
-  const photoVideoInputRef = useRef<HTMLInputElement>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
   const documentInputRef = useRef<HTMLInputElement>(null);
-  const audioInputRef = useRef<HTMLInputElement>(null);
   const wallpaperFileInputRef = useRef<HTMLInputElement>(null);
   const attachMenuRef = useRef<HTMLDivElement>(null);
   const composerBoxRef = useRef<HTMLDivElement>(null);
@@ -498,12 +522,72 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     isSuperProfile && effectiveViewMode === 'chats' && Boolean(selectedUserId);
   const showSuperHeader = isSuperProfile && !isChattingWithSomeone;
 
-  // Determine active chat room ID:
-  // Regular users are strictly locked to their own private room (myUserId <-> Owner)
-  // Super Profile Owner opens whichever visitor/member they selected
-  const activeChatId = isSuperProfile ? selectedUserId : myUserId;
+  const activeTeamMembers = useMemo(
+    () =>
+      (Array.isArray(ownerConfig.teamMembers) ? ownerConfig.teamMembers : []).filter(
+        (m) => m && m.active !== false && getTeamAdminChatId(m.userId)
+      ),
+    [ownerConfig.teamMembers]
+  );
 
-  // Enable IndexedDB Send Media option for u_mwezhuoi_khdot8 (both for that user and in their chat thread)
+  const authorizedAdminChatIds = useMemo(
+    () => activeTeamMembers.map((m) => getTeamAdminChatId(m.userId)).filter(Boolean),
+    [activeTeamMembers]
+  );
+
+  // Strict partner inbox list: u_mwezhuoi_khdot8 + active Listed Admins from Admin Panel
+  const authorizedUsersList = useMemo(() => {
+    const byId = new Map<string, ChatUserProfile>();
+    chatUsers
+      .filter((u) => isAuthorizedDirectChatUser(u.userId))
+      .forEach((u) => {
+        byId.set(u.userId, u);
+      });
+
+    if (!byId.has(AUTHORIZED_DIRECT_CHAT_USER_ID)) {
+      byId.set(AUTHORIZED_DIRECT_CHAT_USER_ID, {
+        userId: AUTHORIZED_DIRECT_CHAT_USER_ID,
+        name: `Member (${AUTHORIZED_DIRECT_CHAT_USER_ID.slice(-6)})`,
+        avatarUrl: '',
+        hasSetName: true,
+        createdAt: 1,
+        updatedAt: 1,
+      });
+    }
+
+    activeTeamMembers.forEach((m) => {
+      const chatId = getTeamAdminChatId(m.userId);
+      if (chatId && !byId.has(chatId)) {
+        byId.set(chatId, {
+          userId: chatId,
+          name: m.name || m.userId,
+          avatarUrl: '',
+          hasSetName: true,
+          createdAt: m.createdAt || 1,
+          updatedAt: m.createdAt || 1,
+        });
+      }
+    });
+
+    return Array.from(byId.values()).sort((a, b) => {
+      const aPinned = a.pinnedByAdmin ? 1 : 0;
+      const bPinned = b.pinnedByAdmin ? 1 : 0;
+      if (aPinned !== bPinned) return bPinned - aPinned;
+      return (
+        (b.lastMessageAt || b.lastSeenAt || b.updatedAt || b.createdAt || 0) -
+        (a.lastMessageAt || a.lastSeenAt || a.updatedAt || a.createdAt || 0)
+      );
+    });
+  }, [chatUsers, activeTeamMembers]);
+
+  // Active chat room ID (Owner views selected partner; authorized Member or Listed Admin views their own thread)
+  const activeChatId = canUseDirectChat
+    ? isSuperProfile
+      ? selectedUserId || authorizedUsersList[0]?.userId || AUTHORIZED_DIRECT_CHAT_USER_ID
+      : myUserId
+    : null;
+
+  // Enable Send Image & Document option for authorized chat rooms (u_mwezhuoi_khdot8 & Listed Admins)
   const isMediaEnabled = useMemo(
     () => isMediaEnabledForUser({ myUserId, activeChatId }),
     [myUserId, activeChatId]
@@ -511,8 +595,12 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
 
   const selectedChatUser = useMemo(() => {
     if (!isSuperProfile || !selectedUserId) return null;
-    return chatUsers.find((u) => u.userId === selectedUserId) || null;
-  }, [isSuperProfile, selectedUserId, chatUsers]);
+    return (
+      authorizedUsersList.find((u) => u.userId === selectedUserId) ||
+      authorizedUsersList[0] ||
+      null
+    );
+  }, [isSuperProfile, selectedUserId, authorizedUsersList]);
 
   // Peer read watermark: ONLY messages created at or before peerLastReadAt get double tick
   const peerLastReadAt = useMemo(() => {
@@ -523,82 +611,21 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   }, [isSuperProfile, selectedChatUser?.userLastReadAt, myChatStatus?.adminLastReadAt]);
 
   const onlineCount = useMemo(
-    () => chatUsers.filter((u) => Boolean(u.isOnline)).length,
-    [chatUsers]
-  );
-
-  const pinnedCount = useMemo(
-    () => chatUsers.filter((u) => Boolean(u.pinnedByAdmin)).length,
-    [chatUsers]
-  );
-
-  const namedMembersCount = useMemo(
-    () =>
-      chatUsers.filter(
-        (u) => u.hasSetName === true || (u.hasSetName === undefined && !u.name.startsWith('Visitor '))
-      ).length,
-    [chatUsers]
-  );
-
-  const totalEngagementSec = useMemo(
-    () => chatUsers.reduce((acc, u) => acc + (u.totalTimeSpentSec || 0), 0),
-    [chatUsers]
+    () => authorizedUsersList.filter((u) => Boolean(u.isOnline)).length,
+    [authorizedUsersList]
   );
 
   const totalUnreadForAdmin = useMemo(
-    () => chatUsers.reduce((acc, u) => acc + (u.unreadByAdmin || 0), 0),
-    [chatUsers]
+    () => authorizedUsersList.reduce((acc, u) => acc + (u.unreadByAdmin || 0), 0),
+    [authorizedUsersList]
   );
 
-  // Filtered user list for Chats sidebar (already pinned-first sorted)
-  const filteredUsers = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return chatUsers.filter((u) => {
-      if (inboxFilter === 'pinned' && !u.pinnedByAdmin) return false;
-      if (inboxFilter === 'online' && !u.isOnline) return false;
-      if (inboxFilter === 'unread' && !(u.unreadByAdmin && u.unreadByAdmin > 0)) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        u.name.toLowerCase().includes(q) ||
-        u.userId.toLowerCase().includes(q) ||
-        (u.lastMessageText || '').toLowerCase().includes(q) ||
-        (u.deviceLabel || '').toLowerCase().includes(q) ||
-        (u.timezone || '').toLowerCase().includes(q) ||
-        (u.lastAction || '').toLowerCase().includes(q)
-      );
-    });
-  }, [chatUsers, searchQuery, inboxFilter]);
-
-  // Filtered list for Owner Super Admin Console
-  const filteredConsoleUsers = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return chatUsers.filter((u) => {
-      const isNamed =
-        u.hasSetName === true || (u.hasSetName === undefined && !u.name.startsWith('Visitor '));
-      if (consoleFilter === 'online' && !u.isOnline) return false;
-      if (consoleFilter === 'left' && u.isOnline) return false;
-      if (consoleFilter === 'named' && !isNamed) return false;
-      if (consoleFilter === 'visitors' && isNamed) return false;
-      if (!q) return true;
-      return (
-        u.name.toLowerCase().includes(q) ||
-        u.userId.toLowerCase().includes(q) ||
-        (u.deviceLabel || '').toLowerCase().includes(q) ||
-        (u.timezone || '').toLowerCase().includes(q) ||
-        (u.lastAction || '').toLowerCase().includes(q)
-      );
-    });
-  }, [chatUsers, searchQuery, consoleFilter]);
-
-  // Refresh all visitors & members fresh from BOTH Firestore server and Express registry
+  // Sync authorized members fresh from BOTH Firestore server and Express registry
   const handleRefreshUsers = async (showFeedback = false) => {
     if (!isSuperProfile || isRefreshingUsers) return;
     setIsRefreshingUsers(true);
-    await purgeUnnamedBotVisitors({ ownerToken: superProfileToken }).catch(() => 0);
     const [fsList, srvRes] = await Promise.all([
-      fetchAllChatUsersFromServer(),
+      fetchAllChatUsersFromServer(authorizedAdminChatIds),
       fetchChatUsersFromServerApi(superProfileToken),
     ]);
     setServerAuthExpired(srvRes.authExpired);
@@ -606,55 +633,16 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
       onUsersSynced(fsList, srvRes.users, true);
     }
     if (showFeedback) {
-      const uniqueIds = new Set([
-        ...fsList.map((u) => u.userId),
-        ...srvRes.users.map((u) => u.userId),
-      ]);
-      setSyncNotice(`Synced ${uniqueIds.size} record${uniqueIds.size === 1 ? '' : 's'}`);
+      setSyncNotice('1-on-1 Firestore chats synced');
       setTimeout(() => setSyncNotice(''), 2500);
     }
     setIsRefreshingUsers(false);
   };
 
-  const zeroMessageLinuxBotCount = useMemo(
-    () =>
-      chatUsers.filter(
-        (u) =>
-          !u.pinnedByAdmin &&
-          !u.lastMessageAt &&
-          !u.lastMessageText &&
-          typeof u.deviceLabel === 'string' &&
-          /\bLinux\b/i.test(u.deviceLabel)
-      ).length,
-    [chatUsers]
-  );
-
-  const handleCleanLinuxBotEntries = async () => {
-    if (!isSuperProfile || isRefreshingUsers) return;
-    setIsRefreshingUsers(true);
-    const removed = await purgeUnnamedBotVisitors({
-      ownerToken: superProfileToken,
-      includeZeroMessageLinux: true,
-    });
-    const [fsList, srvRes] = await Promise.all([
-      fetchAllChatUsersFromServer(),
-      fetchChatUsersFromServerApi(superProfileToken),
-    ]);
-    setServerAuthExpired(srvRes.authExpired);
-    if (onUsersSynced) {
-      onUsersSynced(fsList, srvRes.users, true);
-    }
-    setSyncNotice(
-      removed > 0
-        ? `Removed ${removed} Linux/bot visitor${removed === 1 ? '' : 's'}`
-        : 'All clean'
-    );
-    setTimeout(() => setSyncNotice(''), 2800);
-    setIsRefreshingUsers(false);
-  };
-
   useEffect(() => {
-    if (isOpen && isSuperProfile && chatUsers.length === 0) {
+    if (isOpen && isSuperProfile) {
+      setChatViewMode('chats');
+      setSelectedUserId(AUTHORIZED_DIRECT_CHAT_USER_ID);
       void handleRefreshUsers(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -701,43 +689,12 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
       setMessages([]);
     }
     if (isSuperProfile) {
-      if (selectedUserId === targetId) {
-        setSelectedUserId(null);
-        setShowThreadTelemetry(false);
-      }
+      setSelectedUserId(AUTHORIZED_DIRECT_CHAT_USER_ID);
+      setShowThreadTelemetry(false);
       onUserDeleted?.(targetId);
-      setSyncNotice('Chat deleted');
+      setSyncNotice('Chat history cleared');
       setTimeout(() => setSyncNotice(''), 2200);
     }
-  };
-
-  const handleOpenChatById = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAddByIdError('');
-    const cleanId = manualUserId.trim().replace(/^@/, '').replace(/\s+/g, '_');
-    if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
-      setAddByIdError('User ID must be 3+ characters (letters, numbers, _ or -).');
-      return;
-    }
-
-    setIsOpeningById(true);
-    const profile = await createOrOpenChatUserById(cleanId, manualUserName.trim() || undefined);
-    setIsOpeningById(false);
-
-    if (!profile) {
-      setAddByIdError('Could not open chat for that ID. Check connection.');
-      return;
-    }
-
-    if (onUsersSynced) {
-      onUsersSynced([profile], undefined, false);
-    }
-
-    setChatViewMode('chats');
-    setSelectedUserId(profile.userId);
-    setManualUserId('');
-    setManualUserName('');
-    setShowAddById(false);
   };
 
   // Keyboard Escape handler
@@ -747,8 +704,6 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
       if (e.key === 'Escape') {
         if (confirmDeleteChatId) {
           setConfirmDeleteChatId(null);
-        } else if (isSuperProfile && selectedUserId && effectiveViewMode === 'chats') {
-          setSelectedUserId(null);
         } else {
           onClose();
         }
@@ -756,20 +711,19 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, isSuperProfile, selectedUserId, effectiveViewMode, confirmDeleteChatId, onClose]);
+  }, [isOpen, confirmDeleteChatId, onClose]);
 
   // Reset transient state when closed
   useEffect(() => {
     if (!isOpen) {
-      setSelectedUserId(null);
-      setSearchQuery('');
+      setSelectedUserId(isSuperProfile ? AUTHORIZED_DIRECT_CHAT_USER_ID : null);
       setSendError('');
       setShowThreadTelemetry(false);
       setConfirmDeleteChatId(null);
       setStagedMedia(null);
       setShowWallpaperModal(false);
     }
-  }, [isOpen]);
+  }, [isOpen, isSuperProfile]);
 
   useEffect(() => {
     setStagedMedia(null);
@@ -1070,7 +1024,127 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
 
   if (!isOpen) return null;
 
-  const hasUserName = Boolean(user.name && user.name.trim().length > 0);
+  if (!canUseDirectChat) {
+    return (
+      <div
+        className={`fixed inset-0 z-30 flex flex-col overflow-hidden ${
+          isDark ? 'bg-[#060913] text-white' : 'bg-[#F2F5FA] text-gray-900'
+        }`}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Direct Chat Restricted"
+      >
+        <header
+          style={{ paddingTop: topSafePadding }}
+          className={`px-3 sm:px-5 pb-3 border-b flex items-center justify-between gap-2 shrink-0 ${
+            isDark
+              ? 'bg-[#0B1022]/90 border-white/[0.08]'
+              : 'bg-white/90 border-gray-200/80'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Back to StudyVerse"
+            className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+              isDark
+                ? 'bg-white/[0.07] hover:bg-white/[0.13] text-white'
+                : 'bg-gray-100 hover:bg-gray-200 text-gray-800'
+            }`}
+          >
+            <ArrowLeft size={19} />
+          </button>
+          <span className="font-extrabold text-sm tracking-tight">Private Direct Chat</span>
+          <div className="w-11" />
+        </header>
+
+        <div className="flex-1 flex items-center justify-center p-5">
+          <div
+            className={`w-full max-w-sm p-6 rounded-3xl border text-center space-y-4 shadow-2xl ${
+              isDark
+                ? 'bg-[#10172C] border-white/[0.1]'
+                : 'bg-white border-gray-200/80'
+            }`}
+          >
+            <div className="w-14 h-14 rounded-2xl bg-indigo-500/15 text-indigo-400 border border-indigo-400/25 flex items-center justify-center mx-auto">
+              <Lock size={24} />
+            </div>
+            <div className="space-y-1.5">
+              <h2 className="text-base font-extrabold tracking-tight">
+                Access Restricted
+              </h2>
+              <p className={`text-xs leading-relaxed ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
+                Direct Chat is restricted to the Owner Profile, listed Admins (one-time verification), and member{' '}
+                <span className="font-mono font-bold text-indigo-400">
+                  {AUTHORIZED_DIRECT_CHAT_USER_ID}
+                </span>
+                .
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleCopyUserId(myUserId)}
+              className={`w-full min-h-[42px] px-3 rounded-xl border text-xs font-mono font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+                copiedId === myUserId
+                  ? 'bg-emerald-500/20 border-emerald-500/35 text-emerald-300'
+                  : isDark
+                  ? 'bg-white/[0.05] hover:bg-white/[0.1] border-white/10 text-gray-300'
+                  : 'bg-gray-50 hover:bg-gray-100 border-gray-200 text-gray-700'
+              }`}
+            >
+              <span>Your ID: {myUserId}</span>
+              {copiedId === myUserId ? <Check size={13} /> : <Copy size={13} />}
+            </button>
+
+            <div className="space-y-2 pt-1">
+              {onOpenTeamChatAuth && (
+                <button
+                  type="button"
+                  onClick={onOpenTeamChatAuth}
+                  className="w-full min-h-[44px] px-4 rounded-2xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-indigo-500/20"
+                >
+                  <ShieldCheck size={15} />
+                  <span>Listed Admin One-Time Verify</span>
+                </button>
+              )}
+              <div className="flex items-center gap-2">
+                {onOpenSuperProfile && (
+                  <button
+                    type="button"
+                    onClick={onOpenSuperProfile}
+                    className={`flex-1 min-h-[44px] px-4 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer border ${
+                      isDark
+                        ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/30 text-amber-300'
+                        : 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-800'
+                    }`}
+                  >
+                    <ShieldCheck size={15} />
+                    <span>Owner Sign In</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className={`flex-1 min-h-[44px] px-4 rounded-2xl text-xs font-bold cursor-pointer ${
+                    isDark
+                      ? 'bg-white/[0.08] hover:bg-white/[0.14] text-white'
+                      : 'bg-gray-100 hover:bg-gray-200 text-gray-800'
+                  }`}
+                >
+                  Go Back
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const hasUserName = Boolean(
+    isTeamChatVerified || (effectiveUserName && effectiveUserName.trim().length > 0)
+  );
 
   const handleSelectMediaFile = async (
     e: React.ChangeEvent<HTMLInputElement>,
@@ -1089,8 +1163,8 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
       return;
     }
 
-    if (file.size > 50 * 1024 * 1024) {
-      setSendError('File must be under 50MB.');
+    if (file.size > 8 * 1024 * 1024) {
+      setSendError('Image or document must be under 8 MB for Firebase sync.');
       if (inputEl) inputEl.value = '';
       return;
     }
@@ -1108,7 +1182,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
       const msg =
         err instanceof Error && err.message
           ? err.message
-          : 'Could not process image/file. Please try another file.';
+          : 'Could not process image/document. Please try another file.';
       setSendError(msg);
     } finally {
       // Clear file input ONLY after file handle has been read/cloned safely (fixes Android WebView empty read)
@@ -1143,7 +1217,21 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     scheduleViewportSyncBurst();
 
     if (mediaToSend?.mediaId) {
-      await waitForMediaUploadReady(mediaToSend.mediaId, 15_000);
+      const uploadReady = await waitForMediaUploadReady(mediaToSend.mediaId, 30_000);
+      if (mediaToSend.fileSize > 420_000 && !uploadReady) {
+        setIsSending(false);
+        if (!presetText) {
+          if (cleanText) setInputText(cleanText);
+          setStagedMedia(mediaToSend);
+        }
+        setSendError(
+          isFirestoreWriteQuotaExhausted()
+            ? 'Document upload paused: Firebase daily write quota exceeded. Try a smaller file (<=420 KB) or wait for quota reset.'
+            : 'Document upload to Firebase did not finish yet. Please check your connection and try again.'
+        );
+        scheduleViewportSyncBurst();
+        return;
+      }
     }
 
     const inlineMediaUrl = mediaToSend
@@ -1157,7 +1245,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
       chatId: targetChatId,
       senderRole: isSuperProfile ? 'admin' : 'user',
       senderName: sanitizeDisplayText(
-        isSuperProfile ? ownerConfig.name || 'Owner' : user.name,
+        isSuperProfile ? ownerConfig.name || 'Owner' : effectiveUserName,
         60
       ),
       text: cleanText,
@@ -1180,7 +1268,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
             }
           : undefined
         : {
-            name: user.name.trim(),
+            name: effectiveUserName.trim(),
             avatarUrl: user.avatarUrl || '',
             createdAt: user.createdAt || Date.now(),
           },
@@ -1196,11 +1284,19 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     });
 
     if (!ok) {
-      setSendError('Message could not be sent. Please check your connection.');
+      setSendError(
+        isFirestoreWriteQuotaExhausted()
+          ? 'Saved locally — Firebase daily write quota exceeded; will auto-sync when quota resets.'
+          : 'Message could not be sent. Please check your connection.'
+      );
       if (!presetText) {
         if (cleanText) setInputText(cleanText);
         if (mediaToSend) setStagedMedia(mediaToSend);
       }
+    } else if (isFirestoreWriteQuotaExhausted()) {
+      setSendError(
+        'Saved locally — Firebase daily write quota exceeded; will auto-sync when quota resets.'
+      );
     }
   };
 
@@ -1242,7 +1338,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
             <h1 className="font-extrabold text-sm sm:text-base tracking-tight truncate">
-              Super Profile
+              Private 1-on-1 Chat
             </h1>
             <ShieldCheck size={16} className="text-emerald-400 shrink-0" />
           </div>
@@ -1257,7 +1353,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
           >
             {syncNotice
               ? syncNotice
-              : `${chatUsers.length} tracked · ${onlineCount} online${
+              : `${authorizedUsersList.length} Firestore Chat${authorizedUsersList.length === 1 ? '' : 's'} · ${onlineCount} Online${
                   totalUnreadForAdmin > 0 ? ` · ${totalUnreadForAdmin} unread` : ''
                 }`}
           </p>
@@ -1348,184 +1444,99 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     </header>
   );
 
-  const renderSuperConsoleView = () => (
-    <div
-      className="flex-1 overflow-y-auto overscroll-y-contain p-4 sm:p-6"
-      style={{ paddingBottom: `calc(${bottomSafeOffset} + 24px)` }}
-    >
-      <div className="max-w-6xl mx-auto space-y-5">
-        {/* Summary KPI Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className={`p-4 rounded-2xl border ${cardBg}`}>
-            <p className={`text-[11px] font-bold uppercase tracking-wider ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-              Total Tracked
-            </p>
-            <p className="text-2xl font-extrabold mt-1 tabular-nums">{chatUsers.length}</p>
-            <p className={`text-[11px] mt-0.5 ${isDark ? 'text-gray-500' : 'text-gray-500'}`}>
-              Unique site devices
-            </p>
-          </div>
+  const renderSuperConsoleView = () => {
+    const onlinePartnerCount = authorizedUsersList.filter((u) => u.isOnline).length;
 
-          <div className={`p-4 rounded-2xl border ${cardBg}`}>
-            <p className={`text-[11px] font-bold uppercase tracking-wider ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-              Online Now
-            </p>
-            <div className="flex items-center gap-2 mt-1">
-              {onlineCount > 0 && <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />}
-              <p className="text-2xl font-extrabold tabular-nums text-emerald-400">{onlineCount}</p>
+    return (
+      <div
+        className="flex-1 overflow-y-auto overscroll-y-contain p-4 sm:p-6"
+        style={{ paddingBottom: `calc(${bottomSafeOffset} + 24px)` }}
+      >
+        <div className="max-w-3xl mx-auto space-y-5">
+          {/* Private Firestore Access Summary KPI Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            <div className={`p-4 rounded-2xl border ${cardBg}`}>
+              <p className={`text-[11px] font-bold uppercase tracking-wider ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
+                Access Scope
+              </p>
+              <p className="text-sm font-extrabold mt-1.5 text-indigo-400 truncate">
+                Private Firestore
+              </p>
+              <p className={`text-[11px] mt-0.5 truncate ${isDark ? 'text-gray-500' : 'text-gray-500'}`}>
+                Member + {activeTeamMembers.length} Listed Admin{activeTeamMembers.length === 1 ? '' : 's'}
+              </p>
             </div>
-            <p className={`text-[11px] mt-0.5 ${isDark ? 'text-gray-500' : 'text-gray-500'}`}>
-              Active sessions on site
-            </p>
+
+            <div className={`p-4 rounded-2xl border ${cardBg}`}>
+              <p className={`text-[11px] font-bold uppercase tracking-wider ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
+                Active Partners
+              </p>
+              <div className="flex items-center gap-2 mt-1.5">
+                {onlinePartnerCount > 0 && <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />}
+                <p
+                  className={`text-sm font-extrabold ${
+                    onlinePartnerCount > 0 ? 'text-emerald-400' : isDark ? 'text-gray-300' : 'text-gray-700'
+                  }`}
+                >
+                  {onlinePartnerCount} Online
+                </p>
+              </div>
+              <p className={`text-[11px] mt-0.5 truncate ${isDark ? 'text-gray-500' : 'text-gray-500'}`}>
+                {authorizedUsersList.length} authorized chat room{authorizedUsersList.length === 1 ? '' : 's'}
+              </p>
+            </div>
+
+            <div className={`col-span-2 sm:col-span-1 p-4 rounded-2xl border ${cardBg}`}>
+              <p className={`text-[11px] font-bold uppercase tracking-wider ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
+                Attachments Allowed
+              </p>
+              <p className="text-sm font-extrabold mt-1.5 text-cyan-400">
+                Images &amp; Docs
+              </p>
+              <p className={`text-[11px] mt-0.5 ${isDark ? 'text-gray-500' : 'text-gray-500'}`}>
+                Max 8 MB per file
+              </p>
+            </div>
           </div>
 
-          <div className={`p-4 rounded-2xl border ${cardBg}`}>
-            <p className={`text-[11px] font-bold uppercase tracking-wider ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-              Named Members
-            </p>
-            <p className="text-2xl font-extrabold mt-1 tabular-nums text-indigo-400">
-              {namedMembersCount}
-            </p>
-            <p className={`text-[11px] mt-0.5 ${isDark ? 'text-gray-500' : 'text-gray-500'}`}>
-              {chatUsers.length - namedMembersCount} unnamed visitors
-            </p>
-          </div>
-
-          <div className={`p-4 rounded-2xl border ${cardBg}`}>
-            <p className={`text-[11px] font-bold uppercase tracking-wider ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-              Total Time
-            </p>
-            <p className="text-2xl font-extrabold mt-1 tabular-nums text-cyan-400">
-              {formatDurationSec(totalEngagementSec)}
-            </p>
-            <p className={`text-[11px] mt-0.5 ${isDark ? 'text-gray-500' : 'text-gray-500'}`}>
-              Combined engagement
-            </p>
-          </div>
-        </div>
-
-        {/* Search & Filters */}
-        <div className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between ${cardBg}`}>
-          <div className="relative flex-1">
-            <Search
-              size={15}
-              className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none"
-            />
-            <input
-              type="text"
-              placeholder="Search visitor name, ID, device, timezone, or action..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className={`w-full min-h-[44px] rounded-xl pl-10 pr-8 text-xs font-medium border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 ${
+          {serverAuthExpired && onOpenSuperProfile && (
+            <div
+              className={`p-3.5 rounded-2xl border text-xs flex items-center justify-between gap-2 ${
                 isDark
-                  ? 'bg-white/[0.05] border-white/10 text-white placeholder-gray-500'
-                  : 'bg-gray-50 border-gray-200 text-gray-900 placeholder-gray-400'
+                  ? 'bg-amber-500/10 border-amber-400/25 text-amber-200'
+                  : 'bg-amber-50 border-amber-200 text-amber-900'
               }`}
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Clear search"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white cursor-pointer"
-              >
-                <X size={14} />
-              </button>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                ['all', 'All'],
-                ['online', 'Online'],
-                ['left', 'Left Site'],
-                ['named', 'Named'],
-                ['visitors', 'Visitors'],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setConsoleFilter(key)}
-                className={`min-h-[38px] px-3 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                  consoleFilter === key
-                    ? 'bg-indigo-600 text-white'
-                    : isDark
-                    ? 'bg-white/[0.05] hover:bg-white/[0.1] text-gray-300'
-                    : 'bg-gray-100 hover:bg-gray-200 text-gray-700'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-            {zeroMessageLinuxBotCount > 0 && (
-              <button
-                type="button"
-                onClick={handleCleanLinuxBotEntries}
-                disabled={isRefreshingUsers}
-                className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors cursor-pointer ${
-                  isDark
-                    ? 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/30 text-rose-300'
-                    : 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700'
-                }`}
-              >
-                <Trash2 size={13} />
-                <span>Clean Linux Bots ({zeroMessageLinuxBotCount})</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {serverAuthExpired && onOpenSuperProfile && (
-          <div
-            className={`p-3.5 rounded-2xl border text-xs flex items-center justify-between gap-2 ${
-              isDark
-                ? 'bg-amber-500/10 border-amber-400/25 text-amber-200'
-                : 'bg-amber-50 border-amber-200 text-amber-900'
-            }`}
-          >
-            <span>Refresh Super Profile token to also pull server backup telemetry.</span>
-            <button
-              type="button"
-              onClick={onOpenSuperProfile}
-              className="min-h-[36px] px-3 rounded-xl bg-amber-500 text-black font-extrabold shrink-0 cursor-pointer"
             >
-              Verify
-            </button>
-          </div>
-        )}
+              <span>Verify Super Profile to also pull server backup sync.</span>
+              <button
+                type="button"
+                onClick={onOpenSuperProfile}
+                className="min-h-[36px] px-3 rounded-xl bg-amber-500 text-black font-extrabold shrink-0 cursor-pointer"
+              >
+                Verify
+              </button>
+            </div>
+          )}
 
-        {/* Tracked Visitor Directory */}
-        {filteredConsoleUsers.length === 0 ? (
-          <div className={`p-10 rounded-3xl border text-center space-y-2 ${cardBg}`}>
-            <Users size={26} className="mx-auto text-indigo-400 opacity-80" />
-            <p className="font-bold text-sm">No tracked visitors match this filter</p>
-            <p className={`text-xs ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-              Visitors appear automatically the moment they enter or leave the website.
-            </p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            {filteredConsoleUsers.map((u) => {
-              const isNamed =
-                u.hasSetName === true ||
-                (u.hasSetName === undefined && !u.name.startsWith('Visitor '));
-              const isSelfDevice = u.userId === myUserId;
+          {/* Authorized Partner Cards */}
+          <div className="space-y-4">
+            {authorizedUsersList.map((partner) => {
+              const isSelfDevice = partner.userId === myUserId;
+              const isListedAdmin = isTeamAdminChatId(partner.userId);
 
               return (
-                <div key={u.userId} className={`p-4 rounded-2xl border space-y-3.5 ${cardBg}`}>
+                <div key={partner.userId} className={`p-4 sm:p-5 rounded-2xl border space-y-4 ${cardBg}`}>
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="relative shrink-0">
                         <ImageWithFallback
-                          src={u.avatarUrl}
-                          alt={u.name}
-                          fallbackText={u.name}
-                          className="w-11 h-11 rounded-full object-cover border border-indigo-400/35"
-                          containerClassName="w-11 h-11 rounded-full"
+                          src={partner.avatarUrl}
+                          alt={partner.name}
+                          fallbackText={partner.name}
+                          className="w-12 h-12 rounded-full object-cover border border-indigo-400/35"
+                          containerClassName="w-12 h-12 rounded-full"
                         />
-                        {u.isOnline && (
+                        {partner.isOnline && (
                           <span
                             title="Online on site"
                             className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-400 border-2 border-[#060913]"
@@ -1536,43 +1547,47 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-extrabold text-sm truncate">
-                            {u.name}
+                            {partner.name}
                             {isSelfDevice ? ' (You)' : ''}
                           </span>
-                          {u.pinnedByAdmin && (
+                          {isListedAdmin && (
+                            <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 shrink-0">
+                              ADMIN
+                            </span>
+                          )}
+                          {partner.pinnedByAdmin && (
                             <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-400">
                               <Pin size={10} /> Pinned
                             </span>
                           )}
                           <span
                             className={`text-[11px] font-bold ${
-                              u.isOnline ? 'text-emerald-400' : isDark ? 'text-gray-400' : 'text-gray-500'
+                              partner.isOnline ? 'text-emerald-400' : isDark ? 'text-gray-400' : 'text-gray-500'
                             }`}
                           >
-                            {u.isOnline
+                            {partner.isOnline
                               ? '· Online'
-                              : `· Left ${formatDateTimeCompact(u.lastLeftAt || u.lastSeenAt || u.updatedAt)}`}
+                              : partner.lastLeftAt || partner.lastSeenAt
+                              ? `· Last seen ${formatDateTimeCompact(partner.lastLeftAt || partner.lastSeenAt || partner.updatedAt)}`
+                              : '· Ready'}
                           </span>
                         </div>
 
                         <div className="flex items-center gap-2 mt-1 flex-wrap">
                           <button
                             type="button"
-                            onClick={() => handleCopyUserId(u.userId)}
+                            onClick={() => handleCopyUserId(partner.userId)}
                             className={`inline-flex items-center gap-1 text-[11px] font-mono cursor-pointer ${
-                              copiedId === u.userId
+                              copiedId === partner.userId
                                 ? 'text-emerald-400 font-bold'
                                 : isDark
                                 ? 'text-indigo-300/90 hover:text-indigo-200'
                                 : 'text-indigo-700 hover:text-indigo-800'
                             }`}
                           >
-                            <span>ID: {u.userId}</span>
-                            {copiedId === u.userId ? <Check size={11} /> : <Copy size={11} />}
+                            <span>ID: {partner.userId}</span>
+                            {copiedId === partner.userId ? <Check size={11} /> : <Copy size={11} />}
                           </button>
-                          <span className={`text-[11px] ${isDark ? 'text-gray-500' : 'text-gray-400'}`}>
-                            · {isNamed ? 'Named Member' : 'Unnamed Visitor'}
-                          </span>
                         </div>
                       </div>
                     </div>
@@ -1580,25 +1595,25 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => handleTogglePin(u)}
-                        disabled={pinBusyId === u.userId}
-                        title={u.pinnedByAdmin ? 'Unpin chat' : 'Pin chat'}
-                        aria-label={u.pinnedByAdmin ? 'Unpin chat' : 'Pin chat'}
+                        onClick={() => handleTogglePin(partner)}
+                        disabled={pinBusyId === partner.userId}
+                        title={partner.pinnedByAdmin ? 'Unpin chat' : 'Pin chat'}
+                        aria-label={partner.pinnedByAdmin ? 'Unpin chat' : 'Pin chat'}
                         className={`min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center border transition-colors cursor-pointer ${
-                          u.pinnedByAdmin
+                          partner.pinnedByAdmin
                             ? 'bg-amber-500/15 border-amber-400/35 text-amber-400'
                             : isDark
                             ? 'bg-white/[0.05] hover:bg-white/[0.1] border-white/10 text-gray-300'
                             : 'bg-gray-100 hover:bg-gray-200 border-gray-200 text-gray-700'
                         }`}
                       >
-                        {u.pinnedByAdmin ? <PinOff size={14} /> : <Pin size={14} />}
+                        {partner.pinnedByAdmin ? <PinOff size={14} /> : <Pin size={14} />}
                       </button>
                       <button
                         type="button"
-                        onClick={() => setConfirmDeleteChatId(u.userId)}
-                        title="Delete chat"
-                        aria-label="Delete chat"
+                        onClick={() => setConfirmDeleteChatId(partner.userId)}
+                        title="Clear chat"
+                        aria-label="Clear chat"
                         className={`min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center border transition-colors cursor-pointer ${
                           isDark
                             ? 'bg-rose-500/10 hover:bg-rose-500/20 border-rose-500/20 text-rose-300'
@@ -1610,18 +1625,18 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          setSelectedUserId(u.userId);
+                          setSelectedUserId(partner.userId);
                           setChatViewMode('chats');
                         }}
                         className="min-h-[40px] px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
                       >
                         <MessageCircle size={14} />
-                        <span>Message</span>
+                        <span>Open Chat</span>
                       </button>
                     </div>
                   </div>
 
-                  {confirmDeleteChatId === u.userId && (
+                  {confirmDeleteChatId === partner.userId && (
                     <div
                       className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
                         isDark
@@ -1629,12 +1644,12 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                           : 'bg-rose-50 border-rose-200 text-rose-800'
                       }`}
                     >
-                      <span className="font-semibold truncate">Delete this chat &amp; messages?</span>
+                      <span className="font-semibold truncate">Delete all messages in this chat?</span>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           disabled={isDeletingChat}
-                          onClick={() => handleDeleteChat(u.userId)}
+                          onClick={() => handleDeleteChat(partner.userId)}
                           className="min-h-[34px] px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer"
                         >
                           {isDeletingChat ? 'Deleting...' : 'Delete'}
@@ -1663,7 +1678,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                         Arrived
                       </span>
                       <span className="font-semibold tabular-nums truncate block">
-                        {formatDateTimeCompact(u.lastSeenAt || u.createdAt)}
+                        {formatDateTimeCompact(partner.lastSeenAt || partner.createdAt)}
                       </span>
                     </div>
 
@@ -1672,7 +1687,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                         Last Left
                       </span>
                       <span className="font-semibold tabular-nums truncate block">
-                        {u.isOnline ? 'Currently active' : formatDateTimeCompact(u.lastLeftAt || u.updatedAt)}
+                        {partner.isOnline ? 'Currently active' : formatDateTimeCompact(partner.lastLeftAt || partner.updatedAt)}
                       </span>
                     </div>
 
@@ -1681,7 +1696,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                         Visits · Time Spent
                       </span>
                       <span className="font-semibold tabular-nums truncate block">
-                        {u.visitCount || 1} visit{(u.visitCount || 1) === 1 ? '' : 's'} · {formatDurationSec(u.totalTimeSpentSec)}
+                        {partner.visitCount || 1} visit{(partner.visitCount || 1) === 1 ? '' : 's'} · {formatDurationSec(partner.totalTimeSpentSec)}
                       </span>
                     </div>
 
@@ -1690,7 +1705,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                         Device · Screen
                       </span>
                       <span className="font-semibold truncate block">
-                        {u.deviceLabel || 'Unknown'} · {u.screenSize || '—'}
+                        {partner.deviceLabel || 'Unknown'} · {partner.screenSize || '—'}
                       </span>
                     </div>
 
@@ -1698,7 +1713,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                       <span className={`block text-[10px] font-semibold uppercase tracking-wider ${isDark ? 'text-gray-500' : 'text-gray-400'}`}>
                         Timezone
                       </span>
-                      <span className="font-semibold truncate block">{u.timezone || '—'}</span>
+                      <span className="font-semibold truncate block">{partner.timezone || '—'}</span>
                     </div>
 
                     <div className="min-w-0">
@@ -1706,7 +1721,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                         Last Action
                       </span>
                       <span className="font-semibold truncate block">
-                        {u.lastAction || (isNamed ? 'Active' : 'Entered Site')}
+                        {partner.lastAction || 'Ready'}
                       </span>
                     </div>
                   </div>
@@ -1714,273 +1729,109 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
               );
             })}
           </div>
-        )}
-      </div>
-    </div>
-  );
-
-  const renderUserInboxPane = () => (
-    <div
-      className={`flex flex-col h-full ${
-        selectedUserId ? 'hidden md:flex' : 'flex'
-      } md:w-[350px] md:shrink-0 md:border-r ${
-        isDark ? 'border-white/[0.08] bg-[#090E1D]' : 'border-gray-200 bg-white'
-      }`}
-    >
-      {/* Desktop sidebar mini-bar shown only when upper Super Header is hidden during active chat */}
-      {!showSuperHeader && (
-        <div
-          style={{ paddingTop: topSafePadding }}
-          className={`hidden md:flex items-center justify-between px-3.5 pb-3 border-b shrink-0 ${
-            isDark ? 'border-white/[0.08]' : 'border-gray-200/80'
-          }`}
-        >
-          <span className="font-extrabold text-sm tracking-tight">All Chats</span>
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedUserId(null);
-              setChatViewMode('console');
-            }}
-            className={`min-h-[36px] px-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
-              isDark
-                ? 'bg-white/[0.06] hover:bg-white/[0.12] text-emerald-300'
-                : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700'
-            }`}
-          >
-            <Activity size={13} />
-            <span>Console</span>
-          </button>
-        </div>
-      )}
-
-      {/* Search + Quick Actions */}
-      <div className="p-3 space-y-2.5 shrink-0 border-b border-black/5 dark:border-white/[0.07]">
-        <div className="flex items-center gap-2">
-          <div className="relative flex-1">
-            <Search
-              size={15}
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none"
-            />
-            <input
-              type="text"
-              placeholder="Search name, ID, device..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className={`w-full min-h-[42px] rounded-xl pl-9 pr-8 text-xs font-medium border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 ${
-                isDark
-                  ? 'bg-white/[0.05] border-white/10 text-white placeholder-gray-500'
-                  : 'bg-gray-50 border-gray-200 text-gray-900 placeholder-gray-400'
-              }`}
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Clear search"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white cursor-pointer"
-              >
-                <X size={14} />
-              </button>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              setShowAddById((prev) => !prev);
-              setAddByIdError('');
-            }}
-            title="Start chat by User ID"
-            className={`min-h-[42px] px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer ${
-              showAddById
-                ? 'bg-indigo-600 text-white'
-                : isDark
-                ? 'bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-400/25'
-                : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200'
-            }`}
-          >
-            <UserPlus size={14} />
-            <span>By ID</span>
-          </button>
-        </div>
-
-        {/* Add / Open Chat by User ID Form */}
-        {showAddById && (
-          <form
-            onSubmit={handleOpenChatById}
-            className={`p-3 rounded-2xl border space-y-2 ${
-              isDark
-                ? 'bg-indigo-950/35 border-indigo-400/20'
-                : 'bg-indigo-50/70 border-indigo-200'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-400 flex items-center gap-1">
-                <Hash size={12} /> Message Any User by ID
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowAddById(false)}
-                className="text-gray-400 hover:text-white cursor-pointer"
-              >
-                <X size={14} />
-              </button>
-            </div>
-            <input
-              type="text"
-              placeholder="Paste User ID (e.g. u_abc123...)"
-              value={manualUserId}
-              onChange={(e) => setManualUserId(e.target.value)}
-              className={`w-full rounded-xl px-3 py-2 text-xs font-mono border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 ${
-                isDark
-                  ? 'bg-[#090D16] border-white/15 text-white placeholder-gray-500'
-                  : 'bg-white border-gray-200 text-gray-900 placeholder-gray-400'
-              }`}
-            />
-            <input
-              type="text"
-              placeholder="Optional Display Name (e.g. Rahul)"
-              value={manualUserName}
-              onChange={(e) => setManualUserName(e.target.value)}
-              className={`w-full rounded-xl px-3 py-2 text-xs border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 ${
-                isDark
-                  ? 'bg-[#090D16] border-white/15 text-white placeholder-gray-500'
-                  : 'bg-white border-gray-200 text-gray-900 placeholder-gray-400'
-              }`}
-            />
-            {addByIdError && (
-              <p className="text-[11px] text-rose-400 font-semibold">{addByIdError}</p>
-            )}
-            <button
-              type="submit"
-              disabled={isOpeningById || !manualUserId.trim()}
-              className="w-full min-h-[40px] rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
-            >
-              {isOpeningById ? 'Opening Chat...' : 'Open Private Chat'}
-            </button>
-          </form>
-        )}
-
-        <div
-          className={`grid grid-cols-4 p-1 rounded-xl text-[11px] font-bold ${
-            isDark ? 'bg-white/[0.05]' : 'bg-gray-100'
-          }`}
-        >
-          <button
-            type="button"
-            onClick={() => setInboxFilter('all')}
-            className={`min-h-[34px] rounded-lg transition-all cursor-pointer tabular-nums ${
-              inboxFilter === 'all'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : isDark
-                ? 'text-gray-400 hover:text-white'
-                : 'text-gray-600 hover:text-gray-900'
-            }`}
-          >
-            All ({chatUsers.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setInboxFilter('pinned')}
-            className={`min-h-[34px] rounded-lg transition-all cursor-pointer tabular-nums ${
-              inboxFilter === 'pinned'
-                ? 'bg-amber-600 text-white shadow-sm'
-                : isDark
-                ? 'text-gray-400 hover:text-white'
-                : 'text-gray-600 hover:text-gray-900'
-            }`}
-          >
-            Pin ({pinnedCount})
-          </button>
-          <button
-            type="button"
-            onClick={() => setInboxFilter('online')}
-            className={`min-h-[34px] rounded-lg transition-all cursor-pointer tabular-nums ${
-              inboxFilter === 'online'
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : isDark
-                ? 'text-gray-400 hover:text-white'
-                : 'text-gray-600 hover:text-gray-900'
-            }`}
-          >
-            Live ({onlineCount})
-          </button>
-          <button
-            type="button"
-            onClick={() => setInboxFilter('unread')}
-            className={`min-h-[34px] rounded-lg transition-all cursor-pointer tabular-nums ${
-              inboxFilter === 'unread'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : isDark
-                ? 'text-gray-400 hover:text-white'
-                : 'text-gray-600 hover:text-gray-900'
-            }`}
-          >
-            Unread ({totalUnreadForAdmin})
-          </button>
         </div>
       </div>
+    );
+  };
 
-      {/* Tracked Visitors & Members List */}
+  const renderUserInboxPane = () => {
+    return (
       <div
-        className="flex-1 overflow-y-auto overscroll-y-contain divide-y divide-black/5 dark:divide-white/[0.05]"
-        style={{ paddingBottom: bottomSafeOffset }}
+        className={`flex flex-col h-full ${
+          selectedUserId ? 'hidden md:flex' : 'flex'
+        } md:w-[340px] md:shrink-0 md:border-r ${
+          isDark ? 'border-white/[0.08] bg-[#090E1D]' : 'border-gray-200 bg-white'
+        }`}
       >
-        {serverAuthExpired && onOpenSuperProfile && (
+        {/* Desktop sidebar mini-bar */}
+        {!showSuperHeader && (
           <div
-            className={`m-3 p-3 rounded-2xl border text-[11px] flex items-center justify-between gap-2 ${
-              isDark
-                ? 'bg-amber-500/10 border-amber-400/25 text-amber-200'
-                : 'bg-amber-50 border-amber-200 text-amber-900'
+            style={{ paddingTop: topSafePadding }}
+            className={`hidden md:flex items-center justify-between px-3.5 pb-3 border-b shrink-0 ${
+              isDark ? 'border-white/[0.08]' : 'border-gray-200/80'
             }`}
           >
-            <span>Verify Super Profile to sync live server inbox &amp; new users.</span>
+            <span className="font-extrabold text-sm tracking-tight flex items-center gap-1.5">
+              <Lock size={13} className="text-indigo-400" />
+              <span>Private Firestore</span>
+            </span>
             <button
               type="button"
-              onClick={onOpenSuperProfile}
-              className="px-2.5 py-1 rounded-lg bg-amber-500 text-black font-extrabold shrink-0 cursor-pointer"
+              onClick={() => {
+                setSelectedUserId(null);
+                setChatViewMode('console');
+              }}
+              className={`min-h-[36px] px-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                isDark
+                  ? 'bg-white/[0.06] hover:bg-white/[0.12] text-emerald-300'
+                  : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700'
+              }`}
             >
-              Verify
+              <Activity size={13} />
+              <span>Status</span>
             </button>
           </div>
         )}
-        {filteredUsers.length === 0 ? (
-          <div className="p-8 text-center space-y-2.5">
-            <div
-              className={`w-12 h-12 rounded-2xl mx-auto flex items-center justify-center ${
-                isDark ? 'bg-white/5 text-gray-400' : 'bg-gray-100 text-gray-500'
-              }`}
-            >
-              <Users size={22} />
+
+        {/* Authorized Chats Banner */}
+        <div className="p-3 border-b border-black/5 dark:border-white/[0.07] shrink-0">
+          <div
+            className={`p-3 rounded-2xl border space-y-1.5 ${
+              isDark
+                ? 'bg-indigo-500/10 border-indigo-400/20 text-indigo-100'
+                : 'bg-indigo-50/80 border-indigo-200 text-indigo-950'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-400 flex items-center gap-1.5">
+                <ShieldCheck size={13} />
+                <span>Private Firestore Chat</span>
+              </span>
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 tabular-nums">
+                {authorizedUsersList.length} thread{authorizedUsersList.length === 1 ? '' : 's'}
+              </span>
             </div>
-            <p className="text-sm font-bold">
-              {chatUsers.length === 0
-                ? 'No visitors tracked yet'
-                : 'No matching visitors'}
-            </p>
-            <p
-              className={`text-xs max-w-[240px] mx-auto ${
-                isDark ? 'text-gray-400' : 'text-gray-500'
-              }`}
-            >
-              {chatUsers.length === 0
-                ? 'Anyone who opens, sets a name, or leaves the website appears here with live device telemetry.'
-                : 'Try clearing your search or filter.'}
+            <p className={`text-[11px] leading-snug ${isDark ? 'text-gray-300/85' : 'text-gray-600'}`}>
+              Member <span className="font-mono font-bold">{AUTHORIZED_DIRECT_CHAT_USER_ID}</span> &amp; verified Listed Admins. Images &amp; Docs up to 8 MB.
             </p>
           </div>
-        ) : (
-          filteredUsers.map((u) => {
-            const isSelected = u.userId === selectedUserId;
-            const unread = u.unreadByAdmin || 0;
-            const isSelfDevice = u.userId === myUserId;
-            const visitNum = u.visitCount || 1;
-            const isConfirming = confirmDeleteChatId === u.userId;
+        </div>
+
+        {/* Authorized Partners List */}
+        <div
+          className="flex-1 overflow-y-auto overscroll-y-contain"
+          style={{ paddingBottom: bottomSafeOffset }}
+        >
+          {(serverAuthExpiredProp || serverAuthExpired) && onOpenSuperProfile && (
+            <div
+              className={`m-3 p-3 rounded-2xl border text-[11px] flex items-center justify-between gap-2 ${
+                isDark
+                  ? 'bg-amber-500/10 border-amber-400/25 text-amber-200'
+                  : 'bg-amber-50 border-amber-200 text-amber-900'
+              }`}
+            >
+              <span>Verify Super Profile to sync server relay backup.</span>
+              <button
+                type="button"
+                onClick={onOpenSuperProfile}
+                className="px-2.5 py-1 rounded-lg bg-amber-500 text-black font-extrabold shrink-0 cursor-pointer"
+              >
+                Verify
+              </button>
+            </div>
+          )}
+
+          {authorizedUsersList.map((partner) => {
+            const isSelected = partner.userId === selectedUserId;
+            const unread = partner.unreadByAdmin || 0;
+            const isSelfDevice = partner.userId === myUserId;
+            const isConfirming = confirmDeleteChatId === partner.userId;
+            const isListedAdmin = isTeamAdminChatId(partner.userId);
 
             return (
               <div
-                key={u.userId}
-                className={`transition-colors ${
+                key={partner.userId}
+                className={`transition-colors border-b border-black/5 dark:border-white/[0.06] ${
                   isSelected
                     ? isDark
                       ? 'bg-indigo-600/20'
@@ -1990,24 +1841,24 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                     : 'hover:bg-gray-50'
                 }`}
               >
-                <div className="flex items-center gap-2 px-3 sm:px-4 py-3">
+                <div className="flex items-center gap-2 px-3 sm:px-4 py-3.5">
                   <button
                     type="button"
                     onClick={() => {
                       setConfirmDeleteChatId(null);
-                      setSelectedUserId(u.userId);
+                      setSelectedUserId(partner.userId);
                     }}
                     className="flex-1 min-w-0 min-h-[52px] flex items-center gap-3 text-left cursor-pointer"
                   >
                     <div className="relative shrink-0">
                       <ImageWithFallback
-                        src={u.avatarUrl}
-                        alt={u.name}
-                        fallbackText={u.name}
+                        src={partner.avatarUrl}
+                        alt={partner.name}
+                        fallbackText={partner.name}
                         className="w-11 h-11 rounded-full object-cover border border-indigo-400/40"
                         containerClassName="w-11 h-11 rounded-full"
                       />
-                      {u.isOnline && (
+                      {partner.isOnline && (
                         <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-400 border-2 border-[#090E1D]" />
                       )}
                       {unread > 0 && (
@@ -2020,10 +1871,15 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-bold text-sm truncate flex items-center gap-1.5">
-                          {u.pinnedByAdmin && (
+                          {partner.pinnedByAdmin && (
                             <Pin size={12} className="text-amber-400 shrink-0" />
                           )}
-                          <span className="truncate">{u.name}</span>
+                          <span className="truncate">{partner.name}</span>
+                          {isListedAdmin && (
+                            <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 shrink-0">
+                              ADMIN
+                            </span>
+                          )}
                           {isSelfDevice && (
                             <span className="text-[10px] font-semibold opacity-60 shrink-0">
                               (You)
@@ -2032,7 +1888,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                         </span>
                         <span
                           className={`text-[10.5px] shrink-0 tabular-nums ${
-                            u.isOnline
+                            partner.isOnline
                               ? 'text-emerald-400 font-bold'
                               : unread > 0
                               ? 'text-indigo-400 font-bold'
@@ -2041,19 +1897,23 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                               : 'text-gray-400'
                           }`}
                         >
-                          {u.isOnline
+                          {partner.isOnline
                             ? 'Online'
-                            : formatTimeShort(u.lastMessageAt || u.lastLeftAt || u.updatedAt || u.createdAt)}
+                            : formatTimeShort(
+                                partner.lastMessageAt ||
+                                  partner.lastLeftAt ||
+                                  partner.updatedAt ||
+                                  partner.createdAt
+                              )}
                         </span>
                       </div>
 
                       <p
-                        className={`text-[11px] truncate mt-0.5 tabular-nums ${
-                          isDark ? 'text-indigo-300/75' : 'text-indigo-600/85'
+                        className={`text-[11px] font-mono truncate mt-0.5 ${
+                          isDark ? 'text-indigo-300/80' : 'text-indigo-600/85'
                         }`}
                       >
-                        ID: {u.userId.slice(0, 12)} · {visitNum} visit{visitNum === 1 ? '' : 's'}
-                        {u.deviceLabel ? ` · ${u.deviceLabel}` : ''}
+                        {partner.userId}
                       </p>
 
                       <p
@@ -2067,46 +1927,39 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                             : 'text-gray-500'
                         }`}
                       >
-                        {u.lastMessageText
-                          ? `${u.lastMessageSenderRole === 'admin' ? 'You: ' : ''}${
-                              u.lastMessageText
+                        {partner.lastMessageText
+                          ? `${partner.lastMessageSenderRole === 'admin' ? 'You: ' : ''}${
+                              partner.lastMessageText
                             }`
-                          : u.lastAction
-                          ? `${u.lastAction}${
-                              u.lastLeftAt && !u.isOnline
-                                ? ` · Left ${formatTimeShort(u.lastLeftAt)}`
-                                : ''
-                            }`
-                          : `Joined ${formatTimeShort(u.createdAt)} · Tap to chat`}
+                          : 'Tap to open private 1-on-1 chat'}
                       </p>
                     </div>
                   </button>
 
-                  {/* Owner quick Pin & Delete chat controls */}
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
-                      onClick={() => handleTogglePin(u)}
-                      disabled={pinBusyId === u.userId}
-                      title={u.pinnedByAdmin ? 'Unpin chat' : 'Pin chat'}
-                      aria-label={u.pinnedByAdmin ? 'Unpin chat' : 'Pin chat'}
+                      onClick={() => handleTogglePin(partner)}
+                      disabled={pinBusyId === partner.userId}
+                      title={partner.pinnedByAdmin ? 'Unpin chat' : 'Pin chat'}
+                      aria-label={partner.pinnedByAdmin ? 'Unpin chat' : 'Pin chat'}
                       className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
-                        u.pinnedByAdmin
+                        partner.pinnedByAdmin
                           ? 'bg-amber-500/15 text-amber-400'
                           : isDark
                           ? 'hover:bg-white/10 text-gray-400 hover:text-amber-300'
                           : 'hover:bg-gray-200 text-gray-500 hover:text-amber-600'
                       }`}
                     >
-                      {u.pinnedByAdmin ? <PinOff size={14} /> : <Pin size={14} />}
+                      {partner.pinnedByAdmin ? <PinOff size={14} /> : <Pin size={14} />}
                     </button>
                     <button
                       type="button"
                       onClick={() =>
-                        setConfirmDeleteChatId(isConfirming ? null : u.userId)
+                        setConfirmDeleteChatId(isConfirming ? null : partner.userId)
                       }
-                      title="Delete chat"
-                      aria-label="Delete chat"
+                      title="Clear chat"
+                      aria-label="Clear chat"
                       className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
                         isConfirming
                           ? 'bg-rose-600 text-white'
@@ -2122,18 +1975,18 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
 
                 {isConfirming && (
                   <div
-                    className={`mx-3 mb-2.5 px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                    className={`mx-3 mb-3 px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-xs ${
                       isDark
                         ? 'bg-rose-950/55 border-rose-500/30 text-rose-200'
                         : 'bg-rose-50 border-rose-200 text-rose-800'
                     }`}
                   >
-                    <span className="font-semibold truncate">Delete {u.name}?</span>
+                    <span className="font-semibold truncate">Clear chat history?</span>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
                         disabled={isDeletingChat}
-                        onClick={() => handleDeleteChat(u.userId)}
+                        onClick={() => handleDeleteChat(partner.userId)}
                         className="min-h-[32px] px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer"
                       >
                         {isDeletingChat ? '...' : 'Delete'}
@@ -2152,33 +2005,14 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                 )}
               </div>
             );
-          })
-        )}
-
-        {serverAuthExpired && onOpenSuperProfile && (
-          <div
-            className={`m-3 p-3 rounded-2xl border text-[11px] flex items-center justify-between gap-2 ${
-              isDark
-                ? 'bg-amber-500/10 border-amber-400/25 text-amber-200'
-                : 'bg-amber-50 border-amber-200 text-amber-900'
-            }`}
-          >
-            <span>Refresh Super Profile token to sync server backup list too.</span>
-            <button
-              type="button"
-              onClick={onOpenSuperProfile}
-              className="px-2.5 py-1 rounded-lg bg-amber-500 text-black font-extrabold shrink-0 cursor-pointer"
-            >
-              Verify
-            </button>
-          </div>
-        )}
+          })}
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   const renderChatThreadPane = () => {
-    // Desktop placeholder when Owner hasn't picked a user yet
+    // Desktop fallback when viewing Super Console or unselected
     if (isSuperProfile && !selectedChatUser) {
       return (
         <div className="hidden md:flex flex-1 flex-col items-center justify-center p-8 text-center">
@@ -2187,20 +2021,20 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
           >
             <MessageCircle size={28} className="text-indigo-400" />
           </div>
-          <h2 className="text-base font-extrabold">Select any visitor or member to chat</h2>
+          <h2 className="text-base font-extrabold">Private 1-on-1 Firebase Chat</h2>
           <p
             className={`text-xs max-w-xs mt-1.5 leading-relaxed ${
               isDark ? 'text-gray-400' : 'text-gray-500'
             }`}
           >
-            Every visitor entering or leaving the site and every member who set their name appears on the left. Pick any person to view telemetry or message directly.
+            Select Member {AUTHORIZED_DIRECT_CHAT_USER_ID} or any verified Listed Admin on the left to send text, images, and documents (up to 8 MB).
           </p>
         </div>
       );
     }
 
     const peerName = isSuperProfile
-      ? selectedChatUser?.name || 'Visitor'
+      ? selectedChatUser?.name || `Member (${AUTHORIZED_DIRECT_CHAT_USER_ID.slice(-6)})`
       : ownerConfig.name || 'Owner';
     const peerAvatar = isSuperProfile
       ? selectedChatUser?.avatarUrl || ''
@@ -2208,9 +2042,11 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     const peerSub = isSuperProfile
       ? selectedChatUser?.isOnline
         ? `Online · ${selectedChatUser.deviceLabel || 'Active'} · ${selectedChatUser.visitCount || 1} visits`
-        : `Left ${formatDateTimeCompact(
+        : selectedChatUser?.lastLeftAt || selectedChatUser?.updatedAt
+        ? `Last seen ${formatDateTimeCompact(
             selectedChatUser?.lastLeftAt || selectedChatUser?.updatedAt
-          )} · ${formatDurationSec(selectedChatUser?.totalTimeSpentSec)} total`
+          )}`
+        : `Private 1-on-1 · ${selectedChatUser?.userId || AUTHORIZED_DIRECT_CHAT_USER_ID}`
       : ownerConfig.title || 'Owner · Private 1-on-1 Chat';
 
     return (
@@ -2228,14 +2064,10 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (isSuperProfile) {
-                  setSelectedUserId(null);
-                  setShowThreadTelemetry(false);
-                } else {
-                  onClose();
-                }
+                setShowThreadTelemetry(false);
+                onClose();
               }}
-              aria-label="Back"
+              aria-label="Back to StudyVerse"
               className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                 isDark
                   ? 'bg-white/[0.08] hover:bg-white/[0.14] text-white'
@@ -2395,20 +2227,22 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                     <Trash2 size={14} />
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={onOpenNameModal}
-                  title="Edit your display name"
-                  className={`min-h-[40px] px-3 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors ${
-                    isDark
-                      ? 'bg-white/[0.06] hover:bg-white/[0.11] border-white/10 text-gray-200'
-                      : 'bg-gray-100 hover:bg-gray-200 border-gray-200 text-gray-700'
-                  }`}
-                >
-                  <span className="max-w-[76px] truncate">
-                    {hasUserName ? user.name : 'Set Name'}
-                  </span>
-                </button>
+                {!isTeamChatVerified && (
+                  <button
+                    type="button"
+                    onClick={onOpenNameModal}
+                    title="Edit your display name"
+                    className={`min-h-[40px] px-3 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors ${
+                      isDark
+                        ? 'bg-white/[0.06] hover:bg-white/[0.11] border-white/10 text-gray-200'
+                        : 'bg-gray-100 hover:bg-gray-200 border-gray-200 text-gray-700'
+                    }`}
+                  >
+                    <span className="max-w-[76px] truncate">
+                      {effectiveUserName ? effectiveUserName : 'Set Name'}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handleCopyUserId(myUserId)}
@@ -2833,9 +2667,9 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
               {isMediaEnabled && (
                 <div ref={attachMenuRef} className="relative shrink-0">
                   <input
-                    ref={photoVideoInputRef}
+                    ref={photoInputRef}
                     type="file"
-                    accept="image/*,video/*"
+                    accept="image/*"
                     onChange={(e) => handleSelectMediaFile(e, 'image')}
                     className="sr-only"
                     aria-hidden="true"
@@ -2851,25 +2685,16 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                     tabIndex={-1}
                   />
                   <input
-                    ref={audioInputRef}
-                    type="file"
-                    accept="audio/*"
-                    onChange={(e) => handleSelectMediaFile(e, 'audio')}
-                    className="sr-only"
-                    aria-hidden="true"
-                    tabIndex={-1}
-                  />
-                  <input
                     ref={mediaInputRef}
                     type="file"
-                    accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar,.7z,.json,.xml,application/*,text/*"
+                    accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar,.7z,.json,.xml,application/pdf,text/plain"
                     onChange={(e) => handleSelectMediaFile(e)}
                     className="sr-only"
                     aria-hidden="true"
                     tabIndex={-1}
                   />
 
-                  {/* Enhanced Attach Media & Document Popup Menu */}
+                  {/* Attach Image & Document Popup Menu */}
                   {showAttachMenu && (
                     <div
                       className={`absolute bottom-[calc(100%+12px)] left-0 w-[260px] rounded-2xl p-2 border backdrop-blur-2xl shadow-2xl z-30 animate-in fade-in slide-in-from-bottom-2 duration-150 ${
@@ -2886,8 +2711,8 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                         <span>Attach File</span>
                         <span className="text-[10px] font-semibold opacity-85 tabular-nums">
                           {storageQuotaInfo && storageQuotaInfo.indexedDbUsedBytes > 0
-                            ? `${formatFileSize(storageQuotaInfo.indexedDbUsedBytes)} · Max ${storageQuotaInfo.perFileMaxMB || 50} MB`
-                            : `Max ${storageQuotaInfo?.perFileMaxMB || 50} MB`}
+                            ? `${formatFileSize(storageQuotaInfo.indexedDbUsedBytes)} · Max ${storageQuotaInfo.perFileMaxMB || 8} MB`
+                            : `Max ${storageQuotaInfo?.perFileMaxMB || 8} MB`}
                         </span>
                       </div>
 
@@ -2897,7 +2722,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                           onMouseDown={(e) => e.preventDefault()}
                           onClick={() => {
                             setShowAttachMenu(false);
-                            photoVideoInputRef.current?.click();
+                            photoInputRef.current?.click();
                           }}
                           className={`w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
                             isDark ? 'hover:bg-white/[0.08]' : 'hover:bg-gray-100'
@@ -2907,9 +2732,9 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                             <ImageIcon size={15} />
                           </div>
                           <div className="min-w-0">
-                            <p className="text-xs font-bold leading-tight">Photo & Video</p>
+                            <p className="text-xs font-bold leading-tight">Photo / Image</p>
                             <p className={`text-[10px] truncate ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-                              Gallery images, screenshots, clips
+                              Gallery photos &amp; screenshots
                             </p>
                           </div>
                         </button>
@@ -2929,31 +2754,9 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                             <FileText size={15} />
                           </div>
                           <div className="min-w-0">
-                            <p className="text-xs font-bold leading-tight">PDF & Document</p>
+                            <p className="text-xs font-bold leading-tight">PDF &amp; Document</p>
                             <p className={`text-[10px] truncate ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-                              PDF, Word, Excel, ZIP files
-                            </p>
-                          </div>
-                        </button>
-
-                        <button
-                          type="button"
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => {
-                            setShowAttachMenu(false);
-                            audioInputRef.current?.click();
-                          }}
-                          className={`w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
-                            isDark ? 'hover:bg-white/[0.08]' : 'hover:bg-gray-100'
-                          }`}
-                        >
-                          <div className="w-8 h-8 rounded-full bg-purple-500/20 text-purple-400 border border-purple-400/30 flex items-center justify-center shrink-0">
-                            <Music size={15} />
-                          </div>
-                          <div className="min-w-0">
-                            <p className="text-xs font-bold leading-tight">Audio & Voice</p>
-                            <p className={`text-[10px] truncate ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-                              MP3, WAV, M4A recordings
+                              PDF, Word, Excel, ZIP, TXT
                             </p>
                           </div>
                         </button>
@@ -2973,9 +2776,9 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                             <FolderOpen size={15} />
                           </div>
                           <div className="min-w-0">
-                            <p className="text-xs font-bold leading-tight">Browse All Files</p>
+                            <p className="text-xs font-bold leading-tight">Browse Image or Document</p>
                             <p className={`text-[10px] truncate ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-                              Open device file manager
+                              Open device file picker
                             </p>
                           </div>
                         </button>
@@ -3030,14 +2833,6 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                       ) : stagedMedia.mediaType === 'image' ? (
                         <div className="w-[40px] h-[40px] rounded-full bg-indigo-500/20 border-2 border-indigo-400/50 text-indigo-300 flex items-center justify-center">
                           <ImageIcon size={16} />
-                        </div>
-                      ) : stagedMedia.mediaType === 'video' ? (
-                        <div className="w-[40px] h-[40px] rounded-full bg-cyan-500/20 border-2 border-cyan-400/50 text-cyan-300 flex items-center justify-center">
-                          <Film size={16} />
-                        </div>
-                      ) : stagedMedia.mediaType === 'audio' ? (
-                        <div className="w-[40px] h-[40px] rounded-full bg-purple-500/20 border-2 border-purple-400/50 text-purple-300 flex items-center justify-center">
-                          <Music size={16} />
                         </div>
                       ) : (
                         <div className="w-[40px] h-[40px] rounded-full bg-rose-500/20 border-2 border-rose-400/50 text-rose-300 flex items-center justify-center text-[9.5px] font-black tracking-wider">

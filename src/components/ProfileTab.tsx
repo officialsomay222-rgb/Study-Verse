@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import {
-  User as UserIcon, Shield, ShieldCheck, LogOut, ChevronRight, Edit3, Sparkles, Palette, Check, Sliders, Zap, RotateCw, Smartphone, Copy
+  User as UserIcon, Shield, ShieldCheck, LogOut, ChevronRight, Edit3, Sparkles, Palette, Check, Sliders, Zap, RotateCw, Smartphone, Copy, Users
 } from 'lucide-react';
-import { UserConfig, ThemeId, GlassSettings, NavBarMode, SuperProfileState } from '../types';
+import { UserConfig, ThemeId, GlassSettings, NavBarMode, SuperProfileState, TeamChatAccessState } from '../types';
 import { THEME_OPTIONS } from '../themes';
 import { ImageWithFallback } from './ImageWithFallback';
 
@@ -19,6 +19,8 @@ interface ProfileTabProps {
   onToggleUltraLite?: () => void;
   superProfile?: SuperProfileState | null;
   onOpenSuperProfile?: () => void;
+  teamChatAccess?: TeamChatAccessState | null;
+  onOpenTeamChatAccess?: () => void;
   unreadChatCount?: number;
   registeredUsersCount?: number;
 }
@@ -36,12 +38,15 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   onToggleUltraLite,
   superProfile,
   onOpenSuperProfile,
+  teamChatAccess,
+  onOpenTeamChatAccess,
   unreadChatCount = 0,
   registeredUsersCount = 0,
 }) => {
   const displayName = user.name.trim() || 'Student User';
   const isFullOfGlass = themeId === 'full-of-glass';
   const isSuperActive = Boolean(superProfile?.activated);
+  const isTeamChatActive = Boolean(teamChatAccess?.activated);
   const [copiedUserId, setCopiedUserId] = useState(false);
 
   const handleCopyMyId = () => {
@@ -476,12 +481,62 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                     </div>
                     <span className="text-xs text-gray-400 block truncate">
                       {isSuperActive
-                        ? `Admin inbox unlocked • ${registeredUsersCount} user${registeredUsersCount === 1 ? '' : 's'} registered`
+                        ? 'Private 1-on-1 chat unlocked (Member & Admins)'
                         : 'Verify Owner ID & Password once on this device'}
                     </span>
                   </div>
                 </div>
                 <ChevronRight size={18} className="text-gray-500 group-hover:text-emerald-400 transition-colors shrink-0 ml-2" />
+              </button>
+            </>
+          )}
+
+          {onOpenTeamChatAccess && (
+            <>
+              <div className={`h-[1px] w-full ${isDark ? 'bg-white/5' : 'bg-gray-100'}`}></div>
+              <button
+                type="button"
+                onClick={onOpenTeamChatAccess}
+                className="w-full flex items-center justify-between p-4.5 hover:bg-black/5 dark:hover:bg-white/5 transition-colors group text-left cursor-pointer"
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 transition-transform group-hover:scale-110 shadow-sm ${
+                    isTeamChatActive
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                      : isDark
+                      ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/25'
+                      : 'bg-indigo-50 text-indigo-600'
+                  }`}>
+                    {isTeamChatActive ? <ShieldCheck size={18} /> : <Users size={18} />}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className={`font-bold text-sm ${isDark ? 'text-white' : 'text-gray-900'}`}>
+                        Listed Admin Direct Chat
+                      </span>
+                      <span className={`text-[9.5px] font-black px-2 py-0.5 rounded-full uppercase tracking-wider ${
+                        isTeamChatActive
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                          : isDark
+                          ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/30'
+                          : 'bg-indigo-100 text-indigo-700'
+                      }`}>
+                        {isTeamChatActive ? 'ACTIVE' : 'ONE-TIME SETUP'}
+                      </span>
+                      {isTeamChatActive && !isSuperActive && unreadChatCount > 0 && (
+                        <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-rose-500 text-white shadow-sm">
+                          {unreadChatCount} NEW
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-xs text-gray-400 block truncate">
+                      {isTeamChatActive && teamChatAccess
+                        ? `Verified as ${teamChatAccess.name} (@${teamChatAccess.userId}) · Contact Owner`
+                        : 'Listed admins verify ID once to chat with Owner'}
+                    </span>
+                  </div>
+                </div>
+                <ChevronRight size={18} className="text-gray-500 group-hover:text-indigo-400 transition-colors shrink-0 ml-2" />
               </button>
             </>
           )}

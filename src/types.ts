@@ -39,6 +39,16 @@ export interface SuperProfileState {
   token?: string;
 }
 
+export interface TeamChatAccessState {
+  activated: boolean;
+  memberId: string;
+  userId: string;
+  name: string;
+  chatId: string;
+  activatedAt: number;
+  token?: string;
+}
+
 export interface ChatUserProfile {
   userId: string;
   name: string;

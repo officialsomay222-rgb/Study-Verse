@@ -216,6 +216,13 @@ function hasMoreThanTwoLetters(rawName: string): boolean {
 
 function isUnnamedOrBotChatUser(u: Partial<StoredChatUser>): boolean {
   if (!u) return true;
+  if (u.pinnedByAdmin) return false;
+  if (
+    (typeof u.lastMessageAt === "number" && u.lastMessageAt > 0) ||
+    (typeof u.lastMessageText === "string" && u.lastMessageText.trim().length > 0)
+  ) {
+    return false;
+  }
   const cleanName = (u.name || "").trim();
   if (!hasMoreThanTwoLetters(cleanName)) return true;
   if (u.hasSetName === false) return true;
@@ -441,27 +448,139 @@ function clearIpFailures(req: express.Request): void {
 }
 
 // =========================================================================
-// Store Helpers
+// Store Helpers (Atomic In-Memory Authoritative Cache + Disk Persistence)
 // =========================================================================
+let cachedStoreState: {
+  ownerConfig: any;
+  modules: any[];
+  chatUsers: StoredChatUser[];
+  updatedAt: number;
+} | null = null;
+
+function reconcileChatUsersWithMessages(
+  users: StoredChatUser[],
+  messagesMap: Map<string, ServerChatMessage[]>
+): StoredChatUser[] {
+  if (!messagesMap || messagesMap.size === 0) return users;
+  const byId = new Map<string, StoredChatUser>();
+  for (const u of users) {
+    if (u && u.userId) {
+      byId.set(u.userId, { ...u });
+    }
+  }
+
+  for (const [chatId, msgs] of messagesMap.entries()) {
+    if (!Array.isArray(msgs) || msgs.length === 0) continue;
+    const lastMsg = msgs[msgs.length - 1];
+    if (!lastMsg) continue;
+    const existing = byId.get(chatId);
+    if (existing) {
+      const needsMsgUpdate =
+        !existing.lastMessageText ||
+        !existing.lastMessageAt ||
+        lastMsg.createdAt > existing.lastMessageAt;
+      if (needsMsgUpdate) {
+        existing.lastMessageText = lastMsg.text;
+        existing.lastMessageAt = lastMsg.createdAt;
+        existing.lastMessageSenderRole = lastMsg.senderRole;
+        existing.updatedAt = Math.max(existing.updatedAt || 0, lastMsg.createdAt);
+      }
+      if (
+        existing.unreadByAdmin === undefined &&
+        lastMsg.senderRole === "user"
+      ) {
+        const adminReadAt = existing.adminLastReadAt || 0;
+        existing.unreadByAdmin = Math.min(
+          9999,
+          msgs.filter((m) => m.senderRole === "user" && m.createdAt > adminReadAt).length
+        );
+      }
+      if (
+        existing.unreadByUser === undefined &&
+        lastMsg.senderRole === "admin"
+      ) {
+        const userReadAt = existing.userLastReadAt || 0;
+        existing.unreadByUser = Math.min(
+          9999,
+          msgs.filter((m) => m.senderRole === "admin" && m.createdAt > userReadAt).length
+        );
+      }
+      byId.set(chatId, existing);
+    } else {
+      const firstUserMsg = msgs.find((m) => m.senderRole === "user");
+      const fallbackName =
+        sanitizeChatDisplayName(firstUserMsg?.senderName) ||
+        `Account ${chatId.slice(-5)}`;
+      if (hasMoreThanTwoLetters(fallbackName)) {
+        byId.set(chatId, {
+          userId: chatId,
+          name: fallbackName,
+          avatarUrl: "",
+          hasSetName: true,
+          createdAt: msgs[0].createdAt || Date.now(),
+          updatedAt: lastMsg.createdAt || Date.now(),
+          lastMessageText: lastMsg.text,
+          lastMessageAt: lastMsg.createdAt,
+          lastMessageSenderRole: lastMsg.senderRole,
+          unreadByAdmin:
+            lastMsg.senderRole === "user"
+              ? Math.min(9999, msgs.filter((m) => m.senderRole === "user").length)
+              : 0,
+          unreadByUser:
+            lastMsg.senderRole === "admin"
+              ? Math.min(9999, msgs.filter((m) => m.senderRole === "admin").length)
+              : 0,
+        });
+      }
+    }
+  }
+
+  return Array.from(byId.values()).sort(
+    (a, b) =>
+      (b.lastMessageAt || b.lastSeenAt || b.updatedAt) -
+      (a.lastMessageAt || a.lastSeenAt || a.updatedAt)
+  );
+}
+
 function readStore() {
+  if (cachedStoreState) {
+    return {
+      ...cachedStoreState,
+      ownerConfig: sanitizeOwnerConfigForPublic(cachedStoreState.ownerConfig),
+      chatUsers: reconcileChatUsersWithMessages(
+        sanitizeStoredChatUsers(cachedStoreState.chatUsers),
+        typeof chatMessagesByChatId !== "undefined" ? chatMessagesByChatId : new Map()
+      ),
+    };
+  }
   try {
     if (fs.existsSync(STORE_PATH)) {
       const raw = fs.readFileSync(STORE_PATH, "utf-8");
       const parsed = JSON.parse(raw);
-      return {
+      cachedStoreState = {
         ...parsed,
         ownerConfig: sanitizeOwnerConfigForPublic(parsed.ownerConfig),
+        modules: Array.isArray(parsed.modules) ? parsed.modules : INITIAL_MODULES,
         chatUsers: sanitizeStoredChatUsers(parsed.chatUsers),
+        updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : 0,
+      };
+      return {
+        ...cachedStoreState,
+        chatUsers: reconcileChatUsersWithMessages(
+          cachedStoreState.chatUsers,
+          typeof chatMessagesByChatId !== "undefined" ? chatMessagesByChatId : new Map()
+        ),
       };
     }
   } catch (err) {
     console.error("Error reading store.json:", err);
   }
-  return {
+  cachedStoreState = {
     ...INITIAL_STORE,
     ownerConfig: sanitizeOwnerConfigForPublic(INITIAL_STORE.ownerConfig),
     chatUsers: [],
   };
+  return cachedStoreState;
 }
 
 function writeStore(data: any) {
@@ -469,9 +588,14 @@ function writeStore(data: any) {
     const cleanData = {
       ...data,
       ownerConfig: sanitizeOwnerConfigForPublic(data.ownerConfig),
-      chatUsers: sanitizeStoredChatUsers(data.chatUsers),
+      modules: Array.isArray(data.modules) ? data.modules : INITIAL_MODULES,
+      chatUsers: reconcileChatUsersWithMessages(
+        sanitizeStoredChatUsers(data.chatUsers),
+        typeof chatMessagesByChatId !== "undefined" ? chatMessagesByChatId : new Map()
+      ),
       updatedAt: typeof data.updatedAt === "number" ? data.updatedAt : Date.now(),
     };
+    cachedStoreState = cleanData;
     fs.writeFileSync(STORE_PATH, JSON.stringify(cleanData, null, 2), "utf-8");
     return true;
   } catch (err) {
@@ -552,6 +676,7 @@ function authorizeRequest(
 // Public API (Secrets Stripped)
 // =========================================================================
 app.get("/api/config", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   const store = readStore();
   res.json({
     ownerConfig: sanitizeOwnerConfigForPublic(store.ownerConfig),
@@ -559,6 +684,12 @@ app.get("/api/config", (_req, res) => {
     updatedAt: store.updatedAt || 0,
   });
 });
+
+const AUTHORIZED_CHAT_USER_ID = "u_mwezhuoi_khdot8";
+const isAuthorizedChatId = (id: string): boolean => {
+  const clean = id.trim();
+  return clean === AUTHORIZED_CHAT_USER_ID || /^admin_[a-z0-9_-]{1,64}$/.test(clean);
+};
 
 // =========================================================================
 // Direct Chat Member Registry (Dual-Synced Backup Alongside Firestore)
@@ -585,6 +716,10 @@ app.post("/api/chat-users/register", (req, res) => {
   const cleanId = typeof userId === "string" ? userId.trim() : "";
   if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
     return res.status(400).json({ success: false, error: "Invalid userId" });
+  }
+
+  if (!isAuthorizedChatId(cleanId)) {
+    return res.json({ success: true, ignored: true });
   }
 
   if (isBotUserAgentOrDevice(req.headers["user-agent"], deviceLabel)) {
@@ -686,6 +821,12 @@ app.post("/api/chat-users/register", (req, res) => {
   store.chatUsers = sanitizeStoredChatUsers(currentList);
   writeStore(store);
 
+  broadcastChatStreamEvent(cleanId, {
+    type: "status",
+    chatId: cleanId,
+    userStatus: savedUser,
+  });
+
   return res.json({ success: true, user: savedUser });
 });
 
@@ -720,6 +861,10 @@ app.post(
     const cleanId = typeof userId === "string" ? userId.trim() : "";
     if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
       return res.status(400).json({ success: false, error: "Invalid userId" });
+    }
+
+    if (!isAuthorizedChatId(cleanId)) {
+      return res.json({ success: true, ignored: true });
     }
 
     if (isBotUserAgentOrDevice(req.headers["user-agent"], deviceLabel)) {
@@ -822,11 +967,21 @@ app.post(
     store.chatUsers = sanitizeStoredChatUsers(currentList);
     writeStore(store);
 
+    const updatedUser = store.chatUsers.find((u: StoredChatUser) => u.userId === cleanId);
+    if (updatedUser) {
+      broadcastChatStreamEvent(cleanId, {
+        type: "status",
+        chatId: cleanId,
+        userStatus: updatedUser,
+      });
+    }
+
     return res.json({ success: true });
   }
 );
 
 app.get("/api/chat-users", (req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   const tokenPayload = verifySessionToken(req.headers.authorization);
   if (!tokenPayload || tokenPayload.role !== "owner") {
     return res
@@ -834,9 +989,12 @@ app.get("/api/chat-users", (req, res) => {
       .json({ error: "Unauthorized: Owner Super Profile token required" });
   }
   const store = readStore();
+  const filteredUsers = (Array.isArray(store.chatUsers) ? store.chatUsers : []).filter(
+    (u: StoredChatUser) => isAuthorizedChatId(u.userId)
+  );
   return res.json({
     success: true,
-    users: sanitizeStoredChatUsers(store.chatUsers),
+    users: filteredUsers,
   });
 });
 
@@ -900,7 +1058,7 @@ interface ServerChatMessage {
   text: string;
   createdAt: number;
   mediaId?: string;
-  mediaType?: "image" | "video" | "audio" | "file";
+  mediaType?: "image" | "file";
   mediaName?: string;
   mediaMimeType?: string;
   mediaSize?: number;
@@ -975,6 +1133,11 @@ app.get("/api/chat-stream/:chatId", (req, res) => {
     typeof req.params.chatId === "string" ? req.params.chatId.trim() : "";
   if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
     return res.status(400).end();
+  }
+  if (!isAuthorizedChatId(cleanId)) {
+    return res
+      .status(403)
+      .json({ error: "Direct Chat is restricted to authorized member only" });
   }
 
   res.setHeader("Content-Type", "text/event-stream");
@@ -1051,10 +1214,16 @@ app.get("/api/chat-inbox-stream", (req, res) => {
 });
 
 app.get("/api/chat-users/status/:userId", (req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   const cleanId =
     typeof req.params.userId === "string" ? req.params.userId.trim() : "";
   if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
     return res.status(400).json({ error: "Invalid userId" });
+  }
+  if (!isAuthorizedChatId(cleanId)) {
+    return res
+      .status(403)
+      .json({ error: "Direct Chat is restricted to authorized member only" });
   }
   const store = readStore();
   const found =
@@ -1069,6 +1238,11 @@ app.post("/api/chat-users/read", (req, res) => {
   const cleanId = typeof chatId === "string" ? chatId.trim() : "";
   if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
     return res.status(400).json({ error: "Invalid chatId" });
+  }
+  if (!isAuthorizedChatId(cleanId)) {
+    return res
+      .status(403)
+      .json({ error: "Direct Chat is restricted to authorized member only" });
   }
   const store = readStore();
   const list: StoredChatUser[] = Array.isArray(store.chatUsers)
@@ -1111,6 +1285,11 @@ app.post("/api/chat-users/meta", (req, res) => {
   const cleanId = typeof chatId === "string" ? chatId.trim() : "";
   if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
     return res.status(400).json({ error: "Invalid chatId" });
+  }
+  if (!isAuthorizedChatId(cleanId)) {
+    return res
+      .status(403)
+      .json({ error: "Direct Chat is restricted to authorized member only" });
   }
   const now = Date.now();
   const store = readStore();
@@ -1165,10 +1344,16 @@ app.post("/api/chat-users/meta", (req, res) => {
 });
 
 app.get("/api/chat-messages/:chatId", (req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   const cleanId =
     typeof req.params.chatId === "string" ? req.params.chatId.trim() : "";
   if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
     return res.status(400).json({ error: "Invalid chatId" });
+  }
+  if (!isAuthorizedChatId(cleanId)) {
+    return res
+      .status(403)
+      .json({ error: "Direct Chat is restricted to authorized member only" });
   }
   const msgs = (chatMessagesByChatId.get(cleanId) || []).slice(-1000);
   const store = readStore();
@@ -1188,6 +1373,11 @@ app.post("/api/chat-messages/:chatId", (req, res) => {
     typeof req.params.chatId === "string" ? req.params.chatId.trim() : "";
   if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
     return res.status(400).json({ error: "Invalid chatId" });
+  }
+  if (!isAuthorizedChatId(cleanId)) {
+    return res
+      .status(403)
+      .json({ error: "Direct Chat is restricted to authorized member only" });
   }
   const { message, userFallbackProfile } = req.body || {};
   if (!message || typeof message.id !== "string") {
@@ -1217,20 +1407,25 @@ app.post("/api/chat-messages/:chatId", (req, res) => {
   };
 
   if (typeof message.mediaId === "string" && message.mediaId.trim()) {
+    if (message.mediaType === "video" || message.mediaType === "audio") {
+      return res.status(400).json({
+        error: "Only image and document attachments are allowed in Direct Chat",
+      });
+    }
+    const rawSize = Number(message.mediaSize || 0);
+    if (Number.isFinite(rawSize) && rawSize > 8_388_608) {
+      return res.status(413).json({
+        error: "Attachment exceeds 8 MB maximum size limit",
+      });
+    }
     msgObj.mediaId = sanitizeShortText(message.mediaId, 128);
-    msgObj.mediaType =
-      message.mediaType === "image" ||
-      message.mediaType === "video" ||
-      message.mediaType === "audio" ||
-      message.mediaType === "file"
-        ? message.mediaType
-        : "file";
+    msgObj.mediaType = message.mediaType === "image" ? "image" : "file";
     msgObj.mediaName = sanitizeShortText(message.mediaName || "attachment", 160);
     msgObj.mediaMimeType = sanitizeShortText(
       message.mediaMimeType || "application/octet-stream",
       100
     );
-    msgObj.mediaSize = clampSafeInt(message.mediaSize, 50_000_000) || 0;
+    msgObj.mediaSize = clampSafeInt(message.mediaSize, 8_388_608) || 0;
     if (
       typeof message.mediaUrl === "string" &&
       message.mediaUrl.length > 0 &&
@@ -1321,6 +1516,11 @@ app.delete("/api/chat-messages/:chatId", (req, res) => {
   if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
     return res.status(400).json({ error: "Invalid chatId" });
   }
+  if (!isAuthorizedChatId(cleanId)) {
+    return res
+      .status(403)
+      .json({ error: "Direct Chat is restricted to authorized member only" });
+  }
   const mode = req.query.mode === "admin_delete" ? "admin_delete" : "sender_clear";
   chatMessagesByChatId.delete(cleanId);
   savePersistedChatMessages();
@@ -1367,7 +1567,7 @@ app.delete("/api/chat-messages/:chatId", (req, res) => {
 interface RelayMediaItem {
   mediaId: string;
   chatId: string;
-  mediaType: "image" | "video" | "audio" | "file";
+  mediaType: "image" | "file";
   mimeType: string;
   fileName: string;
   fileSize: number;
@@ -1378,7 +1578,7 @@ interface RelayMediaItem {
 interface BinaryMediaMeta {
   mediaId: string;
   chatId: string;
-  mediaType: "image" | "video" | "audio" | "file";
+  mediaType: "image" | "file";
   mimeType: string;
   fileName: string;
   fileSize: number;
@@ -1750,16 +1950,23 @@ app.post(
         .status(400)
         .json({ success: false, error: "Invalid mediaId or chatId" });
     }
+    if (!isAuthorizedChatId(cleanChatId)) {
+      return res.status(403).json({
+        success: false,
+        error: "Direct Chat media upload restricted to authorized member only",
+      });
+    }
 
     const rawMediaType =
       typeof req.query.mediaType === "string" ? req.query.mediaType : "";
-    const validType =
-      rawMediaType === "image" ||
-      rawMediaType === "video" ||
-      rawMediaType === "audio" ||
-      rawMediaType === "file"
-        ? rawMediaType
-        : "file";
+    if (rawMediaType === "video" || rawMediaType === "audio") {
+      return res.status(400).json({
+        success: false,
+        error: "Only images and documents are allowed in Direct Chat",
+      });
+    }
+    const validType: "image" | "file" =
+      rawMediaType === "image" ? "image" : "file";
     const fileName = sanitizeDownloadFileName(
       typeof req.query.fileName === "string" ? req.query.fileName : "attachment"
     );
@@ -1782,7 +1989,7 @@ app.post(
     }
 
     const filePath = path.join(CHAT_MEDIA_BINARY_DIR, `${cleanMediaId}.bin`);
-    const result = await streamOctetRequestToFile(req, filePath, 52 * 1024 * 1024);
+    const result = await streamOctetRequestToFile(req, filePath, 8 * 1024 * 1024);
     if ("errorStatus" in result) {
       return res
         .status(result.errorStatus)
@@ -1817,7 +2024,7 @@ app.post(
       String(req.headers["content-type"] || "")
         .toLowerCase()
         .includes("multipart/form-data"),
-    limit: "65mb",
+    limit: "12mb",
   }),
   (req, res) => {
     let fileBuffer: Buffer | undefined;
@@ -1855,24 +2062,31 @@ app.post(
         .status(400)
         .json({ success: false, error: "Invalid mediaId or chatId" });
     }
+    if (!isAuthorizedChatId(cleanChatId)) {
+      return res.status(403).json({
+        success: false,
+        error: "Direct Chat media upload restricted to authorized member only",
+      });
+    }
+    if (rawMediaType === "video" || rawMediaType === "audio") {
+      return res.status(400).json({
+        success: false,
+        error: "Only images and documents are allowed in Direct Chat",
+      });
+    }
     if (!fileBuffer || fileBuffer.length === 0) {
       return res
         .status(400)
         .json({ success: false, error: "Missing or empty binary file" });
     }
-    if (fileBuffer.length > 52 * 1024 * 1024) {
+    if (fileBuffer.length > 8 * 1024 * 1024) {
       return res
         .status(413)
-        .json({ success: false, error: "File exceeds 50MB limit" });
+        .json({ success: false, error: "File exceeds 8MB limit" });
     }
 
-    const validType =
-      rawMediaType === "image" ||
-      rawMediaType === "video" ||
-      rawMediaType === "audio" ||
-      rawMediaType === "file"
-        ? rawMediaType
-        : "file";
+    const validType: "image" | "file" =
+      rawMediaType === "image" ? "image" : "file";
     const fileName = sanitizeDownloadFileName(rawFileName);
     const mimeType = inferMimeTypeFromFileName(fileName, rawMimeType);
 
@@ -2097,23 +2311,30 @@ app.post("/api/chat-media", (req, res) => {
       .status(400)
       .json({ success: false, error: "Invalid mediaId or chatId" });
   }
+  if (!isAuthorizedChatId(cleanChatId)) {
+    return res.status(403).json({
+      success: false,
+      error: "Direct Chat media upload restricted to authorized member only",
+    });
+  }
+  if (mediaType === "video" || mediaType === "audio") {
+    return res.status(400).json({
+      success: false,
+      error: "Only images and documents are allowed in Direct Chat",
+    });
+  }
   if (
     typeof dataUrl !== "string" ||
     !dataUrl.startsWith("data:") ||
-    dataUrl.length > 32_000_000
+    dataUrl.length > 12_000_000
   ) {
     return res
       .status(400)
-      .json({ success: false, error: "Invalid media payload" });
+      .json({ success: false, error: "Invalid media payload or exceeds 8MB limit" });
   }
 
-  const validType =
-    mediaType === "image" ||
-    mediaType === "video" ||
-    mediaType === "audio" ||
-    mediaType === "file"
-      ? mediaType
-      : "file";
+  const validType: "image" | "file" =
+    mediaType === "image" ? "image" : "file";
 
   // Cap relay memory at 30 recent small media items
   if (chatMediaRelayMap.size >= 30 && !chatMediaRelayMap.has(cleanMediaId)) {
@@ -2127,7 +2348,7 @@ app.post("/api/chat-media", (req, res) => {
     mediaType: validType,
     mimeType: sanitizeShortText(mimeType, 100) || "application/octet-stream",
     fileName: sanitizeShortText(fileName, 160) || "attachment",
-    fileSize: clampSafeInt(fileSize, 26_000_000) || 0,
+    fileSize: clampSafeInt(fileSize, 8_388_608) || 0,
     dataUrl,
     createdAt:
       typeof createdAt === "number" && createdAt > 0 ? createdAt : Date.now(),
@@ -2172,6 +2393,12 @@ app.delete("/api/chat-media/by-chat/:chatId", (req, res) => {
     typeof req.params.chatId === "string" ? req.params.chatId.trim() : "";
   if (!/^[a-zA-Z0-9_-]{3,128}$/.test(rawChatId)) {
     return res.status(400).json({ success: false, error: "Invalid chatId" });
+  }
+  if (!isAuthorizedChatId(rawChatId)) {
+    return res.status(403).json({
+      success: false,
+      error: "Direct Chat is restricted to authorized member only",
+    });
   }
   for (const [k, v] of chatMediaRelayMap.entries()) {
     if (v.chatId === rawChatId) {

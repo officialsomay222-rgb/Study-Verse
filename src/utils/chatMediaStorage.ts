@@ -43,23 +43,27 @@ export interface ChatStorageQuotaInfo {
 }
 
 export const SPECIAL_MEDIA_USER_ID = 'u_mwezhuoi_khdot8';
-export const MAX_CHAT_MEDIA_BYTES = 50 * 1024 * 1024; // 50MB max per file
-const SMALL_INLINE_BINARY_BYTES = 500_000; // <= ~500KB embeds cleanly inside Firestore msg doc (~680KB base64)
-const FIRESTORE_CHUNK_MAX_BINARY_BYTES = 8 * 1024 * 1024; // <= 8MB also backs up to Firestore chunks sequentially
+const TEAM_ADMIN_MEDIA_ROOM_REGEX = /^admin_[a-z0-9_-]{1,64}$/;
+export const MAX_CHAT_MEDIA_BYTES = 8 * 1024 * 1024; // 8MB max per image/document for reliable Firebase Firestore cross-device sync
+const SMALL_INLINE_BINARY_BYTES = 420_000; // <= ~420KB embeds directly inside single Firestore msg doc
+const FIRESTORE_CHUNK_MAX_BINARY_BYTES = 8 * 1024 * 1024; // <= 8MB syncs via Firestore media_chunks
 const CHUNK_CHAR_SIZE = 640_000; // ~640KB per Firestore chunk document (safely under 1MiB limit)
 const MAX_FIRESTORE_CHUNKS = 22;
 const MAX_IN_MEMORY_CACHE_BYTES = 1_200_000; // Never pin multi-MB files in JS RAM Map
+
+export function isAuthorizedMediaChatId(id?: string | null): boolean {
+  const clean = (id || '').trim();
+  return clean === SPECIAL_MEDIA_USER_ID || TEAM_ADMIN_MEDIA_ROOM_REGEX.test(clean);
+}
 
 export function isMediaEnabledForUser(params: {
   myUserId?: string | null;
   activeChatId?: string | null;
 }): boolean {
-  const myClean = (params.myUserId || '').trim().toLowerCase();
-  const chatClean = (params.activeChatId || '').trim().toLowerCase();
-  if (myClean === SPECIAL_MEDIA_USER_ID || chatClean === SPECIAL_MEDIA_USER_ID) {
-    return true;
-  }
-  return Boolean(myClean || chatClean);
+  return (
+    isAuthorizedMediaChatId(params.myUserId) ||
+    isAuthorizedMediaChatId(params.activeChatId)
+  );
 }
 
 export function getChatMediaServerFileUrl(
@@ -244,7 +248,7 @@ export async function getChatStorageQuotaInfo(): Promise<ChatStorageQuotaInfo> {
   }
 
   return {
-    perFileMaxMB: 50,
+    perFileMaxMB: 8,
     indexedDbUsedBytes,
     indexedDbItemCount,
     deviceQuotaBytes,
@@ -779,12 +783,12 @@ export async function downloadChatMedia(
 
 async function createCompressedImagePreviewFromFile(
   file: File,
-  maxDim = 1200
+  maxDim = 1120
 ): Promise<string> {
   return compressImageFileLightweight(file, {
     maxDimension: maxDim,
-    quality: 0.76,
-    maxBytes: 360_000,
+    quality: 0.74,
+    maxBytes: 220_000,
   });
 }
 
@@ -804,7 +808,7 @@ function uint8ToBase64(bytes: Uint8Array): string {
 async function setDocWithTimeout(
   ref: ReturnType<typeof doc>,
   data: Record<string, unknown>,
-  timeoutMs = 3000
+  timeoutMs = 10_000
 ): Promise<boolean> {
   if (isFirestoreWriteQuotaExhausted()) return false;
   let timer: number | undefined;
@@ -816,13 +820,13 @@ async function setDocWithTimeout(
       }),
     ]);
     if (res === 'timeout') {
-      markFirestoreWriteQuotaExhausted(60 * 1000);
+      markFirestoreWriteQuotaExhausted(15 * 1000);
       return false;
     }
     return true;
   } catch (err) {
     if (isQuotaExhaustedError(err)) {
-      markFirestoreWriteQuotaExhausted(120 * 1000);
+      markFirestoreWriteQuotaExhausted(60 * 1000);
     }
     return false;
   } finally {
@@ -841,7 +845,7 @@ async function uploadFirestoreMediaChunks(
 ): Promise<number> {
   if (
     isFirestoreWriteQuotaExhausted() ||
-    !chatId ||
+    !isAuthorizedMediaChatId(chatId) ||
     !mediaId ||
     !file ||
     file.size > FIRESTORE_CHUNK_MAX_BINARY_BYTES
@@ -937,7 +941,7 @@ export async function downloadFirestoreMediaChunksAsBlob(
   mediaId: string,
   fallbackMime = 'application/octet-stream'
 ): Promise<Blob | null> {
-  if (!chatId || !mediaId) return null;
+  if (!isAuthorizedMediaChatId(chatId) || !mediaId) return null;
 
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
@@ -1137,22 +1141,25 @@ export async function waitForMediaUploadReady(
 }
 
 /**
- * Prepares a selected media or document file with minimal network usage (never double-uploads!):
- * - For images: compresses once to a crisp 1200px JPEG (`<= 360KB`) sent inline in the message (0 extra upload requests!).
- * - For small files (`<= 360KB`): inlines directly in the message (0 extra upload requests!).
- * - For standard PDFs/files/media (`360KB < size <= 8MB`): uploads ONCE to Firestore `media_chunks` (with chunk 0 committed last so receivers never get a partial/corrupted file).
- * - For large files (`> 8MB`): streams raw binary ONCE to `/api/chat-media/binary`.
+ * Prepares a selected Image or Document file for Firebase Firestore + IndexedDB Direct Chat:
+ * - Restricts attachments strictly to Images & Documents (PDF, Word, Excel, ZIP, TXT, etc.) up to 8MB.
+ * - Images are compressed cleanly (`<= 220KB`) and embedded inline inside the single Firestore message doc (0 extra chunk writes!).
+ * - Documents `<= 420KB` embed inline inside the single Firestore message doc (0 extra chunk writes!).
+ * - Larger Documents (`420KB < size <= 8MB`) await sequential Firestore `media_chunks` commit so receivers get 100% intact downloads across Vercel & all devices.
  */
 export async function prepareAndStoreChatMedia(
   file: File,
   chatId: string,
   options?: { preferredMediaType?: ChatMediaType }
 ): Promise<StoredChatMedia> {
+  if (!isAuthorizedMediaChatId(chatId)) {
+    throw new Error('Attachments are restricted to authorized Direct Chat only.');
+  }
   if (!file || file.size <= 0) {
     throw new Error('Selected file is empty or unreadable.');
   }
   if (file.size > MAX_CHAT_MEDIA_BYTES) {
-    throw new Error('File must be under 50MB.');
+    throw new Error('Image or document must be under 8 MB for Firebase sync.');
   }
 
   const probedMime = await probeMimeFromMagicBytes(file);
@@ -1167,13 +1174,15 @@ export async function prepareAndStoreChatMedia(
       : 'application/octet-stream');
 
   let mediaType = detectChatMediaType(cleanMime, rawName);
+  if (mediaType === 'video' || mediaType === 'audio') {
+    throw new Error('Only images and documents (PDF, DOC, XLS, ZIP, TXT) are allowed in Direct Chat.');
+  }
   if (
     mediaType === 'file' &&
-    options?.preferredMediaType &&
-    options.preferredMediaType !== 'file' &&
+    options?.preferredMediaType === 'image' &&
     (!file.type || file.type === 'application/octet-stream')
   ) {
-    mediaType = options.preferredMediaType;
+    mediaType = 'image';
   }
 
   const now = Date.now();
@@ -1181,10 +1190,6 @@ export async function prepareAndStoreChatMedia(
   const defaultExt =
     mediaType === 'image'
       ? '.jpg'
-      : mediaType === 'video'
-      ? '.mp4'
-      : mediaType === 'audio'
-      ? '.mp3'
       : cleanMime === 'application/pdf'
       ? '.pdf'
       : '';
@@ -1198,12 +1203,11 @@ export async function prepareAndStoreChatMedia(
   if (mediaType === 'image') {
     const compressedPreview = await createCompressedImagePreviewFromFile(
       stableBlob as File,
-      1200
+      1120
     );
     if (compressedPreview && compressedPreview.length <= 620_000) {
       previewDataUrl = compressedPreview;
       smallDataUrl = compressedPreview;
-      // Use the compressed JPEG as the stored Blob so a 10MB camera photo only uses ~220KB network & storage!
       const compressedBlob = dataUrlToBlob(compressedPreview, 'image/jpeg');
       if (compressedBlob && compressedBlob.size > 0) {
         stableBlob = compressedBlob;
@@ -1219,12 +1223,11 @@ export async function prepareAndStoreChatMedia(
         smallDataUrl = '';
       }
     }
-  } else if (stableBlob.size <= 360_000) {
-    // Inline <=360KB PDFs/docs directly in the message doc (0 extra upload requests)
+  } else if (stableBlob.size <= 420_000) {
+    // Inline <=420KB PDFs/docs directly in the message doc (0 extra chunk writes!)
     try {
       const rawDataUrl = await blobToDataUrl(stableBlob);
-      if (rawDataUrl && rawDataUrl.length <= 520_000) {
-        // Ensure exact MIME prefix (e.g. data:application/pdf;base64,...)
+      if (rawDataUrl && rawDataUrl.length <= 620_000) {
         const commaIdx = rawDataUrl.indexOf(',');
         smallDataUrl =
           commaIdx !== -1
@@ -1256,7 +1259,7 @@ export async function prepareAndStoreChatMedia(
   // 1. Persist locally in IndexedDB
   try {
     const saved = await saveMediaToIndexedDB(record);
-    if (!saved && stableBlob === file && file.size <= 12 * 1024 * 1024) {
+    if (!saved && stableBlob === file && file.size <= FIRESTORE_CHUNK_MAX_BINARY_BYTES) {
       const ab = await file.arrayBuffer().catch(() => null);
       if (ab) {
         record.blob = new Blob([ab], { type: cleanMime });
@@ -1273,62 +1276,36 @@ export async function prepareAndStoreChatMedia(
     }
   }
 
-  // 2. Upload raw binary to `/api/chat-media/binary` for ALL attachments so `/api/chat-media/file/:mediaId/:fileName`
-  //    is immediately live (200 OK / 206 Partial Content) for both Sender and Receiver downloads and video/audio streaming!
-  //    For non-inline files <= 8MB (such as PDFs and documents), also persist to Firestore `media_chunks` sequentially
-  //    so cross-instance/container-restart recovery works 100% of the time without competing for upload bandwidth.
+  // 2. Upload non-inlined Documents (>420KB up to 8MB) to Firebase Firestore `media_chunks`
+  //    AND await completion before sending the message so cross-device / Vercel receivers never miss chunks!
   const isFullyInlined =
     (mediaType === 'image' && Boolean(previewDataUrl)) ||
-    Boolean(smallDataUrl && stableBlob.size <= 360_000);
+    Boolean(smallDataUrl && stableBlob.size <= 420_000);
 
   const payloadBlob = record.blob || stableBlob;
   if (payloadBlob && payloadBlob.size > 0) {
     if (isFullyInlined) {
-      // Compressed photos & tiny inline PDFs already embed in the message payload -> zero blocking upload wait!
+      // Compressed photos & <=420KB docs embed directly in the Firestore message doc; warm server cache optionally
       void uploadBinaryToServer(record, payloadBlob).catch(() => false);
     } else {
       const uploadPromise = (async () => {
-        const serverOk = await uploadBinaryToServer(record, payloadBlob).catch(
-          () => false
-        );
+        const [chunks] = await Promise.all([
+          payloadBlob.size <= FIRESTORE_CHUNK_MAX_BINARY_BYTES
+            ? uploadFirestoreMediaChunks(
+                chatId,
+                mediaId,
+                payloadBlob,
+                cleanMime,
+                now
+              ).catch(() => 0)
+            : Promise.resolve(0),
+          uploadBinaryToServer(record, payloadBlob).catch(() => false),
+        ]);
 
-        if (serverOk) {
-          if (
-            payloadBlob.size <= FIRESTORE_CHUNK_MAX_BINARY_BYTES &&
-            !isFirestoreWriteQuotaExhausted()
-          ) {
-            void uploadFirestoreMediaChunks(
-              chatId,
-              mediaId,
-              payloadBlob,
-              cleanMime,
-              now
-            )
-              .then((chunks) => {
-                if (chunks > 0) record.totalChunks = chunks;
-              })
-              .catch(() => {});
-          }
+        if (chunks > 0) {
+          record.totalChunks = chunks;
           return true;
         }
-
-        if (
-          payloadBlob.size <= FIRESTORE_CHUNK_MAX_BINARY_BYTES &&
-          !isFirestoreWriteQuotaExhausted()
-        ) {
-          const chunks = await uploadFirestoreMediaChunks(
-            chatId,
-            mediaId,
-            payloadBlob,
-            cleanMime,
-            now
-          ).catch(() => 0);
-          if (chunks > 0) {
-            record.totalChunks = chunks;
-          }
-          return chunks > 0;
-        }
-
         return false;
       })()
         .catch(() => false)

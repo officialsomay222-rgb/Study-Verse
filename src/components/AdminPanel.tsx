@@ -66,12 +66,15 @@ import {
 } from 'lucide-react';
 import { ImageWithFallback } from './ImageWithFallback';
 import {
+  AUTHORIZED_DIRECT_CHAT_USER_ID,
   deleteChatHistory,
   fetchAllChatUsersFromServer,
   fetchChatUsersFromServerApi,
+  getTeamAdminChatId,
+  isAuthorizedDirectChatUser,
+  isTeamAdminChatId,
   markDirectChatAsRead,
   mergeChatUserLists,
-  purgeUnnamedBotVisitors,
   saveGlobalConfigToFirestore,
   sendDirectChatMessage,
   subscribeToAllChatUsers,
@@ -338,15 +341,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [confirmDeleteMemberId, setConfirmDeleteMemberId] = useState<string | null>(null);
   const [confirmResetAll, setConfirmResetAll] = useState(false);
 
-  // Owner-Only Chats Management State (Pin Chat, Delete Chat, Strict Read Receipts)
+  // Owner-Only Chats Management State (Locked 1-on-1 Partner: u_mwezhuoi_khdot8)
   const [adminChatUsersFirestore, setAdminChatUsersFirestore] = useState<ChatUserProfile[]>([]);
   const [adminChatUsersServer, setAdminChatUsersServer] = useState<ChatUserProfile[]>([]);
-  const [chatSearch, setChatSearch] = useState('');
-  const [chatFilter, setChatFilter] = useState<'all' | 'pinned' | 'unread' | 'online'>('all');
   const [adminPinBusyId, setAdminPinBusyId] = useState<string | null>(null);
   const [confirmDeleteAdminChatId, setConfirmDeleteAdminChatId] = useState<string | null>(null);
   const [isDeletingAdminChat, setIsDeletingAdminChat] = useState(false);
-  const [activeAdminChatId, setActiveAdminChatId] = useState<string | null>(null);
+  const [activeAdminChatId, setActiveAdminChatId] = useState<string | null>(
+    AUTHORIZED_DIRECT_CHAT_USER_ID
+  );
   const [adminThreadMessages, setAdminThreadMessages] = useState<ChatMessage[]>([]);
   const [adminReplyText, setAdminReplyText] = useState('');
   const [isSendingAdminReply, setIsSendingAdminReply] = useState(false);
@@ -835,6 +838,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     showToast(`Password updated for @${member.userId}.`);
   };
 
+  const activeTeamMembersForChat = useMemo(
+    () =>
+      (ownerConfig.teamMembers || []).filter(
+        (m) => m.active !== false && Boolean(getTeamAdminChatId(m.userId))
+      ),
+    [ownerConfig.teamMembers]
+  );
+
+  const adminChatRoomIds = useMemo(
+    () =>
+      activeTeamMembersForChat
+        .map((m) => getTeamAdminChatId(m.userId))
+        .filter(Boolean),
+    [activeTeamMembersForChat]
+  );
+
   // Owner-Only Chats Subscription (doomloaded: only active when Owner opens 'chats' tab)
   useEffect(() => {
     if (!session?.authenticated || currentRole !== 'owner' || effectiveTab !== 'chats') {
@@ -843,19 +862,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     let cancelled = false;
     setIsSyncingChats(true);
+    setActiveAdminChatId((prev) =>
+      prev && isAuthorizedDirectChatUser(prev) ? prev : AUTHORIZED_DIRECT_CHAT_USER_ID
+    );
 
-    const unsubUsers = subscribeToAllChatUsers((users) => {
-      if (!cancelled) {
-        setAdminChatUsersFirestore(users);
-        setIsSyncingChats(false);
-      }
-    });
+    const unsubUsers = subscribeToAllChatUsers(
+      (users) => {
+        if (!cancelled) {
+          setAdminChatUsersFirestore(users);
+          setIsSyncingChats(false);
+        }
+      },
+      undefined,
+      adminChatRoomIds
+    );
 
     const loadServerChats = async () => {
       try {
-        await purgeUnnamedBotVisitors({ ownerToken: session.token }).catch(() => 0);
         const [fsUsers, apiResult] = await Promise.all([
-          fetchAllChatUsersFromServer(),
+          fetchAllChatUsersFromServer(adminChatRoomIds),
           fetchChatUsersFromServerApi(session.token),
         ]);
         if (!cancelled) {
@@ -875,7 +900,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       cancelled = true;
       unsubUsers();
     };
-  }, [session?.authenticated, session?.token, currentRole, effectiveTab]);
+  }, [session?.authenticated, session?.token, currentRole, effectiveTab, adminChatRoomIds]);
 
   // Active Chat Thread Subscription inside Owner Chats Tab
   useEffect(() => {
@@ -913,28 +938,61 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     };
   }, [session?.authenticated, currentRole, effectiveTab, activeAdminChatId]);
 
-  const mergedAdminChatUsers = useMemo(
-    () => mergeChatUserLists(adminChatUsersFirestore, adminChatUsersServer),
-    [adminChatUsersFirestore, adminChatUsersServer]
-  );
+  const mergedAdminChatUsers = useMemo(() => {
+    const merged = mergeChatUserLists(adminChatUsersFirestore, adminChatUsersServer).filter((u) =>
+      isAuthorizedDirectChatUser(u.userId)
+    );
+    const byId = new Map<string, ChatUserProfile>();
+    merged.forEach((u) => byId.set(u.userId, u));
 
-  const filteredAdminChatUsers = useMemo(() => {
-    const q = chatSearch.trim().toLowerCase();
-    return mergedAdminChatUsers.filter((u) => {
-      if (chatFilter === 'pinned' && !u.pinnedByAdmin) return false;
-      if (chatFilter === 'unread' && (u.unreadByAdmin || 0) <= 0) return false;
-      if (chatFilter === 'online' && !u.isOnline) return false;
-      if (!q) return true;
+    if (!byId.has(AUTHORIZED_DIRECT_CHAT_USER_ID)) {
+      byId.set(AUTHORIZED_DIRECT_CHAT_USER_ID, {
+        userId: AUTHORIZED_DIRECT_CHAT_USER_ID,
+        name: `Member (${AUTHORIZED_DIRECT_CHAT_USER_ID.slice(-6)})`,
+        avatarUrl: '',
+        hasSetName: true,
+        createdAt: 1,
+        updatedAt: 1,
+      });
+    }
+
+    activeTeamMembersForChat.forEach((member) => {
+      const chatId = getTeamAdminChatId(member.userId);
+      if (!chatId) return;
+      if (!byId.has(chatId)) {
+        byId.set(chatId, {
+          userId: chatId,
+          name: member.name || member.userId,
+          avatarUrl: '',
+          hasSetName: true,
+          createdAt: member.createdAt || 1,
+          updatedAt: member.createdAt || 1,
+        });
+      }
+    });
+
+    return Array.from(byId.values()).sort((a, b) => {
+      if (Boolean(a.pinnedByAdmin) !== Boolean(b.pinnedByAdmin)) {
+        return a.pinnedByAdmin ? -1 : 1;
+      }
+      if (a.pinnedByAdmin && b.pinnedByAdmin) {
+        return (b.pinnedAt || 0) - (a.pinnedAt || 0);
+      }
+      if (Boolean(a.isOnline) !== Boolean(b.isOnline)) {
+        return a.isOnline ? -1 : 1;
+      }
       return (
-        u.name.toLowerCase().includes(q) ||
-        u.userId.toLowerCase().includes(q) ||
-        (u.lastMessageText || '').toLowerCase().includes(q)
+        Math.max(b.lastMessageAt || 0, b.updatedAt || 0) -
+        Math.max(a.lastMessageAt || 0, a.updatedAt || 0)
       );
     });
-  }, [mergedAdminChatUsers, chatSearch, chatFilter]);
+  }, [adminChatUsersFirestore, adminChatUsersServer, activeTeamMembersForChat]);
 
   const activeAdminChatUser = useMemo(
-    () => mergedAdminChatUsers.find((u) => u.userId === activeAdminChatId) || null,
+    () =>
+      mergedAdminChatUsers.find((u) => u.userId === activeAdminChatId) ||
+      mergedAdminChatUsers[0] ||
+      null,
     [mergedAdminChatUsers, activeAdminChatId]
   );
 
@@ -947,55 +1005,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (currentRole !== 'owner') return;
     setIsSyncingChats(true);
     try {
-      await purgeUnnamedBotVisitors({ ownerToken: session?.token }).catch(() => 0);
       const [fsUsers, apiResult] = await Promise.all([
-        fetchAllChatUsersFromServer(),
+        fetchAllChatUsersFromServer(adminChatRoomIds),
         fetchChatUsersFromServerApi(session?.token),
       ]);
       setAdminChatUsersFirestore(fsUsers);
       setAdminChatUsersServer(apiResult.users);
-      showToast('Chats synced!');
+      showToast('1-on-1 chat synced!');
     } catch {
-      showToast('Failed to sync chats.');
-    } finally {
-      setIsSyncingChats(false);
-    }
-  };
-
-  const zeroMsgLinuxBotsCount = useMemo(
-    () =>
-      mergedAdminChatUsers.filter(
-        (u) =>
-          !u.pinnedByAdmin &&
-          !u.lastMessageAt &&
-          !u.lastMessageText &&
-          typeof u.deviceLabel === 'string' &&
-          /\bLinux\b/i.test(u.deviceLabel)
-      ).length,
-    [mergedAdminChatUsers]
-  );
-
-  const handleAdminCleanLinuxBots = async () => {
-    if (currentRole !== 'owner' || isSyncingChats) return;
-    setIsSyncingChats(true);
-    try {
-      const removed = await purgeUnnamedBotVisitors({
-        ownerToken: session?.token,
-        includeZeroMessageLinux: true,
-      });
-      const [fsUsers, apiResult] = await Promise.all([
-        fetchAllChatUsersFromServer(),
-        fetchChatUsersFromServerApi(session?.token),
-      ]);
-      setAdminChatUsersFirestore(fsUsers);
-      setAdminChatUsersServer(apiResult.users);
-      showToast(
-        removed > 0
-          ? `Removed ${removed} Linux/bot visitor${removed === 1 ? '' : 's'}.`
-          : 'No bot visitors found.'
-      );
-    } catch {
-      showToast('Could not clean bot visitors.');
+      showToast('Failed to sync chat.');
     } finally {
       setIsSyncingChats(false);
     }
@@ -1040,10 +1058,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       });
       setAdminChatUsersFirestore((prev) => prev.filter((u) => u.userId !== chatId));
       setAdminChatUsersServer((prev) => prev.filter((u) => u.userId !== chatId));
-      if (activeAdminChatId === chatId) {
-        setActiveAdminChatId(null);
-        setAdminThreadMessages([]);
-      }
+      setAdminThreadMessages([]);
       setConfirmDeleteAdminChatId(null);
       showToast('Chat & messages permanently deleted.');
     } catch {
@@ -2115,427 +2130,307 @@ export const DEFAULT_USER: UserConfig = {
         )}
 
         {/* ===================================================================
-            TAB 1B: DIRECT CHATS MANAGEMENT — PIN CHAT & DELETE CHAT (OWNER ONLY)
+            TAB 1B: LOCKED 1-ON-1 DIRECT CHAT MANAGER (OWNER ONLY)
            =================================================================== */}
         {effectiveTab === 'chats' && currentRole === 'owner' && (
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold tracking-tight">Direct Chats Manager</h2>
+                <h2 className="text-base font-bold tracking-tight">
+                  Private 1-on-1 Firebase Chat
+                </h2>
                 <p className={`text-xs tabular-nums ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                  {mergedAdminChatUsers.length} tracked chats ·{' '}
-                  {mergedAdminChatUsers.filter((u) => u.pinnedByAdmin).length} pinned · Pin priority threads to top or delete chats permanently.
+                  Owner ↔ <span className="font-mono font-bold">{AUTHORIZED_DIRECT_CHAT_USER_ID}</span> + Verified Listed Admins · Images &amp; Documents up to 8 MB.
                 </p>
               </div>
 
-              <div className="flex items-center gap-2">
-                <div className="relative flex-1 sm:w-64">
-                  <Search
-                    size={14}
-                    className={`absolute left-3 top-1/2 -translate-y-1/2 ${
-                      isDark ? 'text-slate-500' : 'text-slate-400'
-                    }`}
-                  />
-                  <input
-                    type="text"
-                    placeholder="Search user name, ID, message..."
-                    value={chatSearch}
-                    onChange={(e) => setChatSearch(e.target.value)}
-                    className={`w-full border rounded-xl pl-8 pr-8 py-2 text-xs transition-colors focus:outline-none ${
-                      isDark
-                        ? 'bg-[#0F172A] border-slate-800 text-white placeholder:text-slate-500 focus:border-indigo-500'
-                        : 'bg-white border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-indigo-600'
-                    }`}
-                  />
-                  {chatSearch && (
-                    <button
-                      type="button"
-                      onClick={() => setChatSearch('')}
-                      aria-label="Clear search"
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
-                    >
-                      <X size={13} />
-                    </button>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleAdminRefreshChats}
-                  disabled={isSyncingChats}
-                  className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-                    isDark
-                      ? 'bg-[#0F172A] border-slate-800 text-slate-200 hover:border-slate-700'
-                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <RotateCcw size={13} className={isSyncingChats ? 'animate-spin' : ''} />
-                  <span>{isSyncingChats ? 'Syncing...' : 'Sync'}</span>
-                </button>
-
-                {zeroMsgLinuxBotsCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleAdminCleanLinuxBots}
-                    disabled={isSyncingChats}
-                    className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-                      isDark
-                        ? 'bg-rose-500/15 border-rose-500/30 text-rose-300 hover:bg-rose-500/25'
-                        : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
-                    }`}
-                  >
-                    <Trash2 size={13} />
-                    <span>Clean Bots ({zeroMsgLinuxBotsCount})</span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Filter Bar */}
-            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
-              {(
-                [
-                  ['all', 'All Chats'],
-                  ['pinned', 'Pinned'],
-                  ['unread', 'Unread'],
-                  ['online', 'Online Now'],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setChatFilter(key)}
-                  className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-semibold border whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    chatFilter === key
-                      ? 'bg-indigo-600 border-indigo-500 text-white'
-                      : isDark
-                      ? 'bg-[#0F172A] border-slate-800 text-slate-400 hover:text-white'
-                      : 'bg-white border-slate-200 text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            {filteredAdminChatUsers.length === 0 ? (
-              <div
-                className={`p-10 rounded-2xl border border-dashed text-center space-y-2 ${
-                  isDark ? 'border-slate-800 text-slate-400' : 'border-slate-200 text-slate-500'
+              <button
+                type="button"
+                onClick={handleAdminRefreshChats}
+                disabled={isSyncingChats}
+                className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto ${
+                  isDark
+                    ? 'bg-[#0F172A] border-slate-800 text-slate-200 hover:border-slate-700'
+                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                <MessageCircle size={26} className="mx-auto text-indigo-400 opacity-80" />
-                <p className="text-sm font-semibold">No chats match this filter</p>
-                <p className="text-xs">
-                  Users and site visitors appear here automatically as soon as they visit or message.
-                </p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-                {/* Left Column: Chat List */}
-                <div className={`${activeAdminChatUser ? 'lg:col-span-6' : 'lg:col-span-12'} space-y-2.5`}>
-                  {filteredAdminChatUsers.map((u) => {
-                    const isSelected = activeAdminChatId === u.userId;
-                    const isConfirming = confirmDeleteAdminChatId === u.userId;
-                    const unreadCount = u.unreadByAdmin || 0;
+                <RotateCcw size={13} className={isSyncingChats ? 'animate-spin' : ''} />
+                <span>{isSyncingChats ? 'Syncing...' : 'Sync Firebase'}</span>
+              </button>
+            </div>
 
-                    return (
-                      <div
-                        key={u.userId}
-                        className={`p-3.5 rounded-2xl border transition-colors space-y-2.5 ${
-                          isSelected
-                            ? isDark
-                              ? 'bg-indigo-500/10 border-indigo-500/40'
-                              : 'bg-indigo-50/70 border-indigo-300'
-                            : u.pinnedByAdmin
-                            ? isDark
-                              ? 'bg-[#0F172A] border-amber-500/30'
-                              : 'bg-amber-50/35 border-amber-200'
-                            : isDark
-                            ? 'bg-[#0F172A] border-slate-800'
-                            : 'bg-white border-slate-200'
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-3">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+              {/* Left Column: Locked Partner Card */}
+              <div className="lg:col-span-5 space-y-2.5">
+                {mergedAdminChatUsers.map((u) => {
+                  const isSelected = activeAdminChatId === u.userId;
+                  const isConfirming = confirmDeleteAdminChatId === u.userId;
+                  const unreadCount = u.unreadByAdmin || 0;
+
+                  return (
+                    <div
+                      key={u.userId}
+                      className={`p-3.5 rounded-2xl border transition-colors space-y-2.5 ${
+                        isSelected
+                          ? isDark
+                            ? 'bg-indigo-500/10 border-indigo-500/40'
+                            : 'bg-indigo-50/70 border-indigo-300'
+                          : isDark
+                          ? 'bg-[#0F172A] border-slate-800'
+                          : 'bg-white border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setActiveAdminChatId(u.userId)}
+                          className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                        >
+                          <div className="relative shrink-0">
+                            <ImageWithFallback
+                              src={u.avatarUrl}
+                              alt={u.name}
+                              fallbackText={u.name}
+                              className="w-11 h-11 rounded-full object-cover border border-indigo-500/35"
+                              containerClassName="w-11 h-11 rounded-full"
+                            />
+                            {u.isOnline && (
+                              <span
+                                title="Online"
+                                className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-400 border-2 border-[#0F172A]"
+                              />
+                            )}
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-bold text-sm truncate">{u.name}</span>
+                              {isTeamAdminChatId(u.userId) && (
+                                <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 shrink-0">
+                                  ADMIN
+                                </span>
+                              )}
+                              {u.pinnedByAdmin && (
+                                <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-400">
+                                  <Pin size={10} /> Pinned
+                                </span>
+                              )}
+                              {unreadCount > 0 && (
+                                <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-indigo-600 text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
+                                  {unreadCount}
+                                </span>
+                              )}
+                            </div>
+                            <p
+                              className={`text-[11px] font-mono truncate ${
+                                isDark ? 'text-slate-400' : 'text-slate-500'
+                              }`}
+                            >
+                              @{u.userId} {u.isOnline ? '· Online' : ''}
+                            </p>
+                            <p
+                              className={`text-xs mt-1 truncate ${
+                                isDark ? 'text-slate-300' : 'text-slate-700'
+                              }`}
+                            >
+                              {u.lastMessageText || 'No messages yet'}
+                            </p>
+                          </div>
+                        </button>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleAdminTogglePinChat(u)}
+                            disabled={adminPinBusyId === u.userId}
+                            title={u.pinnedByAdmin ? 'Unpin chat' : 'Pin chat'}
+                            aria-label={u.pinnedByAdmin ? 'Unpin chat' : 'Pin chat'}
+                            className={`min-h-[40px] min-w-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                              u.pinnedByAdmin
+                                ? 'bg-amber-500/15 border-amber-400/35 text-amber-400'
+                                : isDark
+                                ? 'bg-[#090D16] border-slate-800 text-slate-300 hover:border-slate-700'
+                                : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            {u.pinnedByAdmin ? <PinOff size={13} /> : <Pin size={13} />}
+                            <span className="hidden sm:inline">
+                              {u.pinnedByAdmin ? 'Unpin' : 'Pin'}
+                            </span>
+                          </button>
+
                           <button
                             type="button"
                             onClick={() =>
-                              setActiveAdminChatId(isSelected ? null : u.userId)
+                              setConfirmDeleteAdminChatId(isConfirming ? null : u.userId)
                             }
-                            className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                            title="Delete chat"
+                            aria-label="Delete chat"
+                            className={`min-h-[40px] min-w-[40px] rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
+                              isConfirming
+                                ? 'bg-rose-600 border-rose-500 text-white'
+                                : isDark
+                                ? 'bg-rose-500/10 border-rose-500/20 text-rose-300 hover:bg-rose-500/20'
+                                : 'bg-rose-50 border-rose-200 text-rose-600 hover:bg-rose-100'
+                            }`}
                           >
-                            <div className="relative shrink-0">
-                              <ImageWithFallback
-                                src={u.avatarUrl}
-                                alt={u.name}
-                                fallbackText={u.name}
-                                className="w-11 h-11 rounded-full object-cover border border-indigo-500/35"
-                                containerClassName="w-11 h-11 rounded-full"
-                              />
-                              {u.isOnline && (
-                                <span
-                                  title="Online"
-                                  className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-400 border-2 border-[#0F172A]"
-                                />
-                              )}
-                            </div>
-
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="font-bold text-sm truncate">{u.name}</span>
-                                {u.pinnedByAdmin && (
-                                  <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-400">
-                                    <Pin size={10} /> Pinned
-                                  </span>
-                                )}
-                                {unreadCount > 0 && (
-                                  <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-indigo-600 text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
-                                    {unreadCount}
-                                  </span>
-                                )}
-                              </div>
-                              <p
-                                className={`text-[11px] font-mono truncate ${
-                                  isDark ? 'text-slate-400' : 'text-slate-500'
-                                }`}
-                              >
-                                @{u.userId} · {u.deviceLabel || 'Device'} · {u.visitCount || 1} visits
-                              </p>
-                              <p
-                                className={`text-xs mt-1 truncate ${
-                                  isDark ? 'text-slate-300' : 'text-slate-700'
-                                }`}
-                              >
-                                {u.lastMessageText || 'No messages yet'}
-                              </p>
-                            </div>
+                            <Trash2 size={14} />
                           </button>
+                        </div>
+                      </div>
 
+                      {isConfirming && (
+                        <div
+                          className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                            isDark
+                              ? 'bg-rose-950/60 border-rose-500/30 text-rose-200'
+                              : 'bg-rose-50 border-rose-200 text-rose-800'
+                          }`}
+                        >
+                          <span className="font-semibold truncate">
+                            Clear all messages with {u.name}?
+                          </span>
                           <div className="flex items-center gap-1.5 shrink-0">
                             <button
                               type="button"
-                              onClick={() => handleAdminTogglePinChat(u)}
-                              disabled={adminPinBusyId === u.userId}
-                              title={u.pinnedByAdmin ? 'Unpin chat' : 'Pin chat'}
-                              aria-label={u.pinnedByAdmin ? 'Unpin chat' : 'Pin chat'}
-                              className={`min-h-[40px] min-w-[40px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
-                                u.pinnedByAdmin
-                                  ? 'bg-amber-500/15 border-amber-400/35 text-amber-400'
-                                  : isDark
-                                  ? 'bg-[#090D16] border-slate-800 text-slate-300 hover:border-slate-700'
-                                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                              }`}
+                              disabled={isDeletingAdminChat}
+                              onClick={() => handleAdminDeleteChat(u.userId)}
+                              className="min-h-[34px] px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer"
                             >
-                              {u.pinnedByAdmin ? <PinOff size={13} /> : <Pin size={13} />}
-                              <span className="hidden sm:inline">
-                                {u.pinnedByAdmin ? 'Unpin' : 'Pin'}
-                              </span>
+                              {isDeletingAdminChat ? 'Deleting...' : 'Delete'}
                             </button>
-
                             <button
                               type="button"
-                              onClick={() =>
-                                setActiveAdminChatId(isSelected ? null : u.userId)
-                              }
-                              title="View & Reply"
-                              className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
-                                isSelected
-                                  ? 'bg-indigo-600 text-white'
-                                  : isDark
-                                  ? 'bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 hover:bg-indigo-500/25'
-                                  : 'bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100'
+                              onClick={() => setConfirmDeleteAdminChatId(null)}
+                              className={`min-h-[34px] px-2.5 rounded-lg font-semibold cursor-pointer ${
+                                isDark
+                                  ? 'bg-slate-800 text-slate-200'
+                                  : 'bg-white border border-slate-200 text-slate-700'
                               }`}
                             >
-                              <MessageCircle size={13} />
-                              <span className="hidden sm:inline">
-                                {isSelected ? 'Close' : 'Open'}
-                              </span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setConfirmDeleteAdminChatId(isConfirming ? null : u.userId)
-                              }
-                              title="Delete chat"
-                              aria-label="Delete chat"
-                              className={`min-h-[40px] min-w-[40px] rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
-                                isConfirming
-                                  ? 'bg-rose-600 border-rose-500 text-white'
-                                  : isDark
-                                  ? 'bg-rose-500/10 border-rose-500/20 text-rose-300 hover:bg-rose-500/20'
-                                  : 'bg-rose-50 border-rose-200 text-rose-600 hover:bg-rose-100'
-                              }`}
-                            >
-                              <Trash2 size={14} />
+                              Cancel
                             </button>
                           </div>
                         </div>
-
-                        {isConfirming && (
-                          <div
-                            className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
-                              isDark
-                                ? 'bg-rose-950/60 border-rose-500/30 text-rose-200'
-                                : 'bg-rose-50 border-rose-200 text-rose-800'
-                            }`}
-                          >
-                            <span className="font-semibold truncate">
-                              Delete {u.name} &amp; all messages?
-                            </span>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                disabled={isDeletingAdminChat}
-                                onClick={() => handleAdminDeleteChat(u.userId)}
-                                className="min-h-[34px] px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer"
-                              >
-                                {isDeletingAdminChat ? 'Deleting...' : 'Delete'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteAdminChatId(null)}
-                                className={`min-h-[34px] px-2.5 rounded-lg font-semibold cursor-pointer ${
-                                  isDark
-                                    ? 'bg-slate-800 text-slate-200'
-                                    : 'bg-white border border-slate-200 text-slate-700'
-                                }`}
-                              >
-                                Cancel
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Right Column: Live Thread Inspector & Quick Reply */}
-                {activeAdminChatUser && (
-                  <div
-                    className={`lg:col-span-6 p-4 rounded-2xl border flex flex-col space-y-3 ${
-                      isDark ? 'bg-[#0F172A] border-slate-800' : 'bg-white border-slate-200'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 border-b pb-3 border-slate-800/60">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <h3 className="text-sm font-bold truncate">
-                            {activeAdminChatUser.name}
-                          </h3>
-                          {activeAdminChatUser.pinnedByAdmin && (
-                            <span className="text-[10px] font-bold text-amber-400 inline-flex items-center gap-0.5">
-                              <Pin size={10} /> Pinned
-                            </span>
-                          )}
-                        </div>
-                        <p className={`text-[11px] font-mono ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                          @{activeAdminChatUser.userId}
-                        </p>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => setActiveAdminChatId(null)}
-                        aria-label="Close thread"
-                        className={`min-h-[36px] min-w-[36px] rounded-xl flex items-center justify-center cursor-pointer ${
-                          isDark ? 'bg-slate-800 text-slate-300' : 'bg-slate-100 text-slate-700'
-                        }`}
-                      >
-                        <X size={15} />
-                      </button>
-                    </div>
-
-                    <div className="max-h-[340px] overflow-y-auto space-y-2 pr-1">
-                      {adminThreadMessages.length === 0 ? (
-                        <p className={`text-xs text-center py-8 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                          No messages in this thread yet. Send a message below to start chatting.
-                        </p>
-                      ) : (
-                        adminThreadMessages.map((msg) => {
-                          const isOwnerMsg = msg.senderRole === 'admin';
-                          const peerLastReadAt = activeAdminChatUser.userLastReadAt || 0;
-                          const isSeen =
-                            isOwnerMsg && peerLastReadAt > 0 && msg.createdAt <= peerLastReadAt;
-
-                          return (
-                            <div
-                              key={msg.id}
-                              className={`flex flex-col ${isOwnerMsg ? 'items-end' : 'items-start'}`}
-                            >
-                              <div
-                                className={`max-w-[85%] px-3.5 py-2 rounded-2xl text-xs leading-relaxed ${
-                                  isOwnerMsg
-                                    ? 'bg-indigo-600 text-white'
-                                    : isDark
-                                    ? 'bg-[#090D16] border border-slate-800 text-slate-200'
-                                    : 'bg-slate-100 text-slate-900'
-                                }`}
-                              >
-                                {(msg.mediaId || msg.mediaUrl) && (
-                                  <ChatMediaAttachment
-                                    msg={msg}
-                                    chatId={activeAdminChatUser.userId}
-                                    isMine={isOwnerMsg}
-                                    isDark={isDark}
-                                  />
-                                )}
-                                {msg.text && (
-                                  <p className="whitespace-pre-wrap break-words">{msg.text}</p>
-                                )}
-                              </div>
-                              <div
-                                className={`flex items-center gap-1 mt-0.5 px-1 text-[10px] tabular-nums ${
-                                  isDark ? 'text-slate-500' : 'text-slate-400'
-                                }`}
-                              >
-                                <span>
-                                  {new Date(msg.createdAt).toLocaleTimeString([], {
-                                    hour: '2-digit',
-                                    minute: '2-digit',
-                                  })}
-                                </span>
-                                {isOwnerMsg &&
-                                  (isSeen ? (
-                                    <CheckCheck size={12} className="text-sky-400" />
-                                  ) : (
-                                    <Check size={11} className="opacity-75" />
-                                  ))}
-                              </div>
-                            </div>
-                          );
-                        })
                       )}
                     </div>
-
-                    <form onSubmit={handleAdminSendQuickReply} className="flex items-center gap-2 pt-2 border-t border-slate-800/60">
-                      <input
-                        type="text"
-                        enterKeyHint="send"
-                        maxLength={2000}
-                        placeholder={`Reply to ${activeAdminChatUser.name}...`}
-                        value={adminReplyText}
-                        onChange={(e) => setAdminReplyText(e.target.value)}
-                        className={`flex-1 min-h-[42px] border rounded-xl px-3.5 py-2 text-xs focus:outline-none ${
-                          isDark
-                            ? 'bg-[#090D16] border-slate-800 text-white placeholder:text-slate-500 focus:border-indigo-500'
-                            : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-indigo-600'
-                        }`}
-                      />
-                      <button
-                        type="submit"
-                        disabled={isSendingAdminReply || !adminReplyText.trim()}
-                        className="min-h-[42px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
-                      >
-                        <Send size={13} />
-                        <span>Send</span>
-                      </button>
-                    </form>
-                  </div>
-                )}
+                  );
+                })}
               </div>
-            )}
+
+              {/* Right Column: Live Thread Inspector & Quick Reply */}
+              {activeAdminChatUser && (
+                <div
+                  className={`lg:col-span-7 p-4 rounded-2xl border flex flex-col space-y-3 ${
+                    isDark ? 'bg-[#0F172A] border-slate-800' : 'bg-white border-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 border-b pb-3 border-slate-800/60">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-sm font-bold truncate">
+                          {activeAdminChatUser.name}
+                        </h3>
+                        {activeAdminChatUser.pinnedByAdmin && (
+                          <span className="text-[10px] font-bold text-amber-400 inline-flex items-center gap-0.5">
+                            <Pin size={10} /> Pinned
+                          </span>
+                        )}
+                      </div>
+                      <p className={`text-[11px] font-mono ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                        @{activeAdminChatUser.userId}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="max-h-[340px] overflow-y-auto space-y-2 pr-1">
+                    {adminThreadMessages.length === 0 ? (
+                      <p className={`text-xs text-center py-8 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                        No messages in this thread yet. Send a message below to start chatting.
+                      </p>
+                    ) : (
+                      adminThreadMessages.map((msg) => {
+                        const isOwnerMsg = msg.senderRole === 'admin';
+                        const peerLastReadAt = activeAdminChatUser.userLastReadAt || 0;
+                        const isSeen =
+                          isOwnerMsg && peerLastReadAt > 0 && msg.createdAt <= peerLastReadAt;
+
+                        return (
+                          <div
+                            key={msg.id}
+                            className={`flex flex-col ${isOwnerMsg ? 'items-end' : 'items-start'}`}
+                          >
+                            <div
+                              className={`max-w-[85%] px-3.5 py-2 rounded-2xl text-xs leading-relaxed ${
+                                isOwnerMsg
+                                  ? 'bg-indigo-600 text-white'
+                                  : isDark
+                                  ? 'bg-[#090D16] border border-slate-800 text-slate-200'
+                                  : 'bg-slate-100 text-slate-900'
+                              }`}
+                            >
+                              {(msg.mediaId || msg.mediaUrl) && (
+                                <ChatMediaAttachment
+                                  msg={msg}
+                                  chatId={activeAdminChatUser.userId}
+                                  isMine={isOwnerMsg}
+                                  isDark={isDark}
+                                />
+                              )}
+                              {msg.text && (
+                                <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+                              )}
+                            </div>
+                            <div
+                              className={`flex items-center gap-1 mt-0.5 px-1 text-[10px] tabular-nums ${
+                                isDark ? 'text-slate-500' : 'text-slate-400'
+                              }`}
+                            >
+                              <span>
+                                {new Date(msg.createdAt).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </span>
+                              {isOwnerMsg &&
+                                (isSeen ? (
+                                  <CheckCheck size={12} className="text-sky-400" />
+                                ) : (
+                                  <Check size={11} className="opacity-75" />
+                                ))}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <form onSubmit={handleAdminSendQuickReply} className="flex items-center gap-2 pt-2 border-t border-slate-800/60">
+                    <input
+                      type="text"
+                      enterKeyHint="send"
+                      maxLength={2000}
+                      placeholder={`Reply to ${activeAdminChatUser.name}...`}
+                      value={adminReplyText}
+                      onChange={(e) => setAdminReplyText(e.target.value)}
+                      className={`flex-1 min-h-[42px] border rounded-xl px-3.5 py-2 text-xs focus:outline-none ${
+                        isDark
+                          ? 'bg-[#090D16] border-slate-800 text-white placeholder:text-slate-500 focus:border-indigo-500'
+                          : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-indigo-600'
+                      }`}
+                    />
+                    <button
+                      type="submit"
+                      disabled={isSendingAdminReply || !adminReplyText.trim()}
+                      className="min-h-[42px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                    >
+                      <Send size={13} />
+                      <span>Send</span>
+                    </button>
+                  </form>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -2557,7 +2452,7 @@ export const DEFAULT_USER: UserConfig = {
                   Create Team Editor ID
                 </h2>
                 <p className={`text-xs mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                  Team members can sign in with their ID & Password to edit only the Home Page modules and sub-sections.
+                  Listed admins can sign in to edit Home Page modules and also verify once per device to open private 1-on-1 Firestore Direct Chat with the Owner.
                 </p>
               </div>
 

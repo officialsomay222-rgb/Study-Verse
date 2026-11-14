@@ -170,8 +170,8 @@
         },
         "mediaType": {
           "type": "string",
-          "enum": ["image", "video", "audio", "file"],
-          "description": "Category of the attached media"
+          "enum": ["image", "file"],
+          "description": "Category of the attached image or document"
         },
         "mediaName": {
           "type": "string",
@@ -183,7 +183,7 @@
         },
         "mediaSize": {
           "type": "number",
-          "description": "File size in bytes"
+          "description": "File size in bytes (max 8 MB)"
         },
         "mediaUrl": {
           "type": "string",
@@ -194,7 +194,7 @@
     },
     "ChatMediaChunk": {
       "title": "ChatMediaChunk",
-      "description": "Chunked payload for cross-device delivery of larger PDFs, documents, and high-res media",
+      "description": "Chunked payload for cross-device delivery of larger PDFs and documents",
       "type": "object",
       "properties": {
         "mediaId": {
@@ -203,7 +203,7 @@
         },
         "chatId": {
           "type": "string",
-          "description": "Chat room identifier"
+          "description": "Chat room identifier (u_mwezhuoi_khdot8 or admin_<userId>)"
         },
         "chunkIndex": {
           "type": "number",
@@ -232,15 +232,15 @@
     },
     "/chat_users/{userId}": {
       "schema": "ChatUser",
-      "description": "Registered user profiles and inbox summary for Admin chat"
+      "description": "Authorized member profile (u_mwezhuoi_khdot8 or verified listed admin room admin_<userId>) and 1-on-1 direct chat summary with Owner"
     },
     "/chats/{chatId}/messages/{messageId}": {
       "schema": "ChatMessage",
-      "description": "Private messages in a user-to-admin chat room"
+      "description": "Private 1-on-1 messages between Owner and u_mwezhuoi_khdot8 or verified listed admins"
     },
     "/chats/{chatId}/media_chunks/{chunkId}": {
       "schema": "ChatMediaChunk",
-      "description": "Chunked media and PDF payloads for cross-device delivery"
+      "description": "Chunked image/document payloads for cross-device delivery between Owner and authorized chat members"
     }
   }
 }

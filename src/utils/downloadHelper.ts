@@ -157,6 +157,9 @@ export async function isServerUrlReachable(url: string): Promise<boolean> {
     if (ct.includes('application/json') && !url.toLowerCase().includes('.json')) {
       return false;
     }
+    if (ct.includes('text/html') && !url.toLowerCase().includes('.htm')) {
+      return false;
+    }
     return true;
   } catch {
     return false;

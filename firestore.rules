@@ -15,6 +15,10 @@ service cloud.firestore {
       return id is string && id.size() >= 3 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
+    function isAuthorizedChatUserId(id) {
+      return id == 'u_mwezhuoi_khdot8' || id.matches('^admin_[a-z0-9_-]{1,64}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -95,10 +99,10 @@ service cloud.firestore {
         && data.text is string && data.text.size() >= 1 && data.text.size() <= 10000
         && data.createdAt is number && data.createdAt > 0
         && (!('mediaId' in data) || (data.mediaId is string && data.mediaId.size() >= 3 && data.mediaId.size() <= 128))
-        && (!('mediaType' in data) || data.mediaType in ['image', 'video', 'audio', 'file'])
+        && (!('mediaType' in data) || data.mediaType in ['image', 'file'])
         && (!('mediaName' in data) || (data.mediaName is string && data.mediaName.size() <= 160))
         && (!('mediaMimeType' in data) || (data.mediaMimeType is string && data.mediaMimeType.size() <= 100))
-        && (!('mediaSize' in data) || (data.mediaSize is number && data.mediaSize >= 0 && data.mediaSize <= 50000000))
+        && (!('mediaSize' in data) || (data.mediaSize is number && data.mediaSize >= 0 && data.mediaSize <= 8388608))
         && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 720000));
     }
 
@@ -113,48 +117,52 @@ service cloud.firestore {
     }
 
     // ===============================================================
-    // Registered Users & Direct Chat Inbox Summary
+    // Authorized Direct Chat Member Profile (Owner <-> u_mwezhuoi_khdot8 & Listed Admins)
     // ===============================================================
     match /chat_users/{userId} {
-      allow list: if true;
-      allow get: if isValidId(userId);
+      allow list: if isAuthorizedChatUserId(resource.data.userId);
+      allow get: if isValidId(userId) && isAuthorizedChatUserId(userId);
       allow create: if isValidId(userId)
+        && isAuthorizedChatUserId(userId)
         && isValidChatUser(incoming(), userId)
         && incoming().name.size() >= 2;
       allow update: if isValidId(userId)
+        && isAuthorizedChatUserId(userId)
         && isValidChatUser(incoming(), userId)
         && incoming().userId == existing().userId;
-      allow delete: if isValidId(userId);
+      allow delete: if isValidId(userId) && isAuthorizedChatUserId(userId);
     }
 
     // ===============================================================
-    // Private 1-on-1 Messages (User <-> Admin)
+    // Private 1-on-1 Messages (Owner <-> u_mwezhuoi_khdot8)
     // ===============================================================
     match /chats/{chatId}/messages/{messageId} {
-      allow list: if isValidId(chatId);
-      allow get: if isValidId(chatId) && isValidId(messageId);
+      allow list: if isValidId(chatId) && isAuthorizedChatUserId(chatId);
+      allow get: if isValidId(chatId) && isAuthorizedChatUserId(chatId) && isValidId(messageId);
       allow create, update: if isValidId(chatId)
+        && isAuthorizedChatUserId(chatId)
         && isValidId(messageId)
         && isValidChatMessage(incoming(), messageId);
-      allow delete: if isValidId(chatId) && isValidId(messageId);
+      allow delete: if isValidId(chatId) && isAuthorizedChatUserId(chatId) && isValidId(messageId);
     }
 
     // ===============================================================
-    // Chunked Media & Document Sync (Cross-Device PDF & Image Delivery)
+    // Chunked Image & Document Sync (Owner <-> u_mwezhuoi_khdot8)
     // ===============================================================
     match /chats/{chatId}/media_chunks/{chunkId} {
-      allow list, get: if isValidId(chatId);
+      allow list, get: if isValidId(chatId) && isAuthorizedChatUserId(chatId);
       allow create, update: if isValidId(chatId)
+        && isAuthorizedChatUserId(chatId)
         && chunkId is string && chunkId.size() >= 3 && chunkId.size() <= 160
         && incoming().keys().hasAll(['mediaId', 'chatId', 'chunkIndex', 'totalChunks', 'data', 'createdAt'])
         && incoming().keys().hasOnly(['mediaId', 'chatId', 'chunkIndex', 'totalChunks', 'data', 'createdAt'])
         && incoming().mediaId is string && incoming().mediaId.size() >= 3 && incoming().mediaId.size() <= 128
         && incoming().chatId == chatId
-        && incoming().chunkIndex is number && incoming().chunkIndex >= 0 && incoming().chunkIndex <= 60
-        && incoming().totalChunks is number && incoming().totalChunks >= 1 && incoming().totalChunks <= 60
+        && incoming().chunkIndex is number && incoming().chunkIndex >= 0 && incoming().chunkIndex <= 24
+        && incoming().totalChunks is number && incoming().totalChunks >= 1 && incoming().totalChunks <= 24
         && incoming().data is string && incoming().data.size() >= 1 && incoming().data.size() <= 720000
         && incoming().createdAt is number && incoming().createdAt > 0;
-      allow delete: if isValidId(chatId);
+      allow delete: if isValidId(chatId) && isAuthorizedChatUserId(chatId);
     }
   }
 }
