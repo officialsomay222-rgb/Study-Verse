@@ -4,6 +4,7 @@ import {
   isValidRealDisplayName,
 } from '../firebase';
 import { UserConfig } from '../types';
+import { apiUrl, apiFetch } from './apiEndpoint';
 
 const STATS_STORAGE_KEY = 'studyverse_visitor_stats_v1';
 
@@ -145,7 +146,7 @@ export function collectDeviceSnapshot(): {
 }
 
 function postBeaconTelemetry(payload: Record<string, any>, isLeaving: boolean): void {
-  const url = '/api/chat-users/telemetry';
+  const url = apiUrl('/api/chat-users/telemetry');
   const body = JSON.stringify(payload);
 
   if (isLeaving && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
@@ -160,7 +161,7 @@ function postBeaconTelemetry(payload: Record<string, any>, isLeaving: boolean): 
   }
 
   try {
-    fetch(url, {
+    apiFetch('/api/chat-users/telemetry', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       keepalive: true,

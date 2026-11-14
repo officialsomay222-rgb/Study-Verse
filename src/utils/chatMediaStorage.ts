@@ -9,6 +9,7 @@ import {
   isServerUrlReachable,
 } from './downloadHelper';
 import { compressImageFileLightweight } from './imageProcessor';
+import { apiUrl, apiFetch } from './apiEndpoint';
 
 export type ChatMediaType = 'image' | 'video' | 'audio' | 'file';
 
@@ -37,11 +38,11 @@ export interface ChatStorageQuotaInfo {
 }
 
 export const SPECIAL_MEDIA_USER_ID = 'u_mwezhuoi_khdot8';
-export const MAX_CHAT_MEDIA_BYTES = 25 * 1024 * 1024; // 25MB max per file
+export const MAX_CHAT_MEDIA_BYTES = 50 * 1024 * 1024; // 50MB max per file
 const SMALL_INLINE_BINARY_BYTES = 500_000; // <= ~500KB embeds cleanly inside Firestore msg doc (~680KB base64)
 const FIRESTORE_CHUNK_MAX_BINARY_BYTES = 8 * 1024 * 1024; // <= 8MB also backs up to Firestore chunks sequentially
 const CHUNK_CHAR_SIZE = 640_000; // ~640KB per Firestore chunk document (safely under 1MiB limit)
-const MAX_FIRESTORE_CHUNKS = 18;
+const MAX_FIRESTORE_CHUNKS = 22;
 const MAX_IN_MEMORY_CACHE_BYTES = 1_200_000; // Never pin multi-MB files in JS RAM Map
 
 export function isMediaEnabledForUser(params: {
@@ -64,9 +65,11 @@ export function getChatMediaServerFileUrl(
   const cleanId = (mediaId || '').trim();
   const cleanName = (fileName || 'attachment').trim() || 'attachment';
   if (!cleanId) return '';
-  return `/api/chat-media/file/${encodeURIComponent(cleanId)}/${encodeURIComponent(cleanName)}${
-    asDownload ? '?download=1' : ''
-  }`;
+  return apiUrl(
+    `/api/chat-media/file/${encodeURIComponent(cleanId)}/${encodeURIComponent(cleanName)}${
+      asDownload ? '?download=1' : ''
+    }`
+  );
 }
 
 const DB_NAME = 'studyverse_chat_media_db';
@@ -236,7 +239,7 @@ export async function getChatStorageQuotaInfo(): Promise<ChatStorageQuotaInfo> {
   }
 
   return {
-    perFileMaxMB: 25,
+    perFileMaxMB: 50,
     indexedDbUsedBytes,
     indexedDbItemCount,
     deviceQuotaBytes,
@@ -1024,12 +1027,13 @@ async function uploadBinaryToServer(
       mimeType: record.mimeType,
       createdAt: String(record.createdAt),
     });
-    const rawRes = await fetch(`/api/chat-media/binary?${qs.toString()}`, {
+    const rawRes = await apiFetch(`/api/chat-media/binary?${qs.toString()}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream' },
       body: blob,
     });
-    if (rawRes.ok) return true;
+    const ct = (rawRes.headers.get('content-type') || '').toLowerCase();
+    if (rawRes.ok && ct.includes('application/json')) return true;
   } catch {
     // Fallback to FormData below
   }
@@ -1044,11 +1048,12 @@ async function uploadBinaryToServer(
     formData.append('createdAt', String(record.createdAt));
     formData.append('file', blob, record.fileName);
 
-    const res = await fetch('/api/chat-media/binary', {
+    const res = await apiFetch('/api/chat-media/binary', {
       method: 'POST',
       body: formData,
     });
-    return res.ok;
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    return res.ok && ct.includes('application/json');
   } catch {
     return false;
   }
@@ -1098,7 +1103,7 @@ export async function prepareAndStoreChatMedia(
     throw new Error('Selected file is empty or unreadable.');
   }
   if (file.size > MAX_CHAT_MEDIA_BYTES) {
-    throw new Error('File must be under 25MB.');
+    throw new Error('File must be under 50MB.');
   }
 
   const probedMime = await probeMimeFromMagicBytes(file);
@@ -1233,9 +1238,6 @@ export async function prepareAndStoreChatMedia(
       const serverOk = await uploadBinaryToServer(record, payloadBlob).catch(
         () => false
       );
-      if (serverOk) {
-        return true;
-      }
 
       if (!isFullyInlined && payloadBlob.size <= FIRESTORE_CHUNK_MAX_BINARY_BYTES) {
         const chunks = await uploadFirestoreMediaChunks(
@@ -1245,10 +1247,13 @@ export async function prepareAndStoreChatMedia(
           cleanMime,
           now
         ).catch(() => 0);
-        return chunks > 0;
+        if (chunks > 0) {
+          record.totalChunks = chunks;
+        }
+        return serverOk || chunks > 0;
       }
 
-      return isFullyInlined;
+      return serverOk || isFullyInlined;
     })()
       .catch(() => isFullyInlined)
       .finally(() => {
@@ -1372,7 +1377,7 @@ export async function resolveMediaFromIndexedDB(params: {
 
     // 4. Legacy `/api/chat-media/:mediaId` relay fallback
     try {
-      const res = await fetch(`/api/chat-media/${encodeURIComponent(mediaId)}`);
+      const res = await apiFetch(`/api/chat-media/${encodeURIComponent(mediaId)}`);
       if (res.ok) {
         const data = await res.json();
         if (data?.media?.binaryUrl) {
@@ -1385,7 +1390,7 @@ export async function resolveMediaFromIndexedDB(params: {
             fileSize: data.media.fileSize || mediaSize || 0,
             dataUrl: '',
             previewDataUrl: mediaUrl,
-            serverFileUrl: data.media.binaryUrl,
+            serverFileUrl: apiUrl(data.media.binaryUrl),
             createdAt: data.media.createdAt || createdAt || Date.now(),
           };
         }

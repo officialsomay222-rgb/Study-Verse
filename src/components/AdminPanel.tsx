@@ -12,6 +12,7 @@ import {
 import { ChatMediaAttachment } from './ChatMediaAttachment';
 import { downloadBlobForAndroidAndWeb } from '../utils/downloadHelper';
 import { compressImageFileLightweight } from '../utils/imageProcessor';
+import { apiFetch } from '../utils/apiEndpoint';
 import {
   Plus,
   Trash2,
@@ -480,7 +481,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     // 1. Verify with authoritative server auth endpoint first
     try {
-      const res = await fetch('/api/auth/login', {
+      const res = await apiFetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ userId: rawId, password: rawPass }),
@@ -1342,7 +1343,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       await saveGlobalConfigToFirestore(safeOwner, modules, Date.now());
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (session?.token) headers.Authorization = `Bearer ${session.token}`;
-      const res = await fetch('/api/admin/publish', {
+      const res = await apiFetch('/api/admin/publish', {
         method: 'POST',
         headers,
         body: JSON.stringify({}),

@@ -97,7 +97,7 @@ export async function readChatMessagesFromIDB(chatId: string): Promise<ChatMessa
 }
 
 /**
- * Writes the full message history (up to 300 messages including inline thumbnails) to IndexedDB off the main thread
+ * Writes the full message history (up to 1000 messages including inline thumbnails) to IndexedDB off the main thread
  */
 export async function writeChatMessagesToIDB(
   chatId: string,
@@ -107,7 +107,7 @@ export async function writeChatMessagesToIDB(
   const db = await openChatIndexedDB();
   if (!db) return;
 
-  const trimmed = messages.slice(-300);
+  const trimmed = messages.slice(-1000);
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(STORE_THREADS, 'readwrite');

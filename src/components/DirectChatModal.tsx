@@ -280,7 +280,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     getCachedChatMessagesSync(isSuperProfile ? null : myUserId)
   );
   const [isLoadingMessages, setIsLoadingMessages] = useState<boolean>(false);
-  const [visibleMessageLimit, setVisibleMessageLimit] = useState<number>(60);
+  const [visibleMessageLimit, setVisibleMessageLimit] = useState<number>(200);
   const [inputText, setInputText] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [sendError, setSendError] = useState('');
@@ -774,7 +774,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   useEffect(() => {
     setStagedMedia(null);
     setSendError('');
-    setVisibleMessageLimit(60);
+    setVisibleMessageLimit(200);
     if (activeChatId) {
       const cached = getCachedChatMessagesSync(activeChatId);
       setMessages(cached);
@@ -1089,8 +1089,8 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
       return;
     }
 
-    if (file.size > 25 * 1024 * 1024) {
-      setSendError('File must be under 25MB.');
+    if (file.size > 50 * 1024 * 1024) {
+      setSendError('File must be under 50MB.');
       if (inputEl) inputEl.value = '';
       return;
     }
@@ -1128,7 +1128,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
       return;
     }
 
-    const cleanText = sanitizeDisplayText(presetText ?? inputText, 2000);
+    const cleanText = sanitizeDisplayText(presetText ?? inputText, 10_000);
     const mediaToSend = presetText ? null : stagedMedia;
     if (!cleanText && !mediaToSend) return;
 
@@ -1143,7 +1143,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     scheduleViewportSyncBurst();
 
     if (mediaToSend?.mediaId) {
-      await waitForMediaUploadReady(mediaToSend.mediaId, 18_000);
+      await waitForMediaUploadReady(mediaToSend.mediaId, 30_000);
     }
 
     const inlineMediaUrl = mediaToSend
@@ -2617,7 +2617,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
               <div className="flex justify-center my-3">
                 <button
                   type="button"
-                  onClick={() => setVisibleMessageLimit((prev) => prev + 60)}
+                  onClick={() => setVisibleMessageLimit((prev) => prev + 200)}
                   className={`px-3.5 py-1.5 rounded-full text-[11px] font-bold border cursor-pointer transition-colors ${
                     isDark
                       ? 'bg-[#10172C]/90 hover:bg-[#16203D] border-white/15 text-indigo-300'
@@ -2868,8 +2868,8 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                         <span>Attach File</span>
                         <span className="text-[10px] font-semibold opacity-85 tabular-nums">
                           {storageQuotaInfo && storageQuotaInfo.indexedDbUsedBytes > 0
-                            ? `${formatFileSize(storageQuotaInfo.indexedDbUsedBytes)} · Max ${storageQuotaInfo.perFileMaxMB || 25} MB`
-                            : `Max ${storageQuotaInfo?.perFileMaxMB || 25} MB`}
+                            ? `${formatFileSize(storageQuotaInfo.indexedDbUsedBytes)} · Max ${storageQuotaInfo.perFileMaxMB || 50} MB`
+                            : `Max ${storageQuotaInfo?.perFileMaxMB || 50} MB`}
                         </span>
                       </div>
 
@@ -3053,7 +3053,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                   ref={inputRef}
                   rows={1}
                   enterKeyHint="enter"
-                  maxLength={2000}
+                  maxLength={10000}
                   placeholder={
                     isSending && stagedMedia
                       ? 'Sending attachment...'

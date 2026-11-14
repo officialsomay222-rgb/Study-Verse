@@ -21,6 +21,7 @@ import {
   recordAuthFailure,
   verifyOwnerCredentialsLocal,
 } from '../utils/security';
+import { apiFetch } from '../utils/apiEndpoint';
 
 interface SuperProfileModalProps {
   isOpen: boolean;
@@ -104,7 +105,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
     let sessionToken: string | undefined;
 
     try {
-      const res = await fetch('/api/auth/super-profile', {
+      const res = await apiFetch('/api/auth/super-profile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: rawUser, password: rawPass }),

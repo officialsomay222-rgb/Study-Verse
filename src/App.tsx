@@ -52,6 +52,7 @@ import {
   normalizeSecureOwnerConfig,
   sanitizeOwnerConfigForPublicSync,
 } from './utils/security';
+import { apiUrl, apiFetch } from './utils/apiEndpoint';
 
 const getAdminAuthHeaders = (): Record<string, string> => {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -452,7 +453,7 @@ export default function App() {
   // Sync with Backend API to get live configuration on mount & whenever tab regains focus
   useEffect(() => {
     const pullServerConfig = () => {
-      fetch('/api/config')
+      apiFetch('/api/config')
         .then((res) => res.json())
         .then((data) => {
           const incomingTime = data.updatedAt || 0;
@@ -606,7 +607,7 @@ export default function App() {
       let inboxEventSource: EventSource | null = null;
       if (typeof window !== 'undefined' && typeof EventSource !== 'undefined') {
         try {
-          inboxEventSource = new EventSource('/api/chat-inbox-stream');
+          inboxEventSource = new EventSource(apiUrl('/api/chat-inbox-stream'));
           inboxEventSource.onmessage = () => {
             syncFromServer();
           };
@@ -780,7 +781,7 @@ export default function App() {
 
     // 2. Sync to Server backend using Bearer session token
     try {
-      await fetch('/api/admin/owner', {
+      await apiFetch('/api/admin/owner', {
         method: 'POST',
         headers: getAdminAuthHeaders(),
         body: JSON.stringify({
@@ -813,7 +814,7 @@ export default function App() {
 
     // 2. Sync to Server backend store.json using Bearer session token
     try {
-      await fetch('/api/admin/modules', {
+      await apiFetch('/api/admin/modules', {
         method: 'POST',
         headers: getAdminAuthHeaders(),
         body: JSON.stringify({
@@ -830,7 +831,7 @@ export default function App() {
     const timestamp = Date.now();
     const safeDefaultOwner = normalizeSecureOwnerConfig(DEFAULT_OWNER);
     try {
-      const res = await fetch('/api/admin/reset', {
+      const res = await apiFetch('/api/admin/reset', {
         method: 'POST',
         headers: getAdminAuthHeaders(),
         body: JSON.stringify({ updatedAt: timestamp }),

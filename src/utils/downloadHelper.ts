@@ -1,3 +1,5 @@
+import { apiUrl, apiFetch } from './apiEndpoint';
+
 export function isAndroidWebView(): boolean {
   if (typeof window === 'undefined') return false;
   const w = window as unknown as {
@@ -220,7 +222,7 @@ export async function downloadBlobForAndroidAndWeb(
       if (navigator.onLine !== false) {
         try {
           const rawUrl = `/api/download-relay?name=${encodeURIComponent(safeName)}&mime=${encodeURIComponent(mimeType)}`;
-          const rawRes = await fetch(rawUrl, {
+          const rawRes = await apiFetch(rawUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/octet-stream' },
             body: typedBlob,
@@ -241,7 +243,7 @@ export async function downloadBlobForAndroidAndWeb(
           formData.append('fileName', safeName);
           formData.append('mimeType', mimeType);
 
-          const response = await fetch('/api/download-relay', {
+          const response = await apiFetch('/api/download-relay', {
             method: 'POST',
             body: formData,
           });
@@ -254,7 +256,7 @@ export async function downloadBlobForAndroidAndWeb(
       }
 
       if (relayData?.url) {
-        const absoluteUrl = new URL(relayData.url, window.location.origin).href;
+        const absoluteUrl = new URL(apiUrl(relayData.url), window.location.origin).href;
         // Verify relay file is reachable on the serving instance before navigating WebView
         const reachable = await isServerUrlReachable(absoluteUrl);
         if (reachable) {

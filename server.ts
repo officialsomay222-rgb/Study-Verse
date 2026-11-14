@@ -20,22 +20,37 @@ const SESSION_HMAC_SECRET =
   process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 
-// Hide Express header & attach baseline HTTP hardening headers
+// Hide Express header & attach baseline HTTP hardening + full CORS headers for Vercel / cross-origin frontends
 app.disable("x-powered-by");
-app.use((_req, res, next) => {
+app.use((req, res, next) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader(
+    "Access-Control-Allow-Methods",
+    "GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD"
+  );
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "Content-Type, Authorization, Range, Accept, Cache-Control, X-Requested-With"
+  );
+  res.setHeader(
+    "Access-Control-Expose-Headers",
+    "Content-Length, Content-Range, Content-Disposition, Accept-Ranges, Content-Type"
+  );
   res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("X-Frame-Options", "SAMEORIGIN");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   res.setHeader(
     "Permissions-Policy",
     "camera=(), microphone=(), geolocation=()"
   );
   res.setHeader("X-XSS-Protection", "1; mode=block");
+  if (req.method === "OPTIONS") {
+    return res.status(204).end();
+  }
   next();
 });
 
-// Enable JSON body limit for gallery & chat media/document uploads (up to 20MB binary -> ~28MB base64)
-app.use(express.json({ limit: "35mb" }));
+// Enable JSON body limit for gallery & chat media/document uploads (up to 50MB binary)
+app.use(express.json({ limit: "65mb" }));
 
 const STORE_PATH = process.env.VERCEL
   ? path.join("/tmp", "store.json")
@@ -263,8 +278,8 @@ function sanitizeStoredChatUsers(list: unknown): StoredChatUser[] {
       ...(sanitizeWallpaperValueForServer(item.wallpaperUrl)
         ? { wallpaperUrl: sanitizeWallpaperValueForServer(item.wallpaperUrl) }
         : {}),
-      ...(sanitizeShortText(item.lastMessageText, 2000)
-        ? { lastMessageText: sanitizeShortText(item.lastMessageText, 2000) }
+      ...(sanitizeShortText(item.lastMessageText, 10000)
+        ? { lastMessageText: sanitizeShortText(item.lastMessageText, 10000) }
         : {}),
       ...(typeof item.lastMessageAt === "number" && item.lastMessageAt > 0
         ? { lastMessageAt: item.lastMessageAt }
@@ -912,7 +927,7 @@ function savePersistedChatMessages(): void {
   try {
     const obj: Record<string, ServerChatMessage[]> = {};
     for (const [chatId, list] of chatMessagesByChatId.entries()) {
-      obj[chatId] = list.slice(-100);
+      obj[chatId] = list.slice(-1000);
     }
     fs.writeFileSync(CHAT_MESSAGES_STORE_PATH, JSON.stringify(obj), "utf8");
   } catch {
@@ -972,7 +987,7 @@ app.get("/api/chat-stream/:chatId", (req, res) => {
   set.add(res);
 
   // Send initial snapshot immediately upon connection
-  const msgs = (chatMessagesByChatId.get(cleanId) || []).slice(-100);
+  const msgs = (chatMessagesByChatId.get(cleanId) || []).slice(-1000);
   const store = readStore();
   const userStatus =
     (Array.isArray(store.chatUsers) ? store.chatUsers : []).find(
@@ -1151,7 +1166,7 @@ app.get("/api/chat-messages/:chatId", (req, res) => {
   if (!/^[a-zA-Z0-9_-]{3,128}$/.test(cleanId)) {
     return res.status(400).json({ error: "Invalid chatId" });
   }
-  const msgs = (chatMessagesByChatId.get(cleanId) || []).slice(-100);
+  const msgs = (chatMessagesByChatId.get(cleanId) || []).slice(-1000);
   const store = readStore();
   const userStatus =
     (Array.isArray(store.chatUsers) ? store.chatUsers : []).find(
@@ -1181,7 +1196,7 @@ app.post("/api/chat-messages/:chatId", (req, res) => {
   const cleanSenderName =
     sanitizeChatDisplayName(message.senderName) ||
     (cleanRole === "admin" ? "Owner" : "Student");
-  const cleanText = sanitizeShortText(message.text, 2000);
+  const cleanText = sanitizeShortText(message.text, 10000);
   if (!cleanText && !message.mediaId) {
     return res.status(400).json({ error: "Empty message" });
   }
@@ -1211,7 +1226,7 @@ app.post("/api/chat-messages/:chatId", (req, res) => {
       message.mediaMimeType || "application/octet-stream",
       100
     );
-    msgObj.mediaSize = clampSafeInt(message.mediaSize, 25_000_000) || 0;
+    msgObj.mediaSize = clampSafeInt(message.mediaSize, 50_000_000) || 0;
     if (
       typeof message.mediaUrl === "string" &&
       message.mediaUrl.length > 0 &&
@@ -1225,7 +1240,7 @@ app.post("/api/chat-messages/:chatId", (req, res) => {
   if (!existingMsgs.some((m) => m.id === msgObj.id)) {
     existingMsgs.push(msgObj);
     existingMsgs.sort((a, b) => a.createdAt - b.createdAt);
-    chatMessagesByChatId.set(cleanId, existingMsgs.slice(-100));
+    chatMessagesByChatId.set(cleanId, existingMsgs.slice(-1000));
     savePersistedChatMessages();
   }
 
@@ -1751,7 +1766,7 @@ app.post(
     const mimeType = inferMimeTypeFromFileName(fileName, rawMime);
 
     if (
-      chatMediaBinaryMap.size >= 120 &&
+      chatMediaBinaryMap.size >= 250 &&
       !chatMediaBinaryMap.has(cleanMediaId)
     ) {
       const oldestKey = chatMediaBinaryMap.keys().next().value;
@@ -1763,7 +1778,7 @@ app.post(
     }
 
     const filePath = path.join(CHAT_MEDIA_BINARY_DIR, `${cleanMediaId}.bin`);
-    const result = await streamOctetRequestToFile(req, filePath, 26 * 1024 * 1024);
+    const result = await streamOctetRequestToFile(req, filePath, 52 * 1024 * 1024);
     if ("errorStatus" in result) {
       return res
         .status(result.errorStatus)
@@ -1798,7 +1813,7 @@ app.post(
       String(req.headers["content-type"] || "")
         .toLowerCase()
         .includes("multipart/form-data"),
-    limit: "35mb",
+    limit: "65mb",
   }),
   (req, res) => {
     let fileBuffer: Buffer | undefined;

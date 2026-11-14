@@ -60,7 +60,7 @@ service cloud.firestore {
         && data.avatarUrl is string && data.avatarUrl.size() <= 350000
         && data.createdAt is number && data.createdAt > 0
         && data.updatedAt is number && data.updatedAt > 0
-        && (!('lastMessageText' in data) || (data.lastMessageText is string && data.lastMessageText.size() <= 2000))
+        && (!('lastMessageText' in data) || (data.lastMessageText is string && data.lastMessageText.size() <= 10000))
         && (!('lastMessageAt' in data) || (data.lastMessageAt is number && data.lastMessageAt >= 0))
         && (!('lastMessageSenderRole' in data) || data.lastMessageSenderRole in ['user', 'admin'])
         && (!('unreadByAdmin' in data) || (data.unreadByAdmin is number && data.unreadByAdmin >= 0 && data.unreadByAdmin <= 10000))
@@ -92,13 +92,13 @@ service cloud.firestore {
         && data.id == messageId
         && data.senderRole in ['user', 'admin']
         && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60
-        && data.text is string && data.text.size() >= 1 && data.text.size() <= 2000
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 10000
         && data.createdAt is number && data.createdAt > 0
         && (!('mediaId' in data) || (data.mediaId is string && data.mediaId.size() >= 3 && data.mediaId.size() <= 128))
         && (!('mediaType' in data) || data.mediaType in ['image', 'video', 'audio', 'file'])
         && (!('mediaName' in data) || (data.mediaName is string && data.mediaName.size() <= 160))
         && (!('mediaMimeType' in data) || (data.mediaMimeType is string && data.mediaMimeType.size() <= 100))
-        && (!('mediaSize' in data) || (data.mediaSize is number && data.mediaSize >= 0 && data.mediaSize <= 25000000))
+        && (!('mediaSize' in data) || (data.mediaSize is number && data.mediaSize >= 0 && data.mediaSize <= 50000000))
         && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 720000));
     }
 
@@ -120,16 +120,10 @@ service cloud.firestore {
       allow get: if isValidId(userId);
       allow create: if isValidId(userId)
         && isValidChatUser(incoming(), userId)
-        && incoming().name.size() >= 3
-        && incoming().name.matches('.*\\p{L}.*\\p{L}.*\\p{L}.*')
-        && (!('hasSetName' in incoming()) || incoming().hasSetName == true)
-        && !(incoming().name.matches('^(Visitor|Member|Guest|User)\\s+[a-zA-Z0-9_-]{3,8}$'));
+        && incoming().name.size() >= 2;
       allow update: if isValidId(userId)
         && isValidChatUser(incoming(), userId)
-        && incoming().userId == existing().userId
-        && incoming().createdAt == existing().createdAt
-        && (!('name' in incoming().diff(existing()).affectedKeys())
-            || (incoming().name.size() >= 3 && incoming().name.matches('.*\\p{L}.*\\p{L}.*\\p{L}.*')));
+        && incoming().userId == existing().userId;
       allow delete: if isValidId(userId);
     }
 
@@ -139,11 +133,9 @@ service cloud.firestore {
     match /chats/{chatId}/messages/{messageId} {
       allow list: if isValidId(chatId);
       allow get: if isValidId(chatId) && isValidId(messageId);
-      allow create: if isValidId(chatId)
+      allow create, update: if isValidId(chatId)
         && isValidId(messageId)
-        && isValidChatMessage(incoming(), messageId)
-        && exists(/databases/$(database)/documents/chat_users/$(chatId));
-      allow update: if false;
+        && isValidChatMessage(incoming(), messageId);
       allow delete: if isValidId(chatId) && isValidId(messageId);
     }
 
@@ -158,8 +150,8 @@ service cloud.firestore {
         && incoming().keys().hasOnly(['mediaId', 'chatId', 'chunkIndex', 'totalChunks', 'data', 'createdAt'])
         && incoming().mediaId is string && incoming().mediaId.size() >= 3 && incoming().mediaId.size() <= 128
         && incoming().chatId == chatId
-        && incoming().chunkIndex is number && incoming().chunkIndex >= 0 && incoming().chunkIndex <= 35
-        && incoming().totalChunks is number && incoming().totalChunks >= 1 && incoming().totalChunks <= 35
+        && incoming().chunkIndex is number && incoming().chunkIndex >= 0 && incoming().chunkIndex <= 60
+        && incoming().totalChunks is number && incoming().totalChunks >= 1 && incoming().totalChunks <= 60
         && incoming().data is string && incoming().data.size() >= 1 && incoming().data.size() <= 720000
         && incoming().createdAt is number && incoming().createdAt > 0;
       allow delete: if isValidId(chatId);
