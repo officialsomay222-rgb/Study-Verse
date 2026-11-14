@@ -608,7 +608,16 @@ export default function App() {
       if (typeof window !== 'undefined' && typeof EventSource !== 'undefined') {
         try {
           inboxEventSource = new EventSource(apiUrl('/api/chat-inbox-stream'));
-          inboxEventSource.onmessage = () => {
+          inboxEventSource.onmessage = (evt) => {
+            try {
+              const payload = JSON.parse(evt.data);
+              if (payload?.userStatus && typeof payload.userStatus.userId === 'string') {
+                const incomingUser = payload.userStatus as ChatUserProfile;
+                setServerChatUsers((prev) => mergeChatUserLists([incomingUser], prev));
+              }
+            } catch {
+              // ignore malformed SSE event
+            }
             syncFromServer();
           };
         } catch {

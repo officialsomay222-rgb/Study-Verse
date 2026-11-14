@@ -113,9 +113,12 @@ export function isQuotaExhaustedError(err: unknown): boolean {
   );
 }
 
-export function markFirestoreWriteQuotaExhausted(): void {
-  // Short 45-second cooldown only when Firestore explicitly returns resource-exhausted
-  firestoreWriteQuotaExhaustedUntil = Date.now() + 45 * 1000;
+export function markFirestoreWriteQuotaExhausted(durationMs = 60 * 1000): void {
+  // Pause Firestore write attempts during active backoff/quota exhaustion so Express + IndexedDB never stall
+  firestoreWriteQuotaExhaustedUntil = Math.max(
+    firestoreWriteQuotaExhaustedUntil,
+    Date.now() + durationMs
+  );
 }
 
 export function isFirestoreWriteQuotaExhausted(): boolean {
@@ -123,12 +126,15 @@ export function isFirestoreWriteQuotaExhausted(): boolean {
 }
 
 /**
- * Executes a Firestore write with an 8000ms timeout and automatic quota recovery.
+ * Executes a Firestore write with a fast 2500ms stall guard and automatic quota/backoff recovery.
+ * Note: Firestore Web SDK silently enters internal backoff without rejecting on RESOURCE_EXHAUSTED,
+ * so a write timeout activates a brief cooldown to keep chat sends instantaneous.
  */
 async function safeFirestoreWrite(
   writeFn: () => Promise<unknown>,
   path: string,
-  operationType: OperationType = OperationType.WRITE
+  operationType: OperationType = OperationType.WRITE,
+  timeoutMs = 2500
 ): Promise<boolean> {
   if (isFirestoreWriteQuotaExhausted()) {
     return false;
@@ -138,13 +144,17 @@ async function safeFirestoreWrite(
     const result = await Promise.race<'ok' | 'timeout'>([
       writeFn().then(() => 'ok' as const),
       new Promise<'timeout'>((resolve) => {
-        timer = window.setTimeout(() => resolve('timeout'), 8000);
+        timer = window.setTimeout(() => resolve('timeout'), timeoutMs);
       }),
     ]);
-    return result === 'ok';
+    if (result === 'timeout') {
+      markFirestoreWriteQuotaExhausted(60 * 1000);
+      return false;
+    }
+    return true;
   } catch (err) {
     if (isQuotaExhaustedError(err)) {
-      markFirestoreWriteQuotaExhausted();
+      markFirestoreWriteQuotaExhausted(120 * 1000);
       return false;
     }
     handleFirestoreError(err, operationType, path);
@@ -1356,7 +1366,7 @@ export function subscribeToUserChatStatus(
           publishMergedProfile();
         },
         (err) => {
-          emitError(err);
+          handleFirestoreError(err, OperationType.GET, path);
           void pullServerStatus();
         }
       );
@@ -1695,7 +1705,7 @@ export function subscribeToChatMessages(
           publishMerged();
         },
         (err) => {
-          emitError(err);
+          handleFirestoreError(err, OperationType.LIST, path);
           void pullServerMessages();
         }
       );
@@ -1849,8 +1859,11 @@ export async function sendDirectChatMessage(params: {
   knownChatUsersCache.set(params.chatId, updatedUserProfile);
   void writeChatUsersToIDB(updatedUserProfile);
 
-  // 3. Deliver in parallel to BOTH Express Server (`/api/chat-messages/:chatId`) AND Cloud Firestore (`chats/{chatId}/messages`)
-  //    so messages and media arrive immediately whether the peer is on Vercel or Cloud Run!
+  const resolvedUserNameSafe =
+    resolvedUserName.length >= 2 ? resolvedUserName : `Account ${params.chatId.slice(-5)}`;
+
+  // 3. Deliver to BOTH Express Server (`/api/chat-messages/:chatId`) AND Cloud Firestore (`chats/{chatId}/messages`)
+  //    Return IMMEDIATELY (<50ms) as soon as Express Server accepts the message; Firestore syncs in parallel/background!
   const serverDeliveryPromise = (async (): Promise<boolean> => {
     try {
       const res = await apiFetch(
@@ -1876,15 +1889,9 @@ export async function sendDirectChatMessage(params: {
     const msgRef = doc(db, 'chats', params.chatId, 'messages', messageId);
     const userRef = doc(db, 'chat_users', params.chatId);
 
-    const msgOk = await safeFirestoreWrite(
-      () => setDoc(msgRef, msgPayload),
-      `chats/${params.chatId}/messages/${messageId}`,
-      OperationType.CREATE
-    );
-
     const userDocPayload: Record<string, any> = {
       userId: params.chatId,
-      name: resolvedUserName,
+      name: resolvedUserNameSafe,
       avatarUrl: resolvedAvatar,
       hasSetName: true,
       createdAt: resolvedCreatedAt,
@@ -1899,21 +1906,31 @@ export async function sendDirectChatMessage(params: {
         : { userLastReadAt: now }),
     };
 
-    await safeFirestoreWrite(
-      () => setDoc(userRef, userDocPayload, { merge: true }),
-      `chat_users/${params.chatId}`,
-      OperationType.WRITE
-    );
+    const [msgOk] = await Promise.all([
+      safeFirestoreWrite(
+        () => setDoc(msgRef, msgPayload),
+        `chats/${params.chatId}/messages/${messageId}`,
+        OperationType.CREATE
+      ),
+      safeFirestoreWrite(
+        () => setDoc(userRef, userDocPayload, { merge: true }),
+        `chat_users/${params.chatId}`,
+        OperationType.WRITE
+      ),
+    ]);
 
     return msgOk;
   })();
 
-  const [srvOk, fsOk] = await Promise.all([
-    serverDeliveryPromise,
-    firestoreDeliveryPromise,
-  ]);
+  const srvOk = await serverDeliveryPromise;
+  if (srvOk) {
+    void removeChatOutboxIDB(messageId);
+    void firestoreDeliveryPromise;
+    return true;
+  }
 
-  if (srvOk || fsOk) {
+  const fsOk = await firestoreDeliveryPromise;
+  if (fsOk) {
     void removeChatOutboxIDB(messageId);
     return true;
   }
@@ -1969,11 +1986,19 @@ export async function markDirectChatAsRead(
     }).catch(() => {});
 
     if (cached && !isFirestoreWriteQuotaExhausted()) {
+      const safeName =
+        cached.name && cached.name.trim().length >= 2
+          ? cached.name.trim().slice(0, 60)
+          : `Account ${chatId.slice(-5)}`;
       void safeFirestoreWrite(
         () =>
           setDoc(
             doc(db, 'chat_users', chatId),
             {
+              userId: chatId,
+              name: safeName,
+              avatarUrl: sanitizeAvatarForChat(cached.avatarUrl),
+              createdAt: cached.createdAt || Date.now(),
               unreadByAdmin: 0,
               adminLastReadAt: nextRead,
               updatedAt: Date.now(),
@@ -2016,11 +2041,19 @@ export async function markDirectChatAsRead(
     }).catch(() => {});
 
     if (cached && !isFirestoreWriteQuotaExhausted()) {
+      const safeName =
+        cached.name && cached.name.trim().length >= 2
+          ? cached.name.trim().slice(0, 60)
+          : `Account ${chatId.slice(-5)}`;
       void safeFirestoreWrite(
         () =>
           setDoc(
             doc(db, 'chat_users', chatId),
             {
+              userId: chatId,
+              name: safeName,
+              avatarUrl: sanitizeAvatarForChat(cached.avatarUrl),
+              createdAt: cached.createdAt || Date.now(),
               unreadByUser: 0,
               userLastReadAt: nextRead,
               updatedAt: Date.now(),

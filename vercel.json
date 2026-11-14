@@ -2,7 +2,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://ais-pre-b4ysq2gykucrm7cdwufagp-34023906976.asia-southeast1.run.app/api/:path*"
+      "destination": "/api"
     },
     {
       "source": "/((?!api/).*)",

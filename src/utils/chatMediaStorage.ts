@@ -1,5 +1,10 @@
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { db } from '../firebase';
+import {
+  db,
+  isFirestoreWriteQuotaExhausted,
+  isQuotaExhaustedError,
+  markFirestoreWriteQuotaExhausted,
+} from '../firebase';
 import {
   blobToDataUrl,
   dataUrlToBlob,
@@ -623,34 +628,7 @@ export async function fetchAndVerifyMediaBlob(opts: {
     }
   }
 
-  // 4. Fetch from Firestore media_chunks (bit-exact binary reassembly across all devices/serverless instances)
-  if (opts.mediaId && opts.chatId) {
-    const chunkBlob = await downloadFirestoreMediaChunksAsBlob(
-      opts.chatId,
-      opts.mediaId,
-      safeMime
-    );
-    if (await isValidMediaBlob(chunkBlob, safeMime, safeName)) {
-      const cleanChunkBlob =
-        chunkBlob!.type === safeMime
-          ? chunkBlob!
-          : new Blob([chunkBlob!], { type: safeMime });
-      void saveMediaToIndexedDB({
-        mediaId: opts.mediaId,
-        chatId: opts.chatId,
-        mediaType: detectChatMediaType(safeMime, safeName),
-        mimeType: safeMime,
-        fileName: safeName,
-        fileSize: cleanChunkBlob.size,
-        blob: cleanChunkBlob,
-        dataUrl: '',
-        createdAt: Date.now(),
-      });
-      return cleanChunkBlob;
-    }
-  }
-
-  // 5. Fetch from server binary stream (/api/chat-media/file/:mediaId/:fileName)
+  // 4. Fetch from server binary stream (/api/chat-media/file/:mediaId/:fileName) FIRST (<100ms, 0 quota cost)
   if (opts.mediaId && navigator.onLine !== false) {
     try {
       const streamUrl = getChatMediaServerFileUrl(opts.mediaId, safeName, false);
@@ -681,7 +659,34 @@ export async function fetchAndVerifyMediaBlob(opts: {
         }
       }
     } catch {
-      // ignore network error
+      // Fall back to Firestore media_chunks
+    }
+  }
+
+  // 5. Fetch from Firestore media_chunks (cross-instance fallback if server cache recycled)
+  if (opts.mediaId && opts.chatId) {
+    const chunkBlob = await downloadFirestoreMediaChunksAsBlob(
+      opts.chatId,
+      opts.mediaId,
+      safeMime
+    );
+    if (await isValidMediaBlob(chunkBlob, safeMime, safeName)) {
+      const cleanChunkBlob =
+        chunkBlob!.type === safeMime
+          ? chunkBlob!
+          : new Blob([chunkBlob!], { type: safeMime });
+      void saveMediaToIndexedDB({
+        mediaId: opts.mediaId,
+        chatId: opts.chatId,
+        mediaType: detectChatMediaType(safeMime, safeName),
+        mimeType: safeMime,
+        fileName: safeName,
+        fileSize: cleanChunkBlob.size,
+        blob: cleanChunkBlob,
+        dataUrl: '',
+        createdAt: Date.now(),
+      });
+      return cleanChunkBlob;
     }
   }
 
@@ -796,6 +801,37 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return window.btoa(binary);
 }
 
+async function setDocWithTimeout(
+  ref: ReturnType<typeof doc>,
+  data: Record<string, unknown>,
+  timeoutMs = 3000
+): Promise<boolean> {
+  if (isFirestoreWriteQuotaExhausted()) return false;
+  let timer: number | undefined;
+  try {
+    const res = await Promise.race<'ok' | 'timeout'>([
+      setDoc(ref, data).then(() => 'ok' as const),
+      new Promise<'timeout'>((resolve) => {
+        timer = window.setTimeout(() => resolve('timeout'), timeoutMs);
+      }),
+    ]);
+    if (res === 'timeout') {
+      markFirestoreWriteQuotaExhausted(60 * 1000);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreWriteQuotaExhausted(120 * 1000);
+    }
+    return false;
+  } finally {
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+    }
+  }
+}
+
 async function uploadFirestoreMediaChunks(
   chatId: string,
   mediaId: string,
@@ -803,7 +839,13 @@ async function uploadFirestoreMediaChunks(
   mimeType: string,
   createdAt: number
 ): Promise<number> {
-  if (!chatId || !mediaId || !file || file.size > FIRESTORE_CHUNK_MAX_BINARY_BYTES) {
+  if (
+    isFirestoreWriteQuotaExhausted() ||
+    !chatId ||
+    !mediaId ||
+    !file ||
+    file.size > FIRESTORE_CHUNK_MAX_BINARY_BYTES
+  ) {
     return 0;
   }
 
@@ -819,7 +861,8 @@ async function uploadFirestoreMediaChunks(
     // That guarantees that as soon as a receiver sees `${mediaId}_0`, all other chunks are 100% committed.
     if (totalChunks > 1) {
       for (let i = 1; i < totalChunks; i += 4) {
-        const batch: Promise<void>[] = [];
+        if (isFirestoreWriteQuotaExhausted()) return 0;
+        const batch: Promise<boolean>[] = [];
         for (let j = i; j < Math.min(i + 4, totalChunks); j++) {
           const start = j * RAW_SLICE_BYTES;
           const end = Math.min(file.size, start + RAW_SLICE_BYTES);
@@ -828,7 +871,7 @@ async function uploadFirestoreMediaChunks(
           const chunkId = `${mediaId}_${j}`;
 
           batch.push(
-            setDoc(doc(db, 'chats', chatId, 'media_chunks', chunkId), {
+            setDocWithTimeout(doc(db, 'chats', chatId, 'media_chunks', chunkId), {
               mediaId,
               chatId,
               chunkIndex: j,
@@ -838,7 +881,10 @@ async function uploadFirestoreMediaChunks(
             })
           );
         }
-        await Promise.all(batch);
+        const results = await Promise.all(batch);
+        if (results.some((ok) => !ok)) {
+          return 0;
+        }
       }
     }
 
@@ -846,16 +892,19 @@ async function uploadFirestoreMediaChunks(
     const firstEnd = Math.min(file.size, RAW_SLICE_BYTES);
     const firstAb = await file.slice(0, firstEnd).arrayBuffer();
     const firstB64 = uint8ToBase64(new Uint8Array(firstAb));
-    await setDoc(doc(db, 'chats', chatId, 'media_chunks', `${mediaId}_0`), {
-      mediaId,
-      chatId,
-      chunkIndex: 0,
-      totalChunks,
-      data: `data:${safeMime};base64,${firstB64}`,
-      createdAt,
-    });
+    const headOk = await setDocWithTimeout(
+      doc(db, 'chats', chatId, 'media_chunks', `${mediaId}_0`),
+      {
+        mediaId,
+        chatId,
+        chunkIndex: 0,
+        totalChunks,
+        data: `data:${safeMime};base64,${firstB64}`,
+        createdAt,
+      }
+    );
 
-    return totalChunks;
+    return headOk ? totalChunks : 0;
   } catch (err) {
     console.warn('Firestore chunk upload fallback:', err);
     return 0;
@@ -1234,37 +1283,65 @@ export async function prepareAndStoreChatMedia(
 
   const payloadBlob = record.blob || stableBlob;
   if (payloadBlob && payloadBlob.size > 0) {
-    const uploadPromise = (async () => {
-      const serverOk = await uploadBinaryToServer(record, payloadBlob).catch(
-        () => false
-      );
+    if (isFullyInlined) {
+      // Compressed photos & tiny inline PDFs already embed in the message payload -> zero blocking upload wait!
+      void uploadBinaryToServer(record, payloadBlob).catch(() => false);
+    } else {
+      const uploadPromise = (async () => {
+        const serverOk = await uploadBinaryToServer(record, payloadBlob).catch(
+          () => false
+        );
 
-      if (!isFullyInlined && payloadBlob.size <= FIRESTORE_CHUNK_MAX_BINARY_BYTES) {
-        const chunks = await uploadFirestoreMediaChunks(
-          chatId,
-          mediaId,
-          payloadBlob,
-          cleanMime,
-          now
-        ).catch(() => 0);
-        if (chunks > 0) {
-          record.totalChunks = chunks;
-        }
-        return serverOk || chunks > 0;
-      }
-
-      return serverOk || isFullyInlined;
-    })()
-      .catch(() => isFullyInlined)
-      .finally(() => {
-        window.setTimeout(() => {
-          if (pendingBinaryUploads.get(mediaId) === uploadPromise) {
-            pendingBinaryUploads.delete(mediaId);
+        if (serverOk) {
+          if (
+            payloadBlob.size <= FIRESTORE_CHUNK_MAX_BINARY_BYTES &&
+            !isFirestoreWriteQuotaExhausted()
+          ) {
+            void uploadFirestoreMediaChunks(
+              chatId,
+              mediaId,
+              payloadBlob,
+              cleanMime,
+              now
+            )
+              .then((chunks) => {
+                if (chunks > 0) record.totalChunks = chunks;
+              })
+              .catch(() => {});
           }
-        }, 30_000);
-      });
+          return true;
+        }
 
-    pendingBinaryUploads.set(mediaId, uploadPromise);
+        if (
+          payloadBlob.size <= FIRESTORE_CHUNK_MAX_BINARY_BYTES &&
+          !isFirestoreWriteQuotaExhausted()
+        ) {
+          const chunks = await uploadFirestoreMediaChunks(
+            chatId,
+            mediaId,
+            payloadBlob,
+            cleanMime,
+            now
+          ).catch(() => 0);
+          if (chunks > 0) {
+            record.totalChunks = chunks;
+          }
+          return chunks > 0;
+        }
+
+        return false;
+      })()
+        .catch(() => false)
+        .finally(() => {
+          window.setTimeout(() => {
+            if (pendingBinaryUploads.get(mediaId) === uploadPromise) {
+              pendingBinaryUploads.delete(mediaId);
+            }
+          }, 30_000);
+        });
+
+      pendingBinaryUploads.set(mediaId, uploadPromise);
+    }
   }
 
   return record;

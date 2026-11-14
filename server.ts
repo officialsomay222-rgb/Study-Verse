@@ -15,9 +15,13 @@ const DEFAULT_OWNER_ID = "owner";
 const DEFAULT_OWNER_PASSWORD_HASH =
   "31dec9bebe328a6d72977033bd8d00a85d85c8d53e29018357b0a073f7d4a1ba";
 
-// Ephemeral HMAC key if SESSION_SECRET is not provided in environment
+// Persistent HMAC signing key across server restarts & Vercel serverless cold starts
 const SESSION_HMAC_SECRET =
-  process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+  process.env.SESSION_SECRET ||
+  crypto
+    .createHash("sha256")
+    .update(`${CREDENTIAL_SALT}:${DEFAULT_OWNER_PASSWORD_HASH}:session_hmac_v2`)
+    .digest("hex");
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 
 // Hide Express header & attach baseline HTTP hardening + full CORS headers for Vercel / cross-origin frontends
@@ -1856,10 +1860,10 @@ app.post(
         .status(400)
         .json({ success: false, error: "Missing or empty binary file" });
     }
-    if (fileBuffer.length > 26 * 1024 * 1024) {
+    if (fileBuffer.length > 52 * 1024 * 1024) {
       return res
         .status(413)
-        .json({ success: false, error: "File exceeds 25MB limit" });
+        .json({ success: false, error: "File exceeds 50MB limit" });
     }
 
     const validType =

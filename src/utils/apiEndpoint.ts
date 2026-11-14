@@ -1,12 +1,11 @@
 /**
- * Resolves backend API URLs so the app works identically whether hosted on:
- * - AI Studio / Cloud Run (`*.run.app` or `localhost`) -> uses local `/api/...`
- * - Vercel (`*.vercel.app`) or custom static domains -> automatically routes `/api/...`
- *   to the live Cloud Run backend with CORS enabled.
+ * Resolves backend API URLs cleanly across Cloud Run, localhost, Vercel (/api), and optional VITE_BACKEND_ORIGIN overrides.
  */
-const CLOUD_BACKEND_ORIGIN =
-  (import.meta as any).env?.VITE_BACKEND_ORIGIN ||
-  'https://ais-pre-b4ysq2gykucrm7cdwufagp-34023906976.asia-southeast1.run.app';
+const EXPLICIT_BACKEND_ORIGIN: string = (
+  ((import.meta as any).env?.VITE_BACKEND_ORIGIN as string | undefined) || ''
+)
+  .trim()
+  .replace(/\/+$/, '');
 
 export function isExternalStaticHost(): boolean {
   if (typeof window === 'undefined' || !window.location) return false;
@@ -18,15 +17,15 @@ export function isExternalStaticHost(): boolean {
   ) {
     return false;
   }
-  return true;
+  return Boolean(EXPLICIT_BACKEND_ORIGIN);
 }
 
 export function apiUrl(path: string): string {
   if (!path) return path;
   if (/^https?:\/\//i.test(path)) return path;
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  if (isExternalStaticHost()) {
-    return `${CLOUD_BACKEND_ORIGIN}${normalizedPath}`;
+  if (EXPLICIT_BACKEND_ORIGIN && isExternalStaticHost()) {
+    return `${EXPLICIT_BACKEND_ORIGIN}${normalizedPath}`;
   }
   return normalizedPath;
 }
@@ -39,20 +38,24 @@ export async function apiFetch(
   try {
     const res = await fetch(primaryUrl, init);
     const ct = (res.headers.get('content-type') || '').toLowerCase();
-    // If hosted on a custom domain where local `/api/...` returned an SPA HTML rewrite, retry against CLOUD_BACKEND_ORIGIN
     if (
+      EXPLICIT_BACKEND_ORIGIN &&
       !primaryUrl.startsWith('http') &&
       ct.includes('text/html') &&
       path.startsWith('/api/')
     ) {
       const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-      return fetch(`${CLOUD_BACKEND_ORIGIN}${normalizedPath}`, init);
+      return fetch(`${EXPLICIT_BACKEND_ORIGIN}${normalizedPath}`, init);
     }
     return res;
   } catch (err) {
-    if (!primaryUrl.startsWith('http') && path.startsWith('/api/')) {
+    if (
+      EXPLICIT_BACKEND_ORIGIN &&
+      !primaryUrl.startsWith('http') &&
+      path.startsWith('/api/')
+    ) {
       const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-      return fetch(`${CLOUD_BACKEND_ORIGIN}${normalizedPath}`, init);
+      return fetch(`${EXPLICIT_BACKEND_ORIGIN}${normalizedPath}`, init);
     }
     throw err;
   }

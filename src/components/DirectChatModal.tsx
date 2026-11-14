@@ -1143,7 +1143,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     scheduleViewportSyncBurst();
 
     if (mediaToSend?.mediaId) {
-      await waitForMediaUploadReady(mediaToSend.mediaId, 30_000);
+      await waitForMediaUploadReady(mediaToSend.mediaId, 15_000);
     }
 
     const inlineMediaUrl = mediaToSend
@@ -1927,6 +1927,24 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
         className="flex-1 overflow-y-auto overscroll-y-contain divide-y divide-black/5 dark:divide-white/[0.05]"
         style={{ paddingBottom: bottomSafeOffset }}
       >
+        {serverAuthExpired && onOpenSuperProfile && (
+          <div
+            className={`m-3 p-3 rounded-2xl border text-[11px] flex items-center justify-between gap-2 ${
+              isDark
+                ? 'bg-amber-500/10 border-amber-400/25 text-amber-200'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+            }`}
+          >
+            <span>Verify Super Profile to sync live server inbox &amp; new users.</span>
+            <button
+              type="button"
+              onClick={onOpenSuperProfile}
+              className="px-2.5 py-1 rounded-lg bg-amber-500 text-black font-extrabold shrink-0 cursor-pointer"
+            >
+              Verify
+            </button>
+          </div>
+        )}
         {filteredUsers.length === 0 ? (
           <div className="p-8 text-center space-y-2.5">
             <div
