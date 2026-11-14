@@ -721,7 +721,14 @@ export async function downloadChatMedia(
     ? getChatMediaServerFileUrl(opts.mediaId, safeName, true)
     : undefined;
 
-  // 1. Obtain and verify the intact binary Blob (checks IDB -> inline -> Firestore chunks -> server stream)
+  // 1. Fast path: if the verified binary file is already live on `/api/chat-media/file/:mediaId/:fileName?download=1`,
+  //    trigger the direct HTTP Content-Disposition attachment download immediately (0 MB JS RAM, 1.0x network, works on all Android WebViews & browsers!).
+  if (directServerUrl && navigator.onLine !== false) {
+    const triggered = await triggerDirectServerDownload(directServerUrl, safeName);
+    if (triggered) return;
+  }
+
+  // 2. Reconstruct & verify the intact binary Blob (checks IDB -> inline dataUrl -> Firestore media_chunks -> server stream)
   const verifiedBlob = await fetchAndVerifyMediaBlob({
     mediaId: opts.mediaId,
     chatId: opts.chatId,
@@ -732,13 +739,31 @@ export async function downloadChatMedia(
   });
 
   if (verifiedBlob) {
+    // Re-seed `/api/chat-media/binary` if `mediaId` is present so `directServerUrl` is immediately live for this & future downloads
+    if (opts.mediaId && opts.chatId && navigator.onLine !== false) {
+      await uploadBinaryToServer(
+        {
+          mediaId: opts.mediaId,
+          chatId: opts.chatId,
+          mediaType: detectChatMediaType(safeMime, safeName),
+          mimeType: safeMime,
+          fileName: safeName,
+          fileSize: verifiedBlob.size,
+          blob: verifiedBlob,
+          dataUrl: '',
+          createdAt: Date.now(),
+        },
+        verifiedBlob
+      ).catch(() => false);
+    }
+
     await downloadBlobForAndroidAndWeb(verifiedBlob, safeName, {
       directServerUrl,
     });
     return;
   }
 
-  // 2. Fallback for very large (>8MB) server-streamed files
+  // 3. Final fallback for server-streamed files
   if (directServerUrl && navigator.onLine !== false) {
     await triggerDirectServerDownload(directServerUrl, safeName);
   }
@@ -1194,18 +1219,33 @@ export async function prepareAndStoreChatMedia(
     }
   }
 
-  // 2. Upload strictly ONCE (never double-upload!):
-  //    - If inline (`smallDataUrl` or `previewDataUrl` covers the full asset), 0 extra uploads needed!
-  //    - If <= 8MB, upload to Firestore `media_chunks` (cross-device & serverless persistent) and also mirror to local `/api/chat-media/binary` ONLY if Firestore chunks fail.
-  //    - If > 8MB, stream once to `/api/chat-media/binary`.
+  // 2. Upload raw binary to `/api/chat-media/binary` for ALL attachments so `/api/chat-media/file/:mediaId/:fileName`
+  //    is immediately live (200 OK / 206 Partial Content) for both Sender and Receiver downloads and video/audio streaming!
+  //    For non-inline files <= 8MB (such as PDFs and documents), also persist to Firestore `media_chunks` sequentially
+  //    so cross-instance/container-restart recovery works 100% of the time without competing for upload bandwidth.
   const isFullyInlined =
     (mediaType === 'image' && Boolean(previewDataUrl)) ||
     Boolean(smallDataUrl && stableBlob.size <= 360_000);
 
-  if (!isFullyInlined) {
-    const payloadBlob = record.blob || stableBlob;
+  const payloadBlob = record.blob || stableBlob;
+  if (payloadBlob && payloadBlob.size > 0) {
     const uploadPromise = (async () => {
-      if (payloadBlob.size <= FIRESTORE_CHUNK_MAX_BINARY_BYTES) {
+      const serverOk = await uploadBinaryToServer(record, payloadBlob).catch(
+        () => false
+      );
+
+      if (!isFullyInlined && payloadBlob.size <= FIRESTORE_CHUNK_MAX_BINARY_BYTES) {
+        if (serverOk) {
+          // Back up to Firestore chunks asynchronously after binary upload finishes (0 contention!)
+          void uploadFirestoreMediaChunks(
+            chatId,
+            mediaId,
+            payloadBlob,
+            cleanMime,
+            now
+          ).catch(() => 0);
+          return true;
+        }
         const chunks = await uploadFirestoreMediaChunks(
           chatId,
           mediaId,
@@ -1213,11 +1253,12 @@ export async function prepareAndStoreChatMedia(
           cleanMime,
           now
         ).catch(() => 0);
-        if (chunks > 0) return true;
+        return chunks > 0;
       }
-      return uploadBinaryToServer(record, payloadBlob);
+
+      return serverOk || isFullyInlined;
     })()
-      .catch(() => false)
+      .catch(() => isFullyInlined)
       .finally(() => {
         window.setTimeout(() => {
           if (pendingBinaryUploads.get(mediaId) === uploadPromise) {

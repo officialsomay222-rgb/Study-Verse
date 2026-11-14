@@ -7,9 +7,7 @@ export function isAndroidWebView(): boolean {
   if (w.AndroidApp || w.AndroidInterface) return true;
   if (typeof navigator === 'undefined') return false;
   const ua = navigator.userAgent || '';
-  if (!/Android/i.test(ua)) return false;
-  // Detect embedded Android WebView (`; wv)` or `Version/X.X` without standalone browser token)
-  return /;\s*wv\)|Version\/\d+\.\d+/i.test(ua);
+  return /Android/i.test(ua);
 }
 
 /**
@@ -144,7 +142,7 @@ function ensureFilenameExtension(fileName: string, mimeType: string): string {
 export async function isServerUrlReachable(url: string): Promise<boolean> {
   if (!url || typeof window === 'undefined') return false;
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 1800);
+  const timer = window.setTimeout(() => controller.abort(), 2200);
   try {
     const res = await fetch(url, {
       method: 'HEAD',
@@ -153,6 +151,10 @@ export async function isServerUrlReachable(url: string): Promise<boolean> {
     if (!res.ok) return false;
     const len = res.headers.get('content-length');
     if (len !== null && Number(len) <= 0) return false;
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (ct.includes('application/json') && !url.toLowerCase().includes('.json')) {
+      return false;
+    }
     return true;
   } catch {
     return false;

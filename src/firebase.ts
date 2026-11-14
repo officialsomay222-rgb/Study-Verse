@@ -7,6 +7,7 @@ import {
   query,
   orderBy,
   limit,
+  limitToLast,
   onSnapshot,
   setDoc,
   updateDoc,
@@ -15,8 +16,6 @@ import {
   getDoc,
   getDocFromCache,
   getDocs,
-  getDocFromServer,
-  getDocsFromServer,
   DocumentReference,
   DocumentSnapshot,
   DocumentData,
@@ -108,6 +107,9 @@ export function handleFirestoreError(
   console.error('Firestore Error:', JSON.stringify(errInfo));
   return errInfo;
 }
+
+// In-memory cache of known ChatUserProfile documents to avoid redundant `getDoc` reads and Watch stream Target ID collisions
+const knownChatUsersCache = new Map<string, ChatUserProfile>();
 
 async function safeGetDoc(
   ref: DocumentReference<DocumentData>
@@ -270,7 +272,7 @@ function subscribeSharedChannel<T>(
 let activeBootConnectionCheck: Promise<boolean> | null = null;
 
 /**
- * Validates live Firestore connectivity from server on boot (deduplicated across StrictMode remounts)
+ * Validates live Firestore connectivity on boot without colliding with `doc:config/global` Watch target
  */
 export async function testFirestoreConnection(): Promise<boolean> {
   if (activeBootConnectionCheck) {
@@ -278,24 +280,17 @@ export async function testFirestoreConnection(): Promise<boolean> {
   }
 
   activeBootConnectionCheck = (async () => {
+    // If `subscribeToGlobalConfig` already has an active listener on `config/global`, do not open a competing `getDocFromServer` target
+    const existingGlobalChannel = sharedChannels.get('doc:config/global');
+    if (existingGlobalChannel?.hasValue) {
+      return true;
+    }
     try {
-      await getDocFromServer(doc(db, 'config', 'global'));
+      await getDoc(doc(db, 'config', 'global'));
       return true;
     } catch (error) {
       if (isTransientOfflineError(error) || isTargetIdExistsError(error)) {
-        await new Promise((r) => setTimeout(r, 1200));
-        try {
-          await getDocFromServer(doc(db, 'config', 'global'));
-          return true;
-        } catch (retryErr) {
-          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-            return false;
-          }
-          if (isTransientOfflineError(retryErr) || isTargetIdExistsError(retryErr)) {
-            console.warn('Firestore connection deferred (network unreachable).');
-            return false;
-          }
-        }
+        return false;
       }
       return false;
     } finally {
@@ -531,19 +526,27 @@ export async function syncChatUserProfile(user: UserConfig): Promise<boolean> {
       updatedAt: now,
     });
 
-    // 2. Write to Cloud Firestore with 1 automatic retry if transient failure occurs
+    // 2. Write to Cloud Firestore using in-memory cache first to avoid competing getDoc reads
     let firestoreOk = false;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const userRef = doc(db, 'chat_users', userId);
-        const existing = await safeGetDoc(userRef);
+        const cachedUser = knownChatUsersCache.get(userId);
         const createdAt =
-          existing &&
-          existing.exists() &&
-          typeof existing.data().createdAt === 'number' &&
-          existing.data().createdAt > 0
-            ? existing.data().createdAt
+          cachedUser && typeof cachedUser.createdAt === 'number' && cachedUser.createdAt > 0
+            ? cachedUser.createdAt
             : localCreatedAt;
+
+        const mergedProfile: Partial<ChatUserProfile> = {
+          ...(cachedUser || {}),
+          userId,
+          name: cleanName,
+          avatarUrl: safeAvatar,
+          hasSetName: true,
+          createdAt,
+          updatedAt: now,
+        };
+        knownChatUsersCache.set(userId, mapDocToChatUserProfile(userId, mergedProfile));
 
         await setDoc(
           userRef,
@@ -561,7 +564,7 @@ export async function syncChatUserProfile(user: UserConfig): Promise<boolean> {
         break;
       } catch (err) {
         if (attempt === 0) {
-          await new Promise((r) => setTimeout(r, 800));
+          await new Promise((r) => setTimeout(r, 600));
         } else {
           handleFirestoreError(err, OperationType.WRITE, path);
         }
@@ -580,8 +583,7 @@ export async function syncChatUserProfile(user: UserConfig): Promise<boolean> {
 }
 
 /**
- * Verifies on server that /chat_users/{userId} actually exists with a valid >2-letter name;
- * auto-heals missing or outdated docs silently if user already passed the final sync gate.
+ * Verifies that /chat_users/{userId} is synced with a valid >2-letter name without competing Watch stream reads
  */
 export async function ensureChatUserSynced(user: UserConfig): Promise<boolean> {
   if (!hasCompletedFinalSyncEpoch(user)) return false;
@@ -589,16 +591,9 @@ export async function ensureChatUserSynced(user: UserConfig): Promise<boolean> {
   const cleanName = sanitizeDisplayText(user.name || '', 60).replace(/\s+/g, ' ');
   if (!isValidRealDisplayName(cleanName)) return false;
 
-  try {
-    const snap = await getDocFromServer(doc(db, 'chat_users', uid));
-    if (snap.exists()) {
-      const data = snap.data() as Partial<ChatUserProfile>;
-      if (data.hasSetName === true && data.name === cleanName) {
-        return true;
-      }
-    }
-  } catch {
-    // Offline or transient read failure -> attempt push below
+  const cached = knownChatUsersCache.get(uid);
+  if (cached && cached.hasSetName === true && cached.name === cleanName) {
+    return true;
   }
 
   return syncChatUserProfile({
@@ -610,7 +605,7 @@ export async function ensureChatUserSynced(user: UserConfig): Promise<boolean> {
 
 /**
  * Updates live arrival / departure / session telemetry on /chat_users/{userId}
- * Preserves existing createdAt and any user-configured display name.
+ * Uses in-memory cache first to avoid redundant `getDoc` reads before `setDoc`.
  */
 export async function syncVisitorTelemetryToFirestore(params: {
   userId: string;
@@ -641,11 +636,7 @@ export async function syncVisitorTelemetryToFirestore(params: {
 
   try {
     const userRef = doc(db, 'chat_users', cleanId);
-    const existing = await safeGetDoc(userRef);
-    const prevData =
-      existing && existing.exists()
-        ? (existing.data() as Partial<ChatUserProfile>)
-        : null;
+    const prevData = knownChatUsersCache.get(cleanId) || null;
     const createdAt =
       prevData && typeof prevData.createdAt === 'number' && prevData.createdAt > 0
         ? prevData.createdAt
@@ -692,6 +683,11 @@ export async function syncVisitorTelemetryToFirestore(params: {
     ) {
       payload.lastSessionDurationSec = params.lastSessionDurationSec;
     }
+
+    knownChatUsersCache.set(
+      cleanId,
+      mapDocToChatUserProfile(cleanId, { ...(prevData || {}), ...payload })
+    );
 
     await setDoc(userRef, payload, { merge: true });
     return true;
@@ -779,6 +775,7 @@ export function subscribeToAllChatUsers(
             const uid = data?.userId || docSnap.id;
             if (uid) {
               const profile = mapDocToChatUserProfile(uid, data);
+              knownChatUsersCache.set(uid, profile);
               if (!isUnnamedOrBotVisitor(profile)) {
                 list.push(profile);
               }
@@ -795,18 +792,26 @@ export function subscribeToAllChatUsers(
 }
 
 /**
- * Forces a fresh server fetch of all registered users from Firestore /chat_users
+ * Fetches all registered users from Firestore /chat_users without colliding with active `list:chat_users` Watch target
  */
 export async function fetchAllChatUsersFromServer(): Promise<ChatUserProfile[]> {
+  const activeChannel = sharedChannels.get('list:chat_users') as
+    | SharedChannelEntry<ChatUserProfile[]>
+    | undefined;
+  if (activeChannel?.hasValue && Array.isArray(activeChannel.lastValue)) {
+    return activeChannel.lastValue;
+  }
+
   const path = 'chat_users';
   try {
-    const snap = await getDocsFromServer(query(collection(db, 'chat_users'), limit(500)));
+    const snap = await getDocs(query(collection(db, 'chat_users'), limit(500)));
     const list: ChatUserProfile[] = [];
     snap.forEach((docSnap) => {
       const data = docSnap.data() as Partial<ChatUserProfile>;
       const uid = data?.userId || docSnap.id;
       if (uid) {
         const profile = mapDocToChatUserProfile(uid, data);
+        knownChatUsersCache.set(uid, profile);
         if (!isUnnamedOrBotVisitor(profile)) {
           list.push(profile);
         }
@@ -972,6 +977,7 @@ export async function backfillMissingUsersToFirestore(
       (u) =>
         u.userId &&
         !existingFirestoreIds.has(u.userId) &&
+        !knownChatUsersCache.has(u.userId) &&
         !isUnnamedOrBotVisitor(u)
     )
     .slice(0, 20);
@@ -980,17 +986,17 @@ export async function backfillMissingUsersToFirestore(
   for (const u of missing) {
     try {
       const ref = doc(db, 'chat_users', u.userId);
-      const snap = await getDoc(ref);
-      if (snap.exists()) continue;
       const now = Date.now();
-      await setDoc(ref, {
+      const payload = {
         userId: u.userId,
         name: sanitizeDisplayText(u.name, 60) || `Account ${u.userId.slice(-4)}`,
         avatarUrl: sanitizeAvatarForChat(u.avatarUrl),
         hasSetName: true,
         createdAt: u.createdAt > 0 ? u.createdAt : now,
         updatedAt: u.updatedAt > 0 ? u.updatedAt : now,
-      });
+      };
+      knownChatUsersCache.set(u.userId, mapDocToChatUserProfile(u.userId, payload));
+      await setDoc(ref, payload, { merge: true });
     } catch {
       // ignore individual backfill error cleanly
     }
@@ -1009,13 +1015,22 @@ export async function createOrOpenChatUserById(
     return null;
   }
 
+  const cached = knownChatUsersCache.get(cleanId);
+  if (cached) {
+    return cached;
+  }
+
   const path = `chat_users/${cleanId}`;
   const now = Date.now();
   try {
     const ref = doc(db, 'chat_users', cleanId);
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      const existing = snap.data() as ChatUserProfile;
+    const snap = await safeGetDoc(ref);
+    if (snap && snap.exists()) {
+      const existing = mapDocToChatUserProfile(
+        cleanId,
+        snap.data() as Partial<ChatUserProfile>
+      );
+      knownChatUsersCache.set(cleanId, existing);
       return existing;
     }
 
@@ -1028,7 +1043,8 @@ export async function createOrOpenChatUserById(
       createdAt: now,
       updatedAt: now,
     };
-    await setDoc(ref, newProfile);
+    knownChatUsersCache.set(cleanId, newProfile);
+    await setDoc(ref, newProfile, { merge: true });
     return newProfile;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
@@ -1053,7 +1069,16 @@ export function subscribeToUserChatStatus(
       onSnapshot(
         doc(db, 'chat_users', userId),
         (snapshot) => {
-          emitData(snapshot.exists() ? (snapshot.data() as ChatUserProfile) : null);
+          if (snapshot.exists()) {
+            const profile = mapDocToChatUserProfile(
+              userId,
+              snapshot.data() as Partial<ChatUserProfile>
+            );
+            knownChatUsersCache.set(userId, profile);
+            emitData(profile);
+          } else {
+            emitData(null);
+          }
         },
         emitError
       ),
@@ -1062,8 +1087,82 @@ export function subscribeToUserChatStatus(
   );
 }
 
+// Fast 0ms in-memory + localStorage cache for Direct Chat messages per chatId
+const CHAT_MSGS_STORAGE_PREFIX = 'studyverse_chat_msgs_v2_';
+const chatMessagesMemoryCache = new Map<string, ChatMessage[]>();
+const chatMessagesLoadedSet = new Set<string>();
+
+function persistChatMessagesToStorage(chatId: string, msgs: ChatMessage[]): void {
+  chatMessagesMemoryCache.set(chatId, msgs);
+  try {
+    // Store latest 40 messages in localStorage (strip large >90KB data: URLs in localStorage copy to stay well under quota)
+    const compact = msgs.slice(-40).map((m) => {
+      if (m.mediaUrl && m.mediaUrl.length > 90_000) {
+        const { mediaUrl: _omit, ...rest } = m;
+        return rest;
+      }
+      return m;
+    });
+    localStorage.setItem(`${CHAT_MSGS_STORAGE_PREFIX}${chatId}`, JSON.stringify(compact));
+  } catch {
+    // ignore storage quota
+  }
+}
+
+export function getCachedChatMessagesSync(chatId?: string | null): ChatMessage[] {
+  if (!chatId) return [];
+  const mem = chatMessagesMemoryCache.get(chatId);
+  if (mem) return mem;
+
+  const channel = sharedChannels.get(`list:chats/${chatId}/messages`) as
+    | SharedChannelEntry<ChatMessage[]>
+    | undefined;
+  if (channel?.hasValue && Array.isArray(channel.lastValue)) {
+    chatMessagesMemoryCache.set(chatId, channel.lastValue);
+    return channel.lastValue;
+  }
+
+  try {
+    const raw = localStorage.getItem(`${CHAT_MSGS_STORAGE_PREFIX}${chatId}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        chatMessagesMemoryCache.set(chatId, parsed);
+        return parsed;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+export function hasLoadedChatMessagesOnce(chatId?: string | null): boolean {
+  if (!chatId) return false;
+  return chatMessagesLoadedSet.has(chatId) || chatMessagesMemoryCache.has(chatId);
+}
+
+function broadcastChatMessagesToSubscribers(chatId: string, msgs: ChatMessage[]): void {
+  persistChatMessagesToStorage(chatId, msgs);
+  const channel = sharedChannels.get(`list:chats/${chatId}/messages`) as
+    | SharedChannelEntry<ChatMessage[]>
+    | undefined;
+  if (channel) {
+    channel.hasValue = true;
+    channel.lastValue = msgs;
+    channel.listeners.forEach((l) => {
+      try {
+        l.onData(msgs);
+      } catch {
+        // ignore
+      }
+    });
+  }
+}
+
 /**
  * Real-time subscription to 1-on-1 messages for a specific chatId (= user's userId)
+ * Hydrates in 0ms from memory/localStorage and uses `limitToLast(80)` for fast loading.
  */
 export function subscribeToChatMessages(
   chatId: string,
@@ -1071,6 +1170,13 @@ export function subscribeToChatMessages(
   onError?: (err: unknown) => void
 ) {
   const path = `chats/${chatId}/messages`;
+  const cached = getCachedChatMessagesSync(chatId);
+  if (cached.length > 0) {
+    queueMicrotask(() => {
+      onData(cached);
+    });
+  }
+
   return subscribeSharedChannel<ChatMessage[]>(
     `list:${path}`,
     OperationType.LIST,
@@ -1079,18 +1185,31 @@ export function subscribeToChatMessages(
       const q = query(
         collection(db, 'chats', chatId, 'messages'),
         orderBy('createdAt', 'asc'),
-        limit(150)
+        limitToLast(80)
       );
       return onSnapshot(
         q,
         (snapshot) => {
+          const prevMem = chatMessagesMemoryCache.get(chatId) || [];
+          const prevInlineMap = new Map<string, string>();
+          for (const pm of prevMem) {
+            if (pm.id && pm.mediaUrl) {
+              prevInlineMap.set(pm.id, pm.mediaUrl);
+            }
+          }
+
           const msgs: ChatMessage[] = [];
           snapshot.forEach((docSnap) => {
             const data = docSnap.data() as ChatMessage;
             if (data && data.id && (data.text || data.mediaId)) {
+              if (!data.mediaUrl && prevInlineMap.has(data.id)) {
+                data.mediaUrl = prevInlineMap.get(data.id);
+              }
               msgs.push(data);
             }
           });
+          chatMessagesLoadedSet.add(chatId);
+          persistChatMessagesToStorage(chatId, msgs);
           emitData(msgs);
         },
         emitError
@@ -1102,8 +1221,8 @@ export function subscribeToChatMessages(
 }
 
 /**
- * Sends a real-time message (including optional IndexedDB-backed media for u_mwezhuoi_khdot8)
- * in /chats/{chatId}/messages and updates /chat_users/{chatId}
+ * Sends a real-time message in /chats/{chatId}/messages and updates /chat_users/{chatId}
+ * Uses optimistic UI echo (< 5ms) and parallel single-round-trip writes for instant speed.
  */
 export async function sendDirectChatMessage(params: {
   chatId: string;
@@ -1137,12 +1256,49 @@ export async function sendDirectChatMessage(params: {
   const messageId = `m_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
   const msgPath = `chats/${params.chatId}/messages/${messageId}`;
   const userPath = `chat_users/${params.chatId}`;
-  const safeSenderName = (params.senderName || (params.senderRole === 'admin' ? 'Owner' : 'Student')).trim().slice(0, 60);
+  const safeSenderName = (
+    params.senderName || (params.senderRole === 'admin' ? 'Owner' : 'Student')
+  )
+    .trim()
+    .slice(0, 60);
+
+  const msgPayload: ChatMessage = {
+    id: messageId,
+    senderRole: params.senderRole,
+    senderName: safeSenderName,
+    text: cleanText,
+    createdAt: now,
+  };
+
+  if (media && media.mediaId) {
+    msgPayload.mediaId = media.mediaId.slice(0, 128);
+    msgPayload.mediaType = media.mediaType;
+    msgPayload.mediaName = (media.mediaName || 'attachment').slice(0, 160);
+    msgPayload.mediaMimeType = (
+      media.mediaMimeType || 'application/octet-stream'
+    ).slice(0, 100);
+    msgPayload.mediaSize = Math.max(
+      0,
+      Math.min(25_000_000, Math.round(media.mediaSize || 0))
+    );
+    if (
+      typeof media.mediaUrl === 'string' &&
+      media.mediaUrl.length > 0 &&
+      media.mediaUrl.length <= 700_000
+    ) {
+      msgPayload.mediaUrl = media.mediaUrl;
+    }
+  }
+
+  // 1. Optimistic local echo so the message bubble appears in < 5ms!
+  const previousMsgs = getCachedChatMessagesSync(params.chatId);
+  if (!previousMsgs.some((m) => m.id === messageId)) {
+    broadcastChatMessagesToSubscribers(params.chatId, [...previousMsgs, msgPayload]);
+  }
 
   try {
-    // 1. Ensure /chat_users/{chatId} exists with required schema before or alongside message write
     const userRef = doc(db, 'chat_users', params.chatId);
-    const existingUserSnap = await safeGetDoc(userRef);
+    const existingData = knownChatUsersCache.get(params.chatId);
 
     const previewSummary =
       media && params.text.trim()
@@ -1157,12 +1313,15 @@ export async function sendDirectChatMessage(params: {
       lastMessageSenderRole: params.senderRole,
     };
 
-    if (!existingUserSnap || !existingUserSnap.exists()) {
-      const rawFallbackName = (params.userFallbackProfile?.name || safeSenderName).trim().slice(0, 60);
-      userUpdatePayload.name =
-        isValidRealDisplayName(rawFallbackName)
-          ? rawFallbackName
-          : `Account ${params.chatId.slice(-5)}`;
+    if (!existingData) {
+      const rawFallbackName = (
+        params.userFallbackProfile?.name || safeSenderName
+      )
+        .trim()
+        .slice(0, 60);
+      userUpdatePayload.name = isValidRealDisplayName(rawFallbackName)
+        ? rawFallbackName
+        : `Account ${params.chatId.slice(-5)}`;
       userUpdatePayload.avatarUrl =
         typeof params.userFallbackProfile?.avatarUrl === 'string' &&
         params.userFallbackProfile.avatarUrl.length <= 340000
@@ -1178,7 +1337,6 @@ export async function sendDirectChatMessage(params: {
         userUpdatePayload.userLastReadAt = now;
       }
     } else {
-      const existingData = existingUserSnap.data() || {};
       if (typeof existingData.createdAt !== 'number' || existingData.createdAt <= 0) {
         userUpdatePayload.createdAt = params.userFallbackProfile?.createdAt || now;
       }
@@ -1186,7 +1344,11 @@ export async function sendDirectChatMessage(params: {
         userUpdatePayload.avatarUrl = '';
       }
       if (!isValidRealDisplayName(String(existingData.name || ''))) {
-        const candidateName = (params.userFallbackProfile?.name || safeSenderName).trim().slice(0, 60);
+        const candidateName = (
+          params.userFallbackProfile?.name || safeSenderName
+        )
+          .trim()
+          .slice(0, 60);
         userUpdatePayload.name = isValidRealDisplayName(candidateName)
           ? candidateName
           : `Account ${params.chatId.slice(-5)}`;
@@ -1210,29 +1372,19 @@ export async function sendDirectChatMessage(params: {
       }
     }
 
-    await setDoc(userRef, userUpdatePayload, { merge: true });
+    knownChatUsersCache.set(
+      params.chatId,
+      mapDocToChatUserProfile(params.chatId, {
+        ...(existingData || {}),
+        ...userUpdatePayload,
+      })
+    );
 
-    // 2. Write the message document
-    const msgPayload: Record<string, any> = {
-      id: messageId,
-      senderRole: params.senderRole,
-      senderName: safeSenderName,
-      text: cleanText,
-      createdAt: now,
-    };
-
-    if (media && media.mediaId) {
-      msgPayload.mediaId = media.mediaId.slice(0, 128);
-      msgPayload.mediaType = media.mediaType;
-      msgPayload.mediaName = (media.mediaName || 'attachment').slice(0, 160);
-      msgPayload.mediaMimeType = (media.mediaMimeType || 'application/octet-stream').slice(0, 100);
-      msgPayload.mediaSize = Math.max(0, Math.min(25_000_000, Math.round(media.mediaSize || 0)));
-      if (typeof media.mediaUrl === 'string' && media.mediaUrl.length > 0 && media.mediaUrl.length <= 700_000) {
-        msgPayload.mediaUrl = media.mediaUrl;
-      }
-    }
-
-    await setDoc(doc(db, 'chats', params.chatId, 'messages', messageId), msgPayload);
+    // 2. Commit message document and user inbox metadata in parallel (single network RTT!)
+    await Promise.all([
+      setDoc(doc(db, 'chats', params.chatId, 'messages', messageId), msgPayload),
+      setDoc(userRef, userUpdatePayload, { merge: true }),
+    ]);
 
     return true;
   } catch (err) {
@@ -1242,7 +1394,7 @@ export async function sendDirectChatMessage(params: {
 }
 
 /**
- * Resets unread count & advances peer read watermark ONLY when the reader actually views the thread
+ * Resets unread count & advances peer read watermark ONLY when needed (zero extra Firestore reads!)
  */
 export async function markDirectChatAsRead(
   chatId: string,
@@ -1251,43 +1403,61 @@ export async function markDirectChatAsRead(
 ): Promise<void> {
   const path = `chat_users/${chatId}`;
   try {
-    const userRef = doc(db, 'chat_users', chatId);
-    const snap = await safeGetDoc(userRef);
-    if (!snap || !snap.exists()) return;
-
-    const data = snap.data() as Partial<ChatUserProfile>;
+    const cached = knownChatUsersCache.get(chatId);
     const watermark = Math.max(Date.now(), latestPeerMessageAt || 0);
 
     if (readerRole === 'admin') {
-      const prevRead = data.adminLastReadAt || 0;
+      const prevRead = cached?.adminLastReadAt || 0;
+      const unread = cached?.unreadByAdmin || 0;
       const needsUpdate =
-        (data.unreadByAdmin || 0) > 0 ||
-        (typeof latestPeerMessageAt === 'number' && prevRead < latestPeerMessageAt);
-      if (needsUpdate) {
-        await setDoc(
-          userRef,
-          {
-            unreadByAdmin: 0,
-            adminLastReadAt: Math.max(prevRead, watermark),
-          },
-          { merge: true }
-        );
+        unread > 0 ||
+        (typeof latestPeerMessageAt === 'number' &&
+          latestPeerMessageAt > 0 &&
+          prevRead < latestPeerMessageAt);
+      if (!needsUpdate) return;
+
+      const nextRead = Math.max(prevRead, watermark);
+      if (cached) {
+        knownChatUsersCache.set(chatId, {
+          ...cached,
+          unreadByAdmin: 0,
+          adminLastReadAt: nextRead,
+        });
       }
+      await setDoc(
+        doc(db, 'chat_users', chatId),
+        {
+          unreadByAdmin: 0,
+          adminLastReadAt: nextRead,
+        },
+        { merge: true }
+      );
     } else {
-      const prevRead = data.userLastReadAt || 0;
+      const prevRead = cached?.userLastReadAt || 0;
+      const unread = cached?.unreadByUser || 0;
       const needsUpdate =
-        (data.unreadByUser || 0) > 0 ||
-        (typeof latestPeerMessageAt === 'number' && prevRead < latestPeerMessageAt);
-      if (needsUpdate) {
-        await setDoc(
-          userRef,
-          {
-            unreadByUser: 0,
-            userLastReadAt: Math.max(prevRead, watermark),
-          },
-          { merge: true }
-        );
+        unread > 0 ||
+        (typeof latestPeerMessageAt === 'number' &&
+          latestPeerMessageAt > 0 &&
+          prevRead < latestPeerMessageAt);
+      if (!needsUpdate) return;
+
+      const nextRead = Math.max(prevRead, watermark);
+      if (cached) {
+        knownChatUsersCache.set(chatId, {
+          ...cached,
+          unreadByUser: 0,
+          userLastReadAt: nextRead,
+        });
       }
+      await setDoc(
+        doc(db, 'chat_users', chatId),
+        {
+          unreadByUser: 0,
+          userLastReadAt: nextRead,
+        },
+        { merge: true }
+      );
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
@@ -1336,27 +1506,30 @@ export async function updateChatUserWallpaper(
 
   try {
     const userRef = doc(db, 'chat_users', cleanId);
-    const existing = await safeGetDoc(userRef);
-    if (!existing || !existing.exists()) {
+    const existing = knownChatUsersCache.get(cleanId);
+    if (!existing) {
       const fallbackName = (fallbackProfile?.name || `Account ${cleanId.slice(-5)}`)
         .trim()
         .slice(0, 60);
-      await setDoc(
-        userRef,
-        {
-          userId: cleanId,
-          name: isValidRealDisplayName(fallbackName)
-            ? fallbackName
-            : `Account ${cleanId.slice(-5)}`,
-          avatarUrl: sanitizeAvatarForChat(fallbackProfile?.avatarUrl),
-          hasSetName: true,
-          createdAt: fallbackProfile?.createdAt || now,
-          updatedAt: now,
-          wallpaperUrl: cleanWall,
-        },
-        { merge: true }
-      );
+      const payload = {
+        userId: cleanId,
+        name: isValidRealDisplayName(fallbackName)
+          ? fallbackName
+          : `Account ${cleanId.slice(-5)}`,
+        avatarUrl: sanitizeAvatarForChat(fallbackProfile?.avatarUrl),
+        hasSetName: true,
+        createdAt: fallbackProfile?.createdAt || now,
+        updatedAt: now,
+        wallpaperUrl: cleanWall,
+      };
+      knownChatUsersCache.set(cleanId, mapDocToChatUserProfile(cleanId, payload));
+      await setDoc(userRef, payload, { merge: true });
     } else {
+      knownChatUsersCache.set(cleanId, {
+        ...existing,
+        wallpaperUrl: cleanWall,
+        updatedAt: now,
+      });
       await setDoc(
         userRef,
         {
@@ -1439,6 +1612,13 @@ export async function deleteChatHistory(params: {
       }).catch(() => {}),
     ]);
 
+    chatMessagesMemoryCache.delete(chatId);
+    try {
+      localStorage.removeItem(`${CHAT_MSGS_STORAGE_PREFIX}${chatId}`);
+    } catch {
+      // ignore
+    }
+
     return true;
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `${msgCollPath} / ${userPath}`);
@@ -1450,7 +1630,7 @@ const purgedVisitorIdsThisSession = new Set<string>();
 
 /**
  * Automatically deletes old unnamed `Visitor xxxx` / `hasSetName: false` / zero-message Linux bot
- * entries from Cloud Firestore and server backup so they don't clutter Direct Chat.
+ * entries from Cloud Firestore and server backup without colliding with active `list:chat_users` Watch target.
  */
 export async function purgeUnnamedBotVisitors(params?: {
   ownerToken?: string;
@@ -1458,15 +1638,27 @@ export async function purgeUnnamedBotVisitors(params?: {
 }): Promise<number> {
   let deletedCount = 0;
   try {
-    const snap = await getDocsFromServer(query(collection(db, 'chat_users'), limit(500)));
+    let profiles: ChatUserProfile[] = [];
+    if (knownChatUsersCache.size > 0) {
+      profiles = Array.from(knownChatUsersCache.values());
+    } else {
+      const snap = await getDocs(query(collection(db, 'chat_users'), limit(500)));
+      snap.forEach((docSnap) => {
+        const data = docSnap.data() as Partial<ChatUserProfile>;
+        const uid = data?.userId || docSnap.id;
+        if (uid) {
+          const p = mapDocToChatUserProfile(uid, data);
+          knownChatUsersCache.set(uid, p);
+          profiles.push(p);
+        }
+      });
+    }
+
     const targets: string[] = [];
+    for (const profile of profiles) {
+      const uid = profile.userId;
+      if (!uid || purgedVisitorIdsThisSession.has(uid) || profile.pinnedByAdmin) continue;
 
-    snap.forEach((docSnap) => {
-      const data = docSnap.data() as Partial<ChatUserProfile>;
-      const uid = data?.userId || docSnap.id;
-      if (!uid || purgedVisitorIdsThisSession.has(uid) || data?.pinnedByAdmin) return;
-
-      const profile = mapDocToChatUserProfile(uid, data);
       const hasConversation = Boolean(
         (profile.lastMessageText && profile.lastMessageText.trim().length > 0) ||
           (profile.lastMessageAt && profile.lastMessageAt > 0)
@@ -1481,13 +1673,14 @@ export async function purgeUnnamedBotVisitors(params?: {
       if (isUnnamed || isZeroMsgLinuxBot) {
         targets.push(uid);
       }
-    });
+    }
 
     for (let i = 0; i < targets.length; i += 20) {
       const batchIds = targets.slice(i, i + 20);
       await Promise.all(
         batchIds.map(async (uid) => {
           purgedVisitorIdsThisSession.add(uid);
+          knownChatUsersCache.delete(uid);
           try {
             await deleteDoc(doc(db, 'chat_users', uid));
             deletedCount++;

@@ -856,7 +856,9 @@ interface BinaryMediaMeta {
   createdAt: number;
 }
 
-const CHAT_MEDIA_BINARY_DIR = path.join("/tmp", "studyverse_chat_media");
+const CHAT_MEDIA_BINARY_DIR = process.env.VERCEL
+  ? path.join("/tmp", "studyverse_chat_media")
+  : path.join(process.cwd(), ".chat_media_binary");
 const CHAT_MEDIA_BINARY_INDEX_PATH = path.join(
   CHAT_MEDIA_BINARY_DIR,
   "index.json"
@@ -1418,6 +1420,7 @@ function serveChatMediaBinaryFile(
     res.setHeader("Content-Type", mimeType);
     res.setHeader("Accept-Ranges", "bytes");
     res.setHeader("Cache-Control", "public, max-age=3600");
+    res.setHeader("X-Chat-Media-Ready", "1");
     if (isDownload) {
       res.setHeader(
         "Content-Disposition",
@@ -1499,6 +1502,7 @@ function serveChatMediaBinaryFile(
       res.setHeader("Content-Type", mimeType);
       res.setHeader("Content-Length", String(buf.length));
       res.setHeader("Cache-Control", "public, max-age=3600");
+      res.setHeader("X-Chat-Media-Ready", "1");
       res.setHeader(
         "Content-Disposition",
         buildContentDispositionValue(

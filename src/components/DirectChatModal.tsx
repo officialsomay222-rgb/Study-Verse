@@ -47,7 +47,9 @@ import {
   deleteChatHistory,
   fetchAllChatUsersFromServer,
   fetchChatUsersFromServerApi,
+  getCachedChatMessagesSync,
   getOrCreateDeviceUserId,
+  hasLoadedChatMessagesOnce,
   markDirectChatAsRead,
   purgeUnnamedBotVisitors,
   sendDirectChatMessage,
@@ -274,7 +276,10 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     'all' | 'online' | 'left' | 'named' | 'visitors'
   >('all');
   const [showThreadTelemetry, setShowThreadTelemetry] = useState(false);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>(() =>
+    getCachedChatMessagesSync(isSuperProfile ? null : myUserId)
+  );
+  const [isLoadingMessages, setIsLoadingMessages] = useState<boolean>(false);
   const [visibleMessageLimit, setVisibleMessageLimit] = useState<number>(60);
   const [inputText, setInputText] = useState('');
   const [isSending, setIsSending] = useState(false);
@@ -649,8 +654,8 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   };
 
   useEffect(() => {
-    if (isOpen && isSuperProfile) {
-      handleRefreshUsers(false);
+    if (isOpen && isSuperProfile && chatUsers.length === 0) {
+      void handleRefreshUsers(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, isSuperProfile, superProfileToken]);
@@ -770,6 +775,16 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     setStagedMedia(null);
     setSendError('');
     setVisibleMessageLimit(60);
+    if (activeChatId) {
+      const cached = getCachedChatMessagesSync(activeChatId);
+      setMessages(cached);
+      setIsLoadingMessages(
+        cached.length === 0 && !hasLoadedChatMessagesOnce(activeChatId)
+      );
+    } else {
+      setMessages([]);
+      setIsLoadingMessages(false);
+    }
   }, [activeChatId]);
 
   // Active wallpaper resolution:
@@ -910,8 +925,15 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   // Real-time Firestore listener ONLY for active chat thread & visible-only seen watermark updates
   useEffect(() => {
     if (!isOpen || !activeChatId) {
-      setMessages([]);
       return;
+    }
+
+    const cached = getCachedChatMessagesSync(activeChatId);
+    if (cached.length > 0) {
+      setMessages(cached);
+      setIsLoadingMessages(false);
+    } else if (!hasLoadedChatMessagesOnce(activeChatId)) {
+      setIsLoadingMessages(true);
     }
 
     const peerRole = isSuperProfile ? 'user' : 'admin';
@@ -932,9 +954,9 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
         }
       }
       if (latestPeerAt > 0) {
-        markDirectChatAsRead(activeChatId, readerRole, latestPeerAt);
+        void markDirectChatAsRead(activeChatId, readerRole, latestPeerAt);
       } else {
-        markDirectChatAsRead(activeChatId, readerRole);
+        void markDirectChatAsRead(activeChatId, readerRole);
       }
     };
 
@@ -942,10 +964,11 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
       activeChatId,
       (msgs) => {
         setMessages(msgs);
+        setIsLoadingMessages(false);
         markVisibleMessagesRead(msgs);
       },
       () => {
-        // handled quietly
+        setIsLoadingMessages(false);
       }
     );
 
@@ -956,7 +979,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     };
 
     document.addEventListener('visibilitychange', handleVisibility);
-    markDirectChatAsRead(activeChatId, readerRole);
+    void markDirectChatAsRead(activeChatId, readerRole);
 
     return () => {
       unsubscribe();
@@ -1115,13 +1138,12 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     setSendError('');
     if (!presetText) {
       setInputText('');
-      setStagedMedia(null);
     }
     setIsSending(true);
     scheduleViewportSyncBurst();
 
     if (mediaToSend?.mediaId) {
-      await waitForMediaUploadReady(mediaToSend.mediaId, 10_000);
+      await waitForMediaUploadReady(mediaToSend.mediaId, 18_000);
     }
 
     const inlineMediaUrl = mediaToSend
@@ -1165,6 +1187,9 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     });
 
     setIsSending(false);
+    if (ok && !presetText) {
+      setStagedMedia(null);
+    }
     scheduleViewportSyncBurst();
     requestAnimationFrame(() => {
       scrollMessagesToBottom(false);
@@ -2526,8 +2551,18 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
               </div>
             )}
 
+            {/* Fast First-Time Thread Loading State */}
+            {isLoadingMessages && messages.length === 0 && (isSuperProfile || hasUserName) && (
+              <div className="flex flex-col items-center justify-center py-10 gap-2.5">
+                <Loader2 size={22} className="animate-spin text-indigo-400" />
+                <span className={`text-xs font-semibold ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
+                  Loading conversation...
+                </span>
+              </div>
+            )}
+
             {/* Empty Thread State */}
-            {messages.length === 0 && (isSuperProfile || hasUserName) && (
+            {!isLoadingMessages && messages.length === 0 && (isSuperProfile || hasUserName) && (
               <div
                 className={`max-w-md mx-auto mt-6 p-6 rounded-3xl border text-center space-y-3.5 ${cardBg}`}
               >
@@ -2994,19 +3029,21 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                           )}
                         </div>
                       )}
-                      <button
-                        type="button"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => {
-                          setStagedMedia(null);
-                          scheduleViewportSyncBurst();
-                        }}
-                        title="Remove"
-                        aria-label="Remove attachment"
-                        className="absolute -top-1 -right-1 w-4.5 h-4.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow-md border border-black/30 cursor-pointer"
-                      >
-                        <X size={10} strokeWidth={2.8} />
-                      </button>
+                      {!isSending && (
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            setStagedMedia(null);
+                            scheduleViewportSyncBurst();
+                          }}
+                          title="Remove"
+                          aria-label="Remove attachment"
+                          className="absolute -top-1 -right-1 w-4.5 h-4.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow-md border border-black/30 cursor-pointer"
+                        >
+                          <X size={10} strokeWidth={2.8} />
+                        </button>
+                      )}
                     </div>
                   ) : null}
                 </div>
@@ -3018,7 +3055,11 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                   enterKeyHint="enter"
                   maxLength={2000}
                   placeholder={
-                    stagedMedia
+                    isSending && stagedMedia
+                      ? 'Sending attachment...'
+                      : isPreparingMedia
+                      ? 'Preparing attachment...'
+                      : stagedMedia
                       ? 'Add a caption or tap plane icon to send...'
                       : isSuperProfile
                       ? `Message ${peerName}...`

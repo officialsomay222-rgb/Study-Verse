@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Check,
   Download,
   Eye,
   FileText,
@@ -17,11 +18,11 @@ import {
   fetchAndVerifyMediaBlob,
   formatFileSize,
   getCachedMediaSync,
+  getChatMediaServerFileUrl,
   getFileExtensionBadge,
   resolveMediaFromIndexedDB,
   StoredChatMedia,
 } from '../utils/chatMediaStorage';
-import { isAndroidWebView } from '../utils/downloadHelper';
 
 interface ChatMediaAttachmentProps {
   msg: ChatMessage;
@@ -43,12 +44,26 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
   );
   const [displaySrc, setDisplaySrc] = useState<string>(() => {
     const cached = getCachedMediaSync(msg.mediaId);
-    return cached?.previewDataUrl || cached?.dataUrl || msg.mediaUrl || '';
+    if (cached?.previewDataUrl || cached?.dataUrl || msg.mediaUrl) {
+      return cached?.previewDataUrl || cached?.dataUrl || msg.mediaUrl || '';
+    }
+    if (
+      msg.mediaId &&
+      (msg.mediaType === 'video' || msg.mediaType === 'audio')
+    ) {
+      return getChatMediaServerFileUrl(
+        msg.mediaId,
+        msg.mediaName || 'media',
+        false
+      );
+    }
+    return '';
   });
   const [isLoading, setIsLoading] = useState<boolean>(
     Boolean((msg.mediaId || msg.mediaUrl) && !getCachedMediaSync(msg.mediaId))
   );
   const [isDownloading, setIsDownloading] = useState(false);
+  const [downloadDone, setDownloadDone] = useState(false);
   const [isPreparingPreview, setIsPreparingPreview] = useState(false);
   const [isLightboxOpen, setIsLightboxOpen] = useState(false);
   const [pdfPreviewBlobUrl, setPdfPreviewBlobUrl] = useState<string | null>(null);
@@ -156,7 +171,21 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
   if (!msg.mediaId && !msg.mediaUrl) return null;
 
   const effectiveType = resolved?.mediaType || msg.mediaType || 'image';
-  const effectiveSrc = displaySrc || resolved?.previewDataUrl || msg.mediaUrl || '';
+  const fallbackServerStreamUrl =
+    msg.mediaId && (effectiveType === 'video' || effectiveType === 'audio')
+      ? getChatMediaServerFileUrl(
+          msg.mediaId,
+          resolved?.fileName || msg.mediaName || 'media',
+          false
+        )
+      : '';
+  const effectiveSrc =
+    displaySrc ||
+    resolved?.previewDataUrl ||
+    msg.mediaUrl ||
+    resolved?.serverFileUrl ||
+    fallbackServerStreamUrl ||
+    '';
   const bubbleThumbSrc = resolved?.previewDataUrl || msg.mediaUrl || effectiveSrc;
   const effectiveName = resolved?.fileName || msg.mediaName || 'attachment';
   const effectiveMime =
@@ -187,6 +216,7 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
     e?.stopPropagation();
     if (!hasDownloadableSource || isDownloading) return;
     setIsDownloading(true);
+    setDownloadDone(false);
     try {
       await downloadChatMedia({
         mediaId: msg.mediaId,
@@ -196,6 +226,8 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
         fileName: effectiveName,
         mimeType: isPdf ? 'application/pdf' : effectiveMime,
       });
+      setDownloadDone(true);
+      window.setTimeout(() => setDownloadDone(false), 2400);
     } finally {
       setIsDownloading(false);
     }
@@ -203,10 +235,6 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
 
   const handleOpenPdfPreview = async () => {
     if (!hasDownloadableSource || isPreparingPreview) return;
-    if (isAndroidWebView()) {
-      void handleTriggerDownload();
-      return;
-    }
     setIsPreparingPreview(true);
     try {
       const verifiedPdfBlob = await fetchAndVerifyMediaBlob({
@@ -224,9 +252,12 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
         setPdfPreviewBlobUrl(URL.createObjectURL(verifiedPdfBlob));
         return;
       }
-      // Fallback if large (>8MB) PDF on server stream
       if (resolved?.serverFileUrl) {
         setPdfPreviewBlobUrl(resolved.serverFileUrl);
+      } else if (msg.mediaId) {
+        setPdfPreviewBlobUrl(
+          getChatMediaServerFileUrl(msg.mediaId, effectiveName, false)
+        );
       }
     } finally {
       setIsPreparingPreview(false);
@@ -293,18 +324,24 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
             >
               <Maximize2 size={12} />
             </button>
-            <button
-              type="button"
-              onClick={(e) => void handleTriggerDownload(e)}
-              disabled={isDownloading}
-              title="Download image"
-              className="w-7 h-7 rounded-full bg-black/75 hover:bg-black/90 text-white flex items-center justify-center cursor-pointer disabled:opacity-60"
-            >
-              {isDownloading ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
-            </button>
+              <button
+                type="button"
+                onClick={(e) => void handleTriggerDownload(e)}
+                disabled={isDownloading}
+                title="Download image"
+                className="w-7 h-7 rounded-full bg-black/75 hover:bg-black/90 text-white flex items-center justify-center cursor-pointer disabled:opacity-60"
+              >
+                {isDownloading ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : downloadDone ? (
+                  <Check size={12} className="text-emerald-400" />
+                ) : (
+                  <Download size={12} />
+                )}
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
       {effectiveType === 'video' && effectiveSrc && (
         <div className="overflow-hidden rounded-2xl border border-white/15 bg-black/40 space-y-1.5 p-1.5">
@@ -436,13 +473,24 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
                 onClick={(e) => void handleTriggerDownload(e)}
                 disabled={isDownloading}
                 title="Download file"
-                className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors disabled:opacity-60 ${
-                  isMine
+                className={`h-7 px-2.5 rounded-full text-[10.5px] font-bold flex items-center gap-1 shrink-0 cursor-pointer transition-colors disabled:opacity-60 ${
+                  downloadDone
+                    ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40'
+                    : isMine
                     ? 'bg-white/20 hover:bg-white/30 text-white'
                     : 'bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-400'
                 }`}
               >
-                {isDownloading ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+                {isDownloading ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : downloadDone ? (
+                  <Check size={12} className="text-emerald-300" />
+                ) : (
+                  <Download size={12} />
+                )}
+                <span>
+                  {isDownloading ? 'Saving' : downloadDone ? 'Saved' : 'Save'}
+                </span>
               </button>
             </div>
           )}

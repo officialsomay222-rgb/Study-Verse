@@ -401,9 +401,8 @@ export default function App() {
     return normalizeModulesForDirectChat(INITIAL_MODULES);
   });
 
-  // Fetch global config from Firestore on mount for live multi-user sync (unsubscribes while isolated Direct Chat is open)
+  // Fetch global config from Firestore on mount for live multi-user sync
   useEffect(() => {
-    if (isChatOpen) return;
     const unsubscribe = subscribeToGlobalConfig(
       (data) => {
         if (!data) return;
@@ -448,7 +447,7 @@ export default function App() {
     );
 
     return () => unsubscribe();
-  }, [isChatOpen]);
+  }, []);
 
   // Sync with Backend API to get live configuration on mount (Secondary fallback)
   useEffect(() => {
