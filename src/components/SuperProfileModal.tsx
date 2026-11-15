@@ -313,7 +313,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
 
   const modalContent = (
     <div
-      className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-in fade-in duration-150"
+      className="fixed inset-0 z-[110] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/75 backdrop-blur-md animate-in fade-in duration-150"
       role="dialog"
       aria-modal="true"
       aria-label="Direct Chat Access Setup"
@@ -322,7 +322,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
       }}
     >
       <div
-        className={`w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain rounded-[2rem] p-6 relative liquid-glass-surface liquid-specular-rim shadow-2xl border ${
+        className={`w-full sm:max-w-md max-h-[94dvh] sm:max-h-[90dvh] overflow-y-auto overscroll-contain rounded-t-[2rem] sm:rounded-[2rem] px-5 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom,0px))] sm:p-6 relative liquid-glass-surface liquid-specular-rim shadow-2xl border-t sm:border ${
           isDark
             ? 'bg-gradient-to-br from-[#131C36] via-[#0B1122] to-[#080C18] border-white/15 text-white'
             : 'bg-white border-gray-200 text-gray-900'
@@ -333,11 +333,20 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
           aria-hidden="true"
         />
 
+        {/* Mobile drag handle */}
+        <div className="sm:hidden pb-3 flex justify-center" aria-hidden="true">
+          <span
+            className={`w-10 h-1 rounded-full ${
+              isDark ? 'bg-white/20' : 'bg-gray-300'
+            }`}
+          />
+        </div>
+
         {/* Header */}
         <div className="flex items-start justify-between gap-3 mb-4">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <div
-              className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 border ${
+              className={`w-11 h-11 sm:w-12 sm:h-12 rounded-2xl flex items-center justify-center shrink-0 border ${
                 (mode === 'owner' ? isActivated : isTeamChatActive)
                   ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
                   : mode === 'team_chat'
@@ -346,22 +355,22 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
               }`}
             >
               {(mode === 'owner' ? isActivated : isTeamChatActive) ? (
-                <ShieldCheck size={24} />
+                <ShieldCheck size={22} />
               ) : mode === 'team_chat' ? (
-                <Users size={22} />
+                <Users size={21} />
               ) : (
-                <KeyRound size={24} />
+                <KeyRound size={22} />
               )}
             </div>
-            <div>
-              <h2 className="text-lg font-extrabold tracking-tight">
+            <div className="min-w-0">
+              <h2 className="text-lg font-extrabold tracking-tight truncate">
                 {mode === 'owner' ? 'Super Profile' : 'Listed Admin Chat'}
               </h2>
-              <p className={`text-xs ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
+              <p className={`text-xs leading-snug ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
                 {mode === 'owner'
                   ? isActivated
-                    ? 'SHA-256 verified Owner access active on device'
-                    : 'One-time Owner verification (4-digit protected)'
+                    ? 'Verified Owner access active on device'
+                    : 'One-time Owner verification (4+ digit protected)'
                   : isTeamChatActive
                   ? 'One-time Admin verification active for Owner chat'
                   : 'One-time Admin ID login to message the Owner'}
@@ -373,13 +382,13 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close Verification Modal"
-            className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+            className={`min-w-[44px] min-h-[44px] -mr-1.5 -mt-1 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
               isDark
                 ? 'bg-white/10 hover:bg-white/20 text-gray-300'
                 : 'bg-gray-100 hover:bg-gray-200 text-gray-600'
             }`}
           >
-            <X size={17} />
+            <X size={18} />
           </button>
         </div>
 
@@ -393,7 +402,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
             <button
               type="button"
               onClick={() => setMode('owner')}
-              className={`min-h-[38px] px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+              className={`min-h-[44px] px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                 mode === 'owner'
                   ? 'bg-amber-500 text-black shadow-sm'
                   : isDark
@@ -401,13 +410,13 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                   : 'text-gray-600 hover:text-gray-900'
               }`}
             >
-              <Crown size={13} />
+              <Crown size={14} />
               <span>Owner Profile</span>
             </button>
             <button
               type="button"
               onClick={() => setMode('team_chat')}
-              className={`min-h-[38px] px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+              className={`min-h-[44px] px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                 mode === 'team_chat'
                   ? 'bg-indigo-600 text-white shadow-sm'
                   : isDark
@@ -415,7 +424,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                   : 'text-gray-600 hover:text-gray-900'
               }`}
             >
-              <Users size={13} />
+              <Users size={14} />
               <span>Listed Admin</span>
             </button>
           </div>
@@ -508,11 +517,12 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                   <input
                     type="text"
                     autoComplete="username"
+                    autoCapitalize="none"
                     placeholder={`Enter "${ownerConfig.ownerId || 'owner'}"`}
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     disabled={lockSeconds > 0 || isVerifying}
-                    className={`w-full rounded-xl pl-10 pr-4 py-3 text-sm font-semibold border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 ${
+                    className={`w-full min-h-[48px] rounded-xl pl-10 pr-4 py-3 text-base sm:text-sm font-semibold border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 ${
                       isDark
                         ? 'bg-white/[0.06] border-white/15 text-white placeholder-gray-500'
                         : 'bg-gray-50 border-gray-200 text-gray-900 placeholder-gray-400'
@@ -523,8 +533,8 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
 
               <div className="space-y-1.5">
                 <label
-                  className={`text-[11px] font-bold uppercase tracking-wider block ${
-                    isDark ? 'text-gray-400' : 'text-gray-600'
+                  className={`text-xs font-semibold block ${
+                    isDark ? 'text-gray-300' : 'text-gray-700'
                   }`}
                 >
                   4+ Digit Owner Password
@@ -536,11 +546,12 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                   <input
                     type={showPassword ? 'text' : 'password'}
                     autoComplete="current-password"
+                    enterKeyHint="done"
                     placeholder="Enter 4+ digit password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     disabled={lockSeconds > 0 || isVerifying}
-                    className={`w-full rounded-xl pl-10 pr-11 py-3 text-sm font-semibold border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 tracking-wider ${
+                    className={`w-full min-h-[48px] rounded-xl pl-10 pr-12 py-3 text-base sm:text-sm font-semibold border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 tracking-wider ${
                       isDark
                         ? 'bg-white/[0.06] border-white/15 text-white placeholder-gray-500'
                         : 'bg-gray-50 border-gray-200 text-gray-900 placeholder-gray-400'
@@ -550,9 +561,9 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                     type="button"
                     onClick={() => setShowPassword((prev) => !prev)}
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-gray-400 hover:text-indigo-400 cursor-pointer"
+                    className="absolute inset-y-0 right-0 min-w-[44px] flex items-center justify-center text-gray-400 hover:text-indigo-400 cursor-pointer"
                   >
-                    {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                    {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
                   </button>
                 </div>
               </div>
@@ -561,7 +572,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                 <button
                   type="button"
                   onClick={onClose}
-                  className={`flex-1 py-3 px-4 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                  className={`min-h-[48px] flex-1 py-3 px-4 rounded-2xl text-sm font-bold border transition-colors cursor-pointer ${
                     isDark
                       ? 'bg-white/[0.06] hover:bg-white/[0.1] border-white/10 text-gray-300'
                       : 'bg-gray-100 hover:bg-gray-200 border-gray-200 text-gray-700'
@@ -572,7 +583,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                 <button
                   type="submit"
                   disabled={lockSeconds > 0 || isVerifying}
-                  className="flex-1 py-3 px-4 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 disabled:opacity-50 text-white font-bold text-xs shadow-lg shadow-amber-500/25 active:scale-[0.98] transition-all cursor-pointer"
+                  className="min-h-[48px] flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 disabled:opacity-50 text-white font-bold text-sm shadow-lg shadow-amber-500/25 active:scale-[0.98] transition-all cursor-pointer"
                 >
                   {isVerifying ? 'Verifying...' : 'Activate Once'}
                 </button>
@@ -594,7 +605,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                   Admin Verified ({teamChatAccess.name} · @{teamChatAccess.userId})
                 </p>
                 <p className="opacity-85">
-                  One-time device access saved. You can now open Direct Chat anytime to message <span className="font-semibold">{ownerConfig.name || 'the Owner'}</span> via Firestore (text, images &amp; docs up to 8 MB).
+                  One-time device access saved. You can now open Direct Chat anytime to message <span className="font-semibold">{ownerConfig.name || 'the Owner'}</span> via Firestore (text &amp; photos).
                 </p>
               </div>
             </div>
@@ -689,11 +700,12 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                 <input
                   type="text"
                   autoComplete="username"
+                  autoCapitalize="none"
                   placeholder="e.g. rahul01"
                   value={adminLoginId}
                   onChange={(e) => setAdminLoginId(e.target.value)}
                   disabled={adminLockSeconds > 0 || isVerifyingAdmin}
-                  className={`w-full rounded-xl pl-10 pr-4 py-3 text-sm font-semibold border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 ${
+                  className={`w-full min-h-[48px] rounded-xl pl-10 pr-4 py-3 text-base sm:text-sm font-semibold border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 ${
                     isDark
                       ? 'bg-white/[0.06] border-white/15 text-white placeholder-gray-500'
                       : 'bg-gray-50 border-gray-200 text-gray-900 placeholder-gray-400'
@@ -704,8 +716,8 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
 
             <div className="space-y-1.5">
               <label
-                className={`text-[11px] font-bold uppercase tracking-wider block ${
-                  isDark ? 'text-gray-400' : 'text-gray-600'
+                className={`text-xs font-semibold block ${
+                  isDark ? 'text-gray-300' : 'text-gray-700'
                 }`}
               >
                 Admin Password
@@ -717,11 +729,12 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                 <input
                   type={showAdminPassword ? 'text' : 'password'}
                   autoComplete="current-password"
+                  enterKeyHint="done"
                   placeholder="Enter your admin password"
                   value={adminPassword}
                   onChange={(e) => setAdminPassword(e.target.value)}
                   disabled={adminLockSeconds > 0 || isVerifyingAdmin}
-                  className={`w-full rounded-xl pl-10 pr-11 py-3 text-sm font-semibold border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 tracking-wider ${
+                  className={`w-full min-h-[48px] rounded-xl pl-10 pr-12 py-3 text-base sm:text-sm font-semibold border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 tracking-wider ${
                     isDark
                       ? 'bg-white/[0.06] border-white/15 text-white placeholder-gray-500'
                       : 'bg-gray-50 border-gray-200 text-gray-900 placeholder-gray-400'
@@ -731,9 +744,9 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                   type="button"
                   onClick={() => setShowAdminPassword((prev) => !prev)}
                   aria-label={showAdminPassword ? 'Hide password' : 'Show password'}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-gray-400 hover:text-indigo-400 cursor-pointer"
+                  className="absolute inset-y-0 right-0 min-w-[44px] flex items-center justify-center text-gray-400 hover:text-indigo-400 cursor-pointer"
                 >
-                  {showAdminPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                  {showAdminPassword ? <EyeOff size={18} /> : <Eye size={18} />}
                 </button>
               </div>
             </div>
@@ -749,7 +762,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                     onClose();
                   }
                 }}
-                className={`flex-1 py-3 px-4 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                className={`min-h-[48px] flex-1 py-3 px-4 rounded-2xl text-sm font-bold border transition-colors cursor-pointer ${
                   isDark
                     ? 'bg-white/[0.06] hover:bg-white/[0.1] border-white/10 text-gray-300'
                     : 'bg-gray-100 hover:bg-gray-200 border-gray-200 text-gray-700'
@@ -760,9 +773,9 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
               <button
                 type="submit"
                 disabled={adminLockSeconds > 0 || isVerifyingAdmin}
-                className="flex-1 py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 disabled:opacity-50 text-white font-bold text-xs shadow-lg shadow-indigo-500/25 active:scale-[0.98] transition-all cursor-pointer"
+                className="min-h-[48px] flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 disabled:opacity-50 text-white font-bold text-sm shadow-lg shadow-indigo-500/25 active:scale-[0.98] transition-all cursor-pointer"
               >
-                {isVerifyingAdmin ? 'Verifying...' : isSwitchingAdmin ? 'Switch Admin' : 'Verify Once & Unlock'}
+                {isVerifyingAdmin ? 'Verifying...' : isSwitchingAdmin ? 'Switch Admin' : 'Verify & Unlock'}
               </button>
             </div>
           </form>

@@ -168,7 +168,7 @@ function sanitizeAvatarUrlForServer(raw: unknown): string {
   if (typeof raw !== "string") return "";
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 340000) return "";
-  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) {
+  if (/^data:image\/(png|jpeg|jpg|webp|gif|svg\+xml);base64,/i.test(trimmed)) {
     return trimmed;
   }
   if (/^https?:\/\//i.test(trimmed)) {

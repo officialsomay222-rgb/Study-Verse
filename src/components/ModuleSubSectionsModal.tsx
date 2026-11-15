@@ -42,7 +42,7 @@ export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
   module,
   onClose,
   onOpenDirectChat,
-  canUseDirectChat = true,
+  canUseDirectChat = false,
   isDark,
   themeId,
   glassSettings,
@@ -319,6 +319,7 @@ export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
                 }`;
 
                 if (!sub.url && isChatModule) {
+                  if (!canUseDirectChat) return null;
                   return (
                     <button
                       key={sub.id}

@@ -1412,48 +1412,58 @@ export const DEFAULT_USER: UserConfig = {
     return (
       <div
         style={{ paddingTop: topSafePadding, paddingBottom: bottomSafeOffset }}
-        className={`min-h-screen flex items-center justify-center px-4 font-sans ${
-          isDark ? 'bg-[#090D16] text-slate-100' : 'bg-[#F8FAFC] text-slate-900'
+        className={`min-h-[100dvh] flex items-center justify-center px-4 py-6 font-sans relative overflow-hidden ${
+          isDark ? 'bg-[#070B14] text-slate-100' : 'bg-[#F3F6FB] text-slate-900'
         }`}
       >
         <div
-          className={`w-full max-w-md rounded-2xl border p-7 sm:p-8 shadow-xl space-y-6 ${
-            isDark ? 'bg-[#0F172A] border-slate-800' : 'bg-white border-slate-200'
+          className={`w-full max-w-md rounded-[1.75rem] border p-5 sm:p-8 shadow-2xl space-y-6 relative overflow-hidden ${
+            isDark
+              ? 'bg-[#0E1526]/95 border-white/10 shadow-black/60'
+              : 'bg-white border-slate-200/90 shadow-slate-900/10'
           }`}
         >
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
+          <div
+            className="absolute top-0 inset-x-10 h-[1.5px] bg-gradient-to-r from-transparent via-indigo-400/70 to-transparent pointer-events-none"
+            aria-hidden="true"
+          />
+
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
               <div
-                className={`inline-flex items-center justify-center w-11 h-11 rounded-xl border ${
+                className={`inline-flex items-center justify-center w-12 h-12 rounded-2xl border ${
                   isDark
-                    ? 'bg-indigo-500/10 text-indigo-400 border-indigo-500/20'
-                    : 'bg-indigo-50 text-indigo-600 border-indigo-100'
+                    ? 'bg-indigo-500/15 text-indigo-300 border-indigo-400/25'
+                    : 'bg-indigo-50 text-indigo-600 border-indigo-200'
                 }`}
               >
-                <Lock size={20} />
+                <Lock size={21} />
               </div>
               <button
                 type="button"
                 onClick={onClose}
-                className={`text-xs font-medium inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border transition-colors ${
+                className={`min-h-[44px] text-xs font-semibold inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border transition-colors cursor-pointer ${
                   isDark
-                    ? 'border-slate-800 text-slate-400 hover:text-white hover:bg-slate-800/60'
-                    : 'border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                    ? 'border-white/15 text-slate-300 hover:text-white hover:bg-white/10'
+                    : 'border-slate-200 text-slate-700 hover:text-slate-900 hover:bg-slate-50'
                 }`}
               >
-                <ArrowLeft size={13} /> Back to Portal
+                <ArrowLeft size={14} /> Back to Portal
               </button>
             </div>
 
-            <h1 className="text-xl font-bold tracking-tight pt-2">Admin & Team Sign In</h1>
-            <p className={`text-xs leading-relaxed ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-              Enter your Login ID and Password. Owners have full system control; Team accounts have Home Page editing access.
-            </p>
+            <div>
+              <h1 className="text-2xl font-extrabold tracking-tight">Admin & Team Sign In</h1>
+              <p className={`text-xs sm:text-[13px] leading-relaxed mt-1 ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                Sign in with your Login ID and password to manage portal modules, team accounts, or owner profile.
+              </p>
+            </div>
           </div>
 
           <form onSubmit={handleLoginSubmit} className="space-y-4">
             <div className="space-y-1.5">
               <label
+                htmlFor="admin-login-id"
                 className={`text-xs font-semibold block ${
                   isDark ? 'text-slate-300' : 'text-slate-700'
                 }`}
@@ -1461,16 +1471,18 @@ export const DEFAULT_USER: UserConfig = {
                 Login ID / Username
               </label>
               <input
+                id="admin-login-id"
                 type="text"
                 required
                 autoComplete="username"
+                autoCapitalize="none"
                 placeholder={`Enter "${ownerConfig.ownerId || 'owner'}" or team ID`}
                 value={loginId}
                 onChange={(e) => setLoginId(e.target.value)}
                 disabled={loginLockSeconds > 0 || isLoggingIn}
-                className={`w-full border rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors focus:outline-none ${
+                className={`w-full min-h-[48px] border rounded-xl px-4 py-3 text-base sm:text-sm font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500/30 ${
                   isDark
-                    ? 'bg-[#090D16] border-slate-800 text-white placeholder:text-slate-500 focus:border-indigo-500'
+                    ? 'bg-[#080C17] border-white/15 text-white placeholder:text-slate-500 focus:border-indigo-500'
                     : 'bg-slate-50 border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-indigo-600'
                 }`}
               />
@@ -1478,6 +1490,7 @@ export const DEFAULT_USER: UserConfig = {
 
             <div className="space-y-1.5">
               <label
+                htmlFor="admin-login-password"
                 className={`text-xs font-semibold block ${
                   isDark ? 'text-slate-300' : 'text-slate-700'
                 }`}
@@ -1486,41 +1499,44 @@ export const DEFAULT_USER: UserConfig = {
               </label>
               <div className="relative">
                 <input
+                  id="admin-login-password"
                   type={showPassword ? 'text' : 'password'}
                   required
                   autoComplete="current-password"
+                  enterKeyHint="done"
                   placeholder="Enter 4+ digit password"
                   value={loginPassword}
                   onChange={(e) => setLoginPassword(e.target.value)}
                   disabled={loginLockSeconds > 0 || isLoggingIn}
-                  className={`w-full border rounded-xl pl-3.5 pr-10 py-2.5 text-sm font-mono transition-colors focus:outline-none ${
+                  className={`w-full min-h-[48px] border rounded-xl pl-4 pr-12 py-3 text-base sm:text-sm font-mono tracking-wider transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500/30 ${
                     isDark
-                      ? 'bg-[#090D16] border-slate-800 text-white placeholder:text-slate-500 focus:border-indigo-500'
+                      ? 'bg-[#080C17] border-white/15 text-white placeholder:text-slate-500 focus:border-indigo-500'
                       : 'bg-slate-50 border-slate-300 text-slate-900 placeholder:text-slate-400 focus:border-indigo-600'
                   }`}
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className={`absolute inset-y-0 right-0 pr-3 flex items-center ${
-                    isDark ? 'text-slate-400 hover:text-white' : 'text-slate-400 hover:text-slate-700'
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className={`absolute inset-y-0 right-0 min-w-[44px] flex items-center justify-center cursor-pointer ${
+                    isDark ? 'text-slate-400 hover:text-white' : 'text-slate-500 hover:text-slate-800'
                   }`}
                 >
-                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                  {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
                 </button>
               </div>
             </div>
 
             {loginLockSeconds > 0 && (
-              <div className="flex items-center gap-2 p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-300 text-xs font-semibold">
-                <ShieldAlert size={15} className="shrink-0" />
+              <div className="flex items-center gap-2 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-300 text-xs font-semibold">
+                <ShieldAlert size={16} className="shrink-0" />
                 <span>Brute-force lock active. Retry in {loginLockSeconds}s.</span>
               </div>
             )}
 
             {loginError && (
-              <div className="flex items-center gap-2 p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs font-medium">
-                <AlertCircle size={15} className="shrink-0" />
+              <div className="flex items-center gap-2 p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-400 text-xs font-semibold">
+                <AlertCircle size={16} className="shrink-0" />
                 <span>{loginError}</span>
               </div>
             )}
@@ -1528,24 +1544,28 @@ export const DEFAULT_USER: UserConfig = {
             <button
               type="submit"
               disabled={loginLockSeconds > 0 || isLoggingIn}
-              className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full min-h-[48px] py-3 px-4 rounded-2xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 disabled:opacity-50 text-white font-bold text-sm shadow-lg shadow-indigo-600/25 active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer"
             >
-              <Unlock size={16} /> {isLoggingIn ? 'Verifying...' : 'Sign In to Workspace'}
+              <Unlock size={17} /> {isLoggingIn ? 'Verifying...' : 'Sign In to Workspace'}
             </button>
           </form>
 
           <div
-            className={`pt-4 border-t text-xs space-y-1.5 ${
-              isDark ? 'border-slate-800 text-slate-400' : 'border-slate-200 text-slate-500'
+            className={`pt-4 border-t grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs ${
+              isDark ? 'border-white/10 text-slate-400' : 'border-slate-200 text-slate-600'
             }`}
           >
-            <div className="flex items-center justify-between">
-              <span className="font-semibold">Owner Access</span>
-              <span>Full Portal, Team & Profile Control</span>
+            <div>
+              <span className={`font-semibold block ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>
+                Owner Access
+              </span>
+              <span>Full Portal, Team &amp; Profile Control</span>
             </div>
-            <div className="flex items-center justify-between">
-              <span className="font-semibold">Team Member Access</span>
-              <span>Home Page Modules & Sub-Sections Only</span>
+            <div>
+              <span className={`font-semibold block ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>
+                Team Access
+              </span>
+              <span>Home Modules &amp; Sub-Sections</span>
             </div>
           </div>
         </div>

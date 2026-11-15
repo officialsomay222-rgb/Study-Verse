@@ -659,10 +659,16 @@ export default function App() {
   const canAccessDirectChat = useMemo(() => {
     return (
       Boolean(superProfile?.activated) ||
-      Boolean(teamChatAccess?.activated) ||
-      isAuthorizedDirectChatUser(effectiveChatUserId)
+      (Boolean(teamChatAccess?.activated) &&
+        isAuthorizedDirectChatUser(effectiveChatUserId))
     );
   }, [superProfile?.activated, teamChatAccess?.activated, effectiveChatUserId]);
+
+  useEffect(() => {
+    if (!canAccessDirectChat && activeChatModule) {
+      setActiveChatModule(null);
+    }
+  }, [canAccessDirectChat, activeChatModule]);
 
   const unreadChatCount = superProfile?.activated
     ? chatUsers.reduce((sum, u) => sum + (u.unreadByAdmin || 0), 0)
@@ -974,8 +980,8 @@ export default function App() {
     );
   }
 
-  // Dedicated Isolated Direct Chat Workspace: completely unmounts StudyVerse background UI & animations
-  if (activeChatModule) {
+  // Dedicated Isolated Direct Chat Workspace: only accessible to verified Owner or Listed Admin
+  if (activeChatModule && canAccessDirectChat) {
     return (
       <>
         <DirectChatModal
@@ -1146,10 +1152,6 @@ export default function App() {
               onContactOwner={() => {
                 if (!canAccessDirectChat) return;
                 openChatModuleForVerified();
-              }}
-              onOpenTeamChatAuth={() => {
-                setSuperProfileModalMode('team_chat');
-                setIsSuperProfileModalOpen(true);
               }}
             />
           </div>

@@ -54,7 +54,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   themeId,
   isUltraLite = false,
   glassSettings,
-  canUseDirectChat = true,
+  canUseDirectChat = false,
   onOpenDirectChat,
   onTrackAction,
   unreadChatCount = 0,
@@ -62,7 +62,9 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   // Guaranteed GPU Layer release on unmount to prevent VRAM memory leaks on low-end devices
   useParallaxGpuCleanup('.parallax-float-hero, .parallax-float-card, .parallax-float-badge', !isUltraLite);
 
-  const visibleModules = modules;
+  const visibleModules = canUseDirectChat
+    ? modules
+    : modules.filter((m) => !isChatModuleItem(m));
 
   const [selectedModuleId, setSelectedModuleId] = useState<number | null>(null);
   const selectedModule = selectedModuleId !== null
