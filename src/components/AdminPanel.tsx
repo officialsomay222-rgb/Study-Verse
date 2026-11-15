@@ -79,7 +79,11 @@ import {
   subscribeToChatMessages,
   togglePinChatUser,
 } from '../firebase';
-import { useSafeAreaOffsets } from '../utils/safeArea';
+import {
+  useSafeAreaOffsets,
+  useVisualViewportKeyboard,
+  scrollFocusedFieldIntoView,
+} from '../utils/safeArea';
 import {
   clearAuthFailures,
   DEFAULT_OWNER_PASSWORD_HASH,
@@ -256,6 +260,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
     return null;
   });
+  const {
+    isKeyboardOpen: isLoginKeyboardOpen,
+    keyboardInsetBottom: loginKeyboardInset,
+    visibleHeight: loginVisibleHeight,
+  } = useVisualViewportKeyboard(!session || !session.authenticated);
 
   // Login Form State
   const [loginId, setLoginId] = useState('');
@@ -1411,8 +1420,16 @@ export const DEFAULT_USER: UserConfig = {
   if (!session || !session.authenticated) {
     return (
       <div
-        style={{ paddingTop: topSafePadding, paddingBottom: bottomSafeOffset }}
-        className={`min-h-[100dvh] flex items-center justify-center px-4 py-6 font-sans relative overflow-hidden ${
+        style={{
+          paddingTop: topSafePadding,
+          paddingBottom:
+            loginKeyboardInset > 0 ? `${loginKeyboardInset + 16}px` : bottomSafeOffset,
+          minHeight:
+            isLoginKeyboardOpen && loginVisibleHeight > 0
+              ? `${loginVisibleHeight}px`
+              : undefined,
+        }}
+        className={`min-h-[100dvh] flex items-center justify-center px-4 py-6 font-sans relative overflow-y-auto ${
           isDark ? 'bg-[#070B14] text-slate-100' : 'bg-[#F3F6FB] text-slate-900'
         }`}
       >
@@ -1478,6 +1495,7 @@ export const DEFAULT_USER: UserConfig = {
                 autoCapitalize="none"
                 placeholder={`Enter "${ownerConfig.ownerId || 'owner'}" or team ID`}
                 value={loginId}
+                onFocus={(e) => scrollFocusedFieldIntoView(e.currentTarget)}
                 onChange={(e) => setLoginId(e.target.value)}
                 disabled={loginLockSeconds > 0 || isLoggingIn}
                 className={`w-full min-h-[48px] border rounded-xl px-4 py-3 text-base sm:text-sm font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500/30 ${
@@ -1506,6 +1524,7 @@ export const DEFAULT_USER: UserConfig = {
                   enterKeyHint="done"
                   placeholder="Enter 4+ digit password"
                   value={loginPassword}
+                  onFocus={(e) => scrollFocusedFieldIntoView(e.currentTarget)}
                   onChange={(e) => setLoginPassword(e.target.value)}
                   disabled={loginLockSeconds > 0 || isLoggingIn}
                   className={`w-full min-h-[48px] border rounded-xl pl-4 pr-12 py-3 text-base sm:text-sm font-mono tracking-wider transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500/30 ${

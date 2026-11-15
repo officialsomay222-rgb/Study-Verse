@@ -110,3 +110,128 @@ export function useSafeAreaOffsets(navBarMode: NavBarMode = 'auto') {
     bottomSafeOffset,
   };
 }
+
+export interface VisualViewportKeyboardState {
+  isKeyboardOpen: boolean;
+  keyboardInsetBottom: number;
+  visibleHeight: number;
+  offsetTop: number;
+}
+
+export function useVisualViewportKeyboard(enabled = true): VisualViewportKeyboardState {
+  const [state, setState] = useState<VisualViewportKeyboardState>(() => {
+    const h =
+      typeof window !== 'undefined'
+        ? Math.round(window.visualViewport?.height || window.innerHeight || 0)
+        : 0;
+    return {
+      isKeyboardOpen: false,
+      keyboardInsetBottom: 0,
+      visibleHeight: h,
+      offsetTop: 0,
+    };
+  });
+
+  useEffect(() => {
+    if (!enabled || typeof window === 'undefined') return;
+
+    let baseHeight = Math.round(window.visualViewport?.height || window.innerHeight || 0);
+    const timers: number[] = [];
+
+    const clearTimers = () => {
+      while (timers.length > 0) {
+        const id = timers.pop();
+        if (id !== undefined) window.clearTimeout(id);
+      }
+    };
+
+    const sync = () => {
+      const vv = window.visualViewport;
+      const layoutH = window.innerHeight || document.documentElement.clientHeight || 0;
+      const vvH = vv ? Math.round(vv.height) : layoutH;
+      const vvOffsetTop = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
+
+      if (vvH > baseHeight) baseHeight = vvH;
+      if (layoutH > baseHeight) baseHeight = layoutH;
+
+      const refMax = Math.max(baseHeight, layoutH);
+      const shrink = Math.max(0, refMax - vvH);
+      const overlapBottom = Math.max(0, Math.round(layoutH - vvH - vvOffsetTop));
+      const activeTag = document.activeElement?.tagName;
+      const isFieldFocused =
+        activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
+
+      const kbOpen =
+        overlapBottom > 70 || shrink > 110 || (isFieldFocused && (overlapBottom > 24 || shrink > 60));
+
+      if (!kbOpen && vvH >= layoutH - 20) {
+        baseHeight = Math.max(vvH, layoutH);
+      }
+
+      const insetBottom = kbOpen ? Math.max(overlapBottom, shrink > overlapBottom ? 0 : overlapBottom) : 0;
+
+      setState((prev) => {
+        if (
+          prev.isKeyboardOpen === kbOpen &&
+          prev.keyboardInsetBottom === insetBottom &&
+          prev.visibleHeight === vvH &&
+          prev.offsetTop === vvOffsetTop
+        ) {
+          return prev;
+        }
+        return {
+          isKeyboardOpen: kbOpen,
+          keyboardInsetBottom: insetBottom,
+          visibleHeight: vvH,
+          offsetTop: vvOffsetTop,
+        };
+      });
+    };
+
+    const scheduleBurst = () => {
+      clearTimers();
+      sync();
+      [50, 150, 300, 480].forEach((ms) => {
+        timers.push(window.setTimeout(sync, ms));
+      });
+    };
+
+    sync();
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', sync);
+    vv?.addEventListener('scroll', sync);
+    window.addEventListener('resize', sync, { passive: true });
+    window.addEventListener('focusin', scheduleBurst, { passive: true });
+    window.addEventListener('focusout', scheduleBurst, { passive: true });
+
+    return () => {
+      clearTimers();
+      vv?.removeEventListener('resize', sync);
+      vv?.removeEventListener('scroll', sync);
+      window.removeEventListener('resize', sync);
+      window.removeEventListener('focusin', scheduleBurst);
+      window.removeEventListener('focusout', scheduleBurst);
+    };
+  }, [enabled]);
+
+  return state;
+}
+
+export function scrollFocusedFieldIntoView(el: HTMLElement | null) {
+  if (!el || typeof window === 'undefined') return;
+  const run = () => {
+    try {
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    } catch {
+      try {
+        el.scrollIntoView(true);
+      } catch {
+        // ignore
+      }
+    }
+  };
+  window.requestAnimationFrame(run);
+  window.setTimeout(run, 140);
+  window.setTimeout(run, 320);
+}
+

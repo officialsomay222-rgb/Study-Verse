@@ -11,6 +11,10 @@ import {
 } from 'lucide-react';
 import { ImageWithFallback } from './ImageWithFallback';
 import { compressImageFileLightweight } from '../utils/imageProcessor';
+import {
+  useVisualViewportKeyboard,
+  scrollFocusedFieldIntoView,
+} from '../utils/safeArea';
 
 interface NameSetupModalProps {
   isOpen: boolean;
@@ -149,6 +153,7 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
   const [formError, setFormError] = useState('');
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const { isKeyboardOpen, visibleHeight, offsetTop } = useVisualViewportKeyboard(isOpen);
 
   useEffect(() => {
     if (isOpen) {
@@ -226,8 +231,23 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
     onSave(cleanedName, avatarUrl);
   };
 
+  const overlayViewportStyle: React.CSSProperties | undefined =
+    isKeyboardOpen && visibleHeight > 0
+      ? {
+          top: `${offsetTop}px`,
+          bottom: 'auto',
+          height: `${visibleHeight}px`,
+        }
+      : undefined;
+
+  const sheetMaxHeightStyle: React.CSSProperties | undefined =
+    isKeyboardOpen && visibleHeight > 0
+      ? { maxHeight: `${Math.max(240, visibleHeight - 12)}px` }
+      : undefined;
+
   return (
     <div
+      style={overlayViewportStyle}
       className={`fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-5 backdrop-blur-xl animate-in fade-in duration-200 ${
         isDark ? 'bg-black/80' : 'bg-slate-900/40'
       }`}
@@ -236,6 +256,7 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
       aria-label={isFirstTime ? 'Welcome to StudyVerse' : 'Edit Profile'}
     >
       <div
+        style={sheetMaxHeightStyle}
         className={`w-full sm:max-w-md max-h-[94dvh] sm:max-h-[90dvh] flex flex-col overflow-hidden rounded-t-[2rem] sm:rounded-[2rem] relative border-t sm:border liquid-glass-surface liquid-specular-rim ${
           isDark
             ? 'bg-[#0B101E]/95 text-white border-white/15 shadow-[0_-12px_48px_rgba(0,0,0,0.65)] sm:shadow-[0_24px_64px_rgba(0,0,0,0.75)]'
@@ -260,7 +281,11 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
         {/* Scrollable body */}
         <form
           onSubmit={handleSubmit}
-          className="flex-1 overflow-y-auto overscroll-contain px-5 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom,0px))] sm:p-7 space-y-5"
+          className={`flex-1 overflow-y-auto overscroll-contain px-5 pt-2.5 sm:p-7 space-y-4 ${
+            isKeyboardOpen
+              ? 'pb-4'
+              : 'pb-[max(1.25rem,env(safe-area-inset-bottom,0px))]'
+          }`}
         >
           {/* Header Row */}
           <div className="flex items-start justify-between gap-3">
@@ -272,18 +297,20 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
               >
                 {isFirstTime ? 'StudyVerse Portal' : 'Profile Settings'}
               </p>
-              <h2 className="text-2xl font-extrabold tracking-tight leading-tight mt-0.5">
+              <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight leading-tight mt-0.5">
                 {isFirstTime ? 'Create Your Profile' : 'Edit Profile'}
               </h2>
-              <p
-                className={`text-xs sm:text-[13px] leading-relaxed mt-1 ${
-                  isDark ? 'text-slate-400' : 'text-slate-600'
-                }`}
-              >
-                {isFirstTime
-                  ? 'Pick a bot avatar or gallery photo and enter your name to get started.'
-                  : 'Update your display name and profile picture.'}
-              </p>
+              {!isKeyboardOpen && (
+                <p
+                  className={`text-xs sm:text-[13px] leading-relaxed mt-1 ${
+                    isDark ? 'text-slate-400' : 'text-slate-600'
+                  }`}
+                >
+                  {isFirstTime
+                    ? 'Enter your name and pick a gallery photo or bot avatar.'
+                    : 'Update your display name and profile picture.'}
+                </p>
+              )}
             </div>
 
             {!isFirstTime && onClose && (
@@ -302,162 +329,7 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
             )}
           </div>
 
-          {/* Avatar Spotlight + Gallery Upload */}
-          <div
-            className={`flex flex-col items-center gap-3.5 py-4 px-4 rounded-2xl border ${
-              isDark
-                ? 'bg-white/[0.03] border-white/10'
-                : 'bg-slate-50/90 border-slate-200/80'
-            }`}
-          >
-            <div className="relative">
-              <div
-                className={`w-24 h-24 rounded-full overflow-hidden p-1 border-2 shadow-lg ${
-                  isDark
-                    ? 'border-indigo-400/70 bg-[#11172A]'
-                    : 'border-indigo-500/60 bg-white'
-                }`}
-              >
-                <ImageWithFallback
-                  src={avatarUrl}
-                  alt="Avatar Preview"
-                  fallbackText={name || 'User'}
-                  className="w-full h-full rounded-full object-cover"
-                />
-              </div>
-
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                aria-label="Upload photo from gallery"
-                className={`absolute -bottom-1 -right-1 min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center cursor-pointer transition-transform active:scale-95`}
-              >
-                <span
-                  className={`w-9 h-9 rounded-full bg-indigo-600 text-white flex items-center justify-center shadow-md border-2 ${
-                    isDark ? 'border-[#0B101E]' : 'border-white'
-                  }`}
-                >
-                  <Camera size={16} />
-                </span>
-              </button>
-            </div>
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              onChange={handleFileUpload}
-              className="sr-only"
-              aria-hidden="true"
-              tabIndex={-1}
-            />
-
-            <button
-              type="button"
-              disabled={isUploadingAvatar}
-              onClick={() => fileInputRef.current?.click()}
-              className={`min-h-[44px] w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold border transition-all active:scale-[0.98] disabled:opacity-60 cursor-pointer ${
-                isDark
-                  ? 'bg-white/[0.07] hover:bg-white/[0.12] text-indigo-200 border-white/15'
-                  : 'bg-white hover:bg-indigo-50 text-indigo-700 border-slate-200 shadow-xs'
-              }`}
-            >
-              {isUploadingAvatar ? (
-                <>
-                  <Loader2 size={15} className="animate-spin" /> Processing Photo...
-                </>
-              ) : (
-                <>
-                  <Upload size={15} /> Choose Photo from Gallery
-                </>
-              )}
-            </button>
-          </div>
-
-          {/* 4-Column Premade Bot Avatar Grid */}
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span
-                className={`text-xs font-semibold ${
-                  isDark ? 'text-slate-300' : 'text-slate-700'
-                }`}
-              >
-                Premade Bot Avatars
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowCustomInput(!showCustomInput)}
-                className={`min-h-[36px] px-2 -mr-2 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
-                  isDark ? 'text-indigo-400 hover:text-indigo-300' : 'text-indigo-600 hover:text-indigo-700'
-                }`}
-              >
-                <ImageIcon size={13} />
-                <span>{showCustomInput ? 'Hide URL' : 'Use Web URL'}</span>
-              </button>
-            </div>
-
-            <div className="grid grid-cols-4 gap-2.5">
-              {PRESET_BOT_ITEMS.map((item, idx) => {
-                const isSelected = avatarUrl === item.url && !showCustomInput;
-                return (
-                  <button
-                    key={item.label}
-                    type="button"
-                    onClick={() => {
-                      setAvatarUrl(item.url);
-                      setShowCustomInput(false);
-                    }}
-                    className={`relative flex flex-col items-center justify-center gap-1.5 py-2.5 px-1.5 rounded-2xl border transition-all active:scale-95 cursor-pointer min-h-[78px] ${
-                      isSelected
-                        ? isDark
-                          ? 'bg-indigo-500/20 border-indigo-400 text-white shadow-sm'
-                          : 'bg-indigo-50 border-indigo-500 text-indigo-900 shadow-xs'
-                        : isDark
-                        ? 'bg-white/[0.03] border-white/10 text-slate-300 hover:bg-white/[0.07]'
-                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                    }`}
-                  >
-                    <div className="relative">
-                      <ImageWithFallback
-                        src={item.url}
-                        alt={`${item.label} Bot Avatar`}
-                        className="w-11 h-11 rounded-full object-cover"
-                        fallbackText={`B${idx + 1}`}
-                      />
-                      {isSelected && (
-                        <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 bg-indigo-500 text-white rounded-full flex items-center justify-center shadow">
-                          <Check size={10} strokeWidth={3} />
-                        </span>
-                      )}
-                    </div>
-                    <span className="text-[11px] font-semibold leading-none">{item.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {showCustomInput && (
-              <div className="pt-1">
-                <input
-                  type="url"
-                  inputMode="url"
-                  placeholder="https://example.com/avatar.jpg"
-                  value={customAvatarInput}
-                  onChange={(e) => {
-                    setCustomAvatarInput(e.target.value);
-                    if (e.target.value.trim()) setAvatarUrl(e.target.value.trim());
-                  }}
-                  className={`w-full min-h-[46px] border rounded-xl px-3.5 py-2.5 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/35 focus:border-indigo-500 ${
-                    isDark
-                      ? 'bg-white/[0.06] border-white/15 text-white placeholder-slate-500'
-                      : 'bg-slate-50 border-slate-200 text-slate-900 placeholder-slate-400'
-                  }`}
-                />
-              </div>
-            )}
-          </div>
-
-          {/* Display Name Input (16px font size on mobile prevents WebView/Safari auto-zoom) */}
+          {/* Display Name Input (placed high so it always stays visible above keyboard) */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <label
@@ -502,6 +374,7 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
                 enterKeyHint="done"
                 placeholder="Enter your name (e.g. Somay)"
                 value={name}
+                onFocus={(e) => scrollFocusedFieldIntoView(e.currentTarget)}
                 onChange={(e) => {
                   setName(e.target.value);
                   if (formError) setFormError('');
@@ -524,6 +397,171 @@ export const NameSetupModal: React.FC<NameSetupModalProps> = ({
               >
                 {formError}
               </p>
+            )}
+          </div>
+
+          {/* Compact Avatar Spotlight + Gallery Upload */}
+          <div
+            className={`flex items-center gap-4 p-3.5 rounded-2xl border ${
+              isDark
+                ? 'bg-white/[0.03] border-white/10'
+                : 'bg-slate-50/90 border-slate-200/80'
+            }`}
+          >
+            <div className="relative shrink-0">
+              <div
+                className={`w-18 h-18 sm:w-20 sm:h-20 rounded-full overflow-hidden p-0.5 border-2 shadow-lg ${
+                  isDark
+                    ? 'border-indigo-400/70 bg-[#11172A]'
+                    : 'border-indigo-500/60 bg-white'
+                }`}
+              >
+                <ImageWithFallback
+                  src={avatarUrl}
+                  alt="Avatar Preview"
+                  fallbackText={name || 'User'}
+                  className="w-full h-full rounded-full object-cover"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                aria-label="Upload photo from gallery"
+                className="absolute -bottom-1.5 -right-1.5 min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center cursor-pointer transition-transform active:scale-95"
+              >
+                <span
+                  className={`w-8 h-8 rounded-full bg-indigo-600 text-white flex items-center justify-center shadow-md border-2 ${
+                    isDark ? 'border-[#0B101E]' : 'border-white'
+                  }`}
+                >
+                  <Camera size={14} />
+                </span>
+              </button>
+            </div>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleFileUpload}
+              className="sr-only"
+              aria-hidden="true"
+              tabIndex={-1}
+            />
+
+            <div className="flex-1 min-w-0 space-y-2">
+              <p
+                className={`text-xs font-semibold ${
+                  isDark ? 'text-slate-200' : 'text-slate-800'
+                }`}
+              >
+                Profile Photo
+              </p>
+              <button
+                type="button"
+                disabled={isUploadingAvatar}
+                onClick={() => fileInputRef.current?.click()}
+                className={`min-h-[44px] w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border transition-all active:scale-[0.98] disabled:opacity-60 cursor-pointer ${
+                  isDark
+                    ? 'bg-white/[0.07] hover:bg-white/[0.12] text-indigo-200 border-white/15'
+                    : 'bg-white hover:bg-indigo-50 text-indigo-700 border-slate-200 shadow-xs'
+                }`}
+              >
+                {isUploadingAvatar ? (
+                  <>
+                    <Loader2 size={15} className="animate-spin" /> Processing...
+                  </>
+                ) : (
+                  <>
+                    <Upload size={15} /> Choose Photo from Gallery
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* 4-Column Premade Bot Avatar Grid */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span
+                className={`text-xs font-semibold ${
+                  isDark ? 'text-slate-300' : 'text-slate-700'
+                }`}
+              >
+                Premade Bot Avatars
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowCustomInput(!showCustomInput)}
+                className={`min-h-[36px] px-2 -mr-2 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                  isDark ? 'text-indigo-400 hover:text-indigo-300' : 'text-indigo-600 hover:text-indigo-700'
+                }`}
+              >
+                <ImageIcon size={13} />
+                <span>{showCustomInput ? 'Hide URL' : 'Use Web URL'}</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-4 gap-2">
+              {PRESET_BOT_ITEMS.map((item, idx) => {
+                const isSelected = avatarUrl === item.url && !showCustomInput;
+                return (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={() => {
+                      setAvatarUrl(item.url);
+                      setShowCustomInput(false);
+                    }}
+                    className={`relative flex flex-col items-center justify-center gap-1.5 py-2 px-1 rounded-2xl border transition-all active:scale-95 cursor-pointer min-h-[72px] ${
+                      isSelected
+                        ? isDark
+                          ? 'bg-indigo-500/20 border-indigo-400 text-white shadow-sm'
+                          : 'bg-indigo-50 border-indigo-500 text-indigo-900 shadow-xs'
+                        : isDark
+                        ? 'bg-white/[0.03] border-white/10 text-slate-300 hover:bg-white/[0.07]'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <div className="relative">
+                      <ImageWithFallback
+                        src={item.url}
+                        alt={`${item.label} Bot Avatar`}
+                        className="w-10 h-10 rounded-full object-cover"
+                        fallbackText={`B${idx + 1}`}
+                      />
+                      {isSelected && (
+                        <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 bg-indigo-500 text-white rounded-full flex items-center justify-center shadow">
+                          <Check size={10} strokeWidth={3} />
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[11px] font-semibold leading-none">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {showCustomInput && (
+              <div className="pt-1">
+                <input
+                  type="url"
+                  inputMode="url"
+                  placeholder="https://example.com/avatar.jpg"
+                  value={customAvatarInput}
+                  onFocus={(e) => scrollFocusedFieldIntoView(e.currentTarget)}
+                  onChange={(e) => {
+                    setCustomAvatarInput(e.target.value);
+                    if (e.target.value.trim()) setAvatarUrl(e.target.value.trim());
+                  }}
+                  className={`w-full min-h-[46px] border rounded-xl px-3.5 py-2.5 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/35 focus:border-indigo-500 ${
+                    isDark
+                      ? 'bg-white/[0.06] border-white/15 text-white placeholder-slate-500'
+                      : 'bg-slate-50 border-slate-200 text-slate-900 placeholder-slate-400'
+                  }`}
+                />
+              </div>
             )}
           </div>
 

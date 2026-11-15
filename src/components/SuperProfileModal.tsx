@@ -37,6 +37,10 @@ import {
   getTeamAdminChatId,
   syncChatUserProfile,
 } from '../firebase';
+import {
+  useVisualViewportKeyboard,
+  scrollFocusedFieldIntoView,
+} from '../utils/safeArea';
 
 interface SuperProfileModalProps {
   isOpen: boolean;
@@ -87,6 +91,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
   const [isVerifyingAdmin, setIsVerifyingAdmin] = useState(false);
   const [adminLockSeconds, setAdminLockSeconds] = useState(0);
   const [isSwitchingAdmin, setIsSwitchingAdmin] = useState(false);
+  const { isKeyboardOpen, visibleHeight, offsetTop } = useVisualViewportKeyboard(isOpen);
 
   useEffect(() => {
     if (isOpen) {
@@ -311,8 +316,23 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
     }
   };
 
+  const overlayViewportStyle: React.CSSProperties | undefined =
+    isKeyboardOpen && visibleHeight > 0
+      ? {
+          top: `${offsetTop}px`,
+          bottom: 'auto',
+          height: `${visibleHeight}px`,
+        }
+      : undefined;
+
+  const sheetMaxHeightStyle: React.CSSProperties | undefined =
+    isKeyboardOpen && visibleHeight > 0
+      ? { maxHeight: `${Math.max(240, visibleHeight - 12)}px` }
+      : undefined;
+
   const modalContent = (
     <div
+      style={overlayViewportStyle}
       className="fixed inset-0 z-[110] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/75 backdrop-blur-md animate-in fade-in duration-150"
       role="dialog"
       aria-modal="true"
@@ -322,6 +342,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
       }}
     >
       <div
+        style={sheetMaxHeightStyle}
         className={`w-full sm:max-w-md max-h-[94dvh] sm:max-h-[90dvh] overflow-y-auto overscroll-contain rounded-t-[2rem] sm:rounded-[2rem] px-5 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom,0px))] sm:p-6 relative liquid-glass-surface liquid-specular-rim shadow-2xl border-t sm:border ${
           isDark
             ? 'bg-gradient-to-br from-[#131C36] via-[#0B1122] to-[#080C18] border-white/15 text-white'
@@ -520,6 +541,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                     autoCapitalize="none"
                     placeholder={`Enter "${ownerConfig.ownerId || 'owner'}"`}
                     value={username}
+                    onFocus={(e) => scrollFocusedFieldIntoView(e.currentTarget)}
                     onChange={(e) => setUsername(e.target.value)}
                     disabled={lockSeconds > 0 || isVerifying}
                     className={`w-full min-h-[48px] rounded-xl pl-10 pr-4 py-3 text-base sm:text-sm font-semibold border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 ${
@@ -549,6 +571,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                     enterKeyHint="done"
                     placeholder="Enter 4+ digit password"
                     value={password}
+                    onFocus={(e) => scrollFocusedFieldIntoView(e.currentTarget)}
                     onChange={(e) => setPassword(e.target.value)}
                     disabled={lockSeconds > 0 || isVerifying}
                     className={`w-full min-h-[48px] rounded-xl pl-10 pr-12 py-3 text-base sm:text-sm font-semibold border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 tracking-wider ${
@@ -703,6 +726,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                   autoCapitalize="none"
                   placeholder="e.g. rahul01"
                   value={adminLoginId}
+                  onFocus={(e) => scrollFocusedFieldIntoView(e.currentTarget)}
                   onChange={(e) => setAdminLoginId(e.target.value)}
                   disabled={adminLockSeconds > 0 || isVerifyingAdmin}
                   className={`w-full min-h-[48px] rounded-xl pl-10 pr-4 py-3 text-base sm:text-sm font-semibold border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 ${
@@ -732,6 +756,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                   enterKeyHint="done"
                   placeholder="Enter your admin password"
                   value={adminPassword}
+                  onFocus={(e) => scrollFocusedFieldIntoView(e.currentTarget)}
                   onChange={(e) => setAdminPassword(e.target.value)}
                   disabled={adminLockSeconds > 0 || isVerifyingAdmin}
                   className={`w-full min-h-[48px] rounded-xl pl-10 pr-12 py-3 text-base sm:text-sm font-semibold border focus:outline-none focus:ring-2 focus:ring-indigo-500/40 tracking-wider ${
