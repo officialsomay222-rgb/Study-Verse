@@ -1010,15 +1010,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       await deleteChatHistory({
         chatId,
-        mode: 'admin_delete',
+        mode: 'sender_clear',
         ownerToken: session?.token,
       });
-      setAdminChatUsersFirestore((prev) => prev.filter((u) => u.userId !== chatId));
+      setAdminChatUsersFirestore((prev) =>
+        prev.map((u) =>
+          u.userId === chatId
+            ? {
+                ...u,
+                lastMessageText: '',
+                lastMessageAt: 0,
+                unreadByAdmin: 0,
+                unreadByUser: 0,
+                updatedAt: Date.now(),
+              }
+            : u
+        )
+      );
       setAdminThreadMessages([]);
       setConfirmDeleteAdminChatId(null);
-      showToast('Chat & messages permanently deleted.');
+      showToast('Chat messages deleted · Chat kept.');
     } catch {
-      showToast('Failed to delete chat.');
+      showToast('Failed to delete chat messages.');
     } finally {
       setIsDeletingAdminChat(false);
     }
@@ -2223,8 +2236,8 @@ export const DEFAULT_USER: UserConfig = {
                             onClick={() =>
                               setConfirmDeleteAdminChatId(isConfirming ? null : u.userId)
                             }
-                            title="Delete chat"
-                            aria-label="Delete chat"
+                            title="Delete chat messages only"
+                            aria-label="Delete chat messages only"
                             className={`min-h-[40px] min-w-[40px] rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
                               isConfirming
                                 ? 'bg-rose-600 border-rose-500 text-white'
@@ -2247,7 +2260,7 @@ export const DEFAULT_USER: UserConfig = {
                           }`}
                         >
                           <span className="font-semibold truncate">
-                            Clear all messages with {u.name}?
+                            Delete messages with {u.name}? (Chat stays)
                           </span>
                           <div className="flex items-center gap-1.5 shrink-0">
                             <button
@@ -2256,7 +2269,7 @@ export const DEFAULT_USER: UserConfig = {
                               onClick={() => handleAdminDeleteChat(u.userId)}
                               className="min-h-[34px] px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer"
                             >
-                              {isDeletingAdminChat ? 'Deleting...' : 'Delete'}
+                              {isDeletingAdminChat ? 'Deleting...' : 'Delete Messages'}
                             </button>
                             <button
                               type="button"

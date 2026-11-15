@@ -2097,18 +2097,25 @@ export async function deleteChatHistory(params: {
 
   if (!isFirestoreWriteQuotaExhausted()) {
     try {
-      const [msgsSnap, chunksSnap] = await Promise.all([
-        getDocs(query(collection(db, 'chats', chatId, 'messages'), limit(500))),
-        getDocs(query(collection(db, 'chats', chatId, 'media_chunks'), limit(500))),
-      ]);
-      const delPromises: Promise<unknown>[] = [];
-      msgsSnap.forEach((d) => {
-        delPromises.push(deleteDoc(d.ref).catch(() => {}));
-      });
-      chunksSnap.forEach((d) => {
-        delPromises.push(deleteDoc(d.ref).catch(() => {}));
-      });
-      await Promise.all(delPromises);
+      // Delete messages and media_chunks in batches of 400 (usually finishes in 1 pass)
+      for (let pass = 0; pass < 6; pass++) {
+        const [msgsSnap, chunksSnap] = await Promise.all([
+          getDocs(query(collection(db, 'chats', chatId, 'messages'), limit(400))),
+          getDocs(query(collection(db, 'chats', chatId, 'media_chunks'), limit(400))),
+        ]);
+        if (msgsSnap.empty && chunksSnap.empty) break;
+
+        const delPromises: Promise<unknown>[] = [];
+        msgsSnap.forEach((d) => {
+          delPromises.push(deleteDoc(d.ref).catch(() => {}));
+        });
+        chunksSnap.forEach((d) => {
+          delPromises.push(deleteDoc(d.ref).catch(() => {}));
+        });
+        await Promise.all(delPromises);
+
+        if (msgsSnap.size < 400 && chunksSnap.size < 400) break;
+      }
     } catch {
       // ignore
     }
@@ -2121,22 +2128,56 @@ export async function deleteChatHistory(params: {
         OperationType.DELETE
       );
     } else {
-      await safeFirestoreWrite(
-        () =>
-          setDoc(
-            doc(db, 'chat_users', chatId),
-            {
-              lastMessageText: '',
-              lastMessageAt: 0,
-              unreadByAdmin: 0,
-              unreadByUser: 0,
-              updatedAt: Date.now(),
-            },
-            { merge: true }
-          ),
-        userPath,
-        OperationType.UPDATE
-      );
+      const now = Date.now();
+      let existing = knownChatUsersCache.get(chatId);
+      if (!existing) {
+        try {
+          const snap = await getDoc(doc(db, 'chat_users', chatId));
+          if (snap.exists()) {
+            existing = snap.data() as ChatUserProfile;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (existing) {
+        const safeName =
+          existing.name && existing.name.trim().length >= 2
+            ? existing.name.trim().slice(0, 60)
+            : `Account ${chatId.slice(-5)}`;
+        const clearedProfile: ChatUserProfile = {
+          ...existing,
+          lastMessageText: '',
+          lastMessageAt: 0,
+          unreadByAdmin: 0,
+          unreadByUser: 0,
+          updatedAt: now,
+        };
+        knownChatUsersCache.set(chatId, clearedProfile);
+        void writeChatUsersToIDB(clearedProfile);
+
+        await safeFirestoreWrite(
+          () =>
+            setDoc(
+              doc(db, 'chat_users', chatId),
+              {
+                userId: chatId,
+                name: safeName,
+                avatarUrl: sanitizeAvatarForChat(existing.avatarUrl),
+                createdAt: existing.createdAt || now,
+                lastMessageText: '',
+                lastMessageAt: 0,
+                unreadByAdmin: 0,
+                unreadByUser: 0,
+                updatedAt: now,
+              },
+              { merge: true }
+            ),
+          userPath,
+          OperationType.UPDATE
+        );
+      }
     }
   }
 

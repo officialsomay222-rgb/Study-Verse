@@ -30,6 +30,7 @@ import {
   RotateCcw,
   RotateCw,
   Users,
+  MoreVertical,
 } from 'lucide-react';
 import {
   AppModule,
@@ -63,9 +64,6 @@ import { useSafeAreaOffsets } from '../utils/safeArea';
 import { compressImageFileLightweight } from '../utils/imageProcessor';
 import {
   ChatMediaType,
-  ChatStorageQuotaInfo,
-  formatFileSize,
-  getChatStorageQuotaInfo,
   getFileExtensionBadge,
   isMediaEnabledForUser,
   isValidImageSrc,
@@ -318,7 +316,8 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   const [isPreparingMedia, setIsPreparingMedia] = useState(false);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showSwitchChatMenu, setShowSwitchChatMenu] = useState(false);
-  const [storageQuotaInfo, setStorageQuotaInfo] = useState<ChatStorageQuotaInfo | null>(null);
+  const [showOwnerTopMenu, setShowOwnerTopMenu] = useState(false);
+  const [showThreadMenu, setShowThreadMenu] = useState(false);
   const [showWallpaperModal, setShowWallpaperModal] = useState(false);
   const [isSavingWallpaper, setIsSavingWallpaper] = useState(false);
   const [wallpaperUrlDraft, setWallpaperUrlDraft] = useState('');
@@ -331,6 +330,8 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   const wallpaperFileInputRef = useRef<HTMLInputElement>(null);
   const attachMenuRef = useRef<HTMLDivElement>(null);
   const switchChatMenuRef = useRef<HTMLDivElement>(null);
+  const ownerTopMenuRef = useRef<HTMLDivElement>(null);
+  const threadMenuRef = useRef<HTMLDivElement>(null);
   const composerBoxRef = useRef<HTMLDivElement>(null);
   const bottomSpacerRef = useRef<HTMLDivElement>(null);
   const lastBottomPaddingRef = useRef<number>(100);
@@ -629,6 +630,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     setConfirmDeleteChatId(null);
     setShowThreadTelemetry(false);
     setShowSwitchChatMenu(false);
+    setShowThreadMenu(false);
     setShowAttachMenu(false);
     setChatViewMode('chats');
     setSelectedUserId(nextPartner.userId);
@@ -669,17 +671,19 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   const handleDeleteChat = async (targetId: string) => {
     if (isDeletingChat) return;
     setIsDeletingChat(true);
-    const mode = isSuperProfile ? 'admin_delete' : 'sender_clear';
+    // Delete ONLY chat messages and media_chunks; keep the chat intact on Owner page
     const ok = await deleteChatHistory({
       chatId: targetId,
-      mode,
+      mode: 'sender_clear',
       ownerToken: isSuperProfile ? superProfileToken : undefined,
     });
     setIsDeletingChat(false);
     setConfirmDeleteChatId(null);
+    setShowThreadMenu(false);
+    setShowOwnerTopMenu(false);
 
     if (!ok) {
-      setSendError('Could not delete chat. Please check your connection.');
+      setSendError('Could not delete chat messages. Please check your connection.');
       return;
     }
 
@@ -687,11 +691,25 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
       setMessages([]);
     }
     if (isSuperProfile) {
-      setSelectedUserId(null);
-      setShowThreadTelemetry(false);
-      onUserDeleted?.(targetId);
-      setSyncNotice('Chat history cleared');
-      setTimeout(() => setSyncNotice(''), 2200);
+      const existingPartner = authorizedUsersList.find((u) => u.userId === targetId);
+      if (existingPartner && onUsersSynced) {
+        onUsersSynced(
+          [
+            {
+              ...existingPartner,
+              lastMessageText: '',
+              lastMessageAt: 0,
+              unreadByAdmin: 0,
+              unreadByUser: 0,
+              updatedAt: Date.now(),
+            },
+          ],
+          undefined,
+          false
+        );
+      }
+      setSyncNotice('Chat messages deleted · Chat kept');
+      setTimeout(() => setSyncNotice(''), 2400);
     }
   };
 
@@ -700,7 +718,11 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (confirmDeleteChatId) {
+        if (showThreadMenu) {
+          setShowThreadMenu(false);
+        } else if (showOwnerTopMenu) {
+          setShowOwnerTopMenu(false);
+        } else if (confirmDeleteChatId) {
           setConfirmDeleteChatId(null);
         } else {
           onClose();
@@ -709,7 +731,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, confirmDeleteChatId, onClose]);
+  }, [isOpen, confirmDeleteChatId, showThreadMenu, showOwnerTopMenu, onClose]);
 
   // Reset transient state when closed
   useEffect(() => {
@@ -721,6 +743,8 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
       setStagedMedia(null);
       setStagedPreviewError(false);
       setShowSwitchChatMenu(false);
+      setShowOwnerTopMenu(false);
+      setShowThreadMenu(false);
       setShowWallpaperModal(false);
     }
   }, [isOpen]);
@@ -732,6 +756,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     setConfirmDeleteChatId(null);
     setShowAttachMenu(false);
     setShowSwitchChatMenu(false);
+    setShowThreadMenu(false);
     setVisibleMessageLimit(200);
     if (activeChatId) {
       const cached = getCachedChatMessagesSync(activeChatId);
@@ -964,6 +989,16 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     [syncVisualViewport]
   );
 
+  // Stable callback for media attachments: scrolls only if already near bottom without causing re-renders
+  const handleMediaLoaded = useCallback(() => {
+    const el = messagesScrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom <= 160) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, []);
+
   const lastMessageId = messages.length > 0 ? messages[messages.length - 1].id : '';
 
   useEffect(() => {
@@ -972,12 +1007,8 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     const id = requestAnimationFrame(() => {
       scrollMessagesToBottom(false);
     });
-    const timer = window.setTimeout(() => {
-      scrollMessagesToBottom(false);
-    }, 65);
     return () => {
       cancelAnimationFrame(id);
-      window.clearTimeout(timer);
     };
   }, [
     messages.length,
@@ -986,7 +1017,6 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     activeChatId,
     effectiveViewMode,
     viewportMetrics.isKeyboardOpen,
-    stagedMedia,
     scrollMessagesToBottom,
     syncVisualViewport,
   ]);
@@ -994,18 +1024,18 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   useEffect(() => {
     const el = inputRef.current;
     if (!el) return;
+    const prevHeight = el.style.height;
     el.style.height = 'auto';
     const nextH = inputText ? Math.min(Math.max(el.scrollHeight, 38), 108) : 38;
-    el.style.height = `${nextH}px`;
-    syncVisualViewport();
+    const nextHeightStr = `${nextH}px`;
+    el.style.height = nextHeightStr;
+    if (prevHeight !== nextHeightStr) {
+      syncVisualViewport();
+    }
   }, [inputText, stagedMedia, isPreparingMedia, syncVisualViewport]);
 
   useEffect(() => {
     if (!showAttachMenu) return;
-    let active = true;
-    void getChatStorageQuotaInfo().then((info) => {
-      if (active) setStorageQuotaInfo(info);
-    });
     const handleOutside = (e: MouseEvent | TouchEvent) => {
       const target = e.target as Node | null;
       if (attachMenuRef.current && target && !attachMenuRef.current.contains(target)) {
@@ -1015,7 +1045,6 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('touchstart', handleOutside, { passive: true });
     return () => {
-      active = false;
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('touchstart', handleOutside);
     };
@@ -1038,9 +1067,43 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   }, [showSwitchChatMenu]);
 
   useEffect(() => {
+    if (!showOwnerTopMenu) return;
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (ownerTopMenuRef.current && target && !ownerTopMenuRef.current.contains(target)) {
+        setShowOwnerTopMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside, { passive: true });
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+    };
+  }, [showOwnerTopMenu]);
+
+  useEffect(() => {
+    if (!showThreadMenu) return;
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (threadMenuRef.current && target && !threadMenuRef.current.contains(target)) {
+        setShowThreadMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside, { passive: true });
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+    };
+  }, [showThreadMenu]);
+
+  useEffect(() => {
     if (!isOpen) {
       setShowAttachMenu(false);
       setShowSwitchChatMenu(false);
+      setShowOwnerTopMenu(false);
+      setShowThreadMenu(false);
     }
   }, [isOpen]);
 
@@ -1342,8 +1405,14 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
       <div className="flex items-center gap-2.5 min-w-0">
         <button
           type="button"
-          onClick={onClose}
-          aria-label="Back to StudyVerse"
+          onClick={() => {
+            if (effectiveViewMode === 'console') {
+              setChatViewMode('chats');
+            } else {
+              onClose();
+            }
+          }}
+          aria-label={effectiveViewMode === 'console' ? 'Back to Chats' : 'Back to StudyVerse'}
           className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
             isDark
               ? 'bg-white/[0.07] hover:bg-white/[0.13] text-white'
@@ -1356,9 +1425,9 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
             <h1 className="font-extrabold text-sm sm:text-base tracking-tight truncate">
-              Private 1-on-1 Chat
+              {effectiveViewMode === 'console' ? 'Super Console' : 'Direct Chat'}
             </h1>
-            <ShieldCheck size={16} className="text-emerald-400 shrink-0" />
+            <ShieldCheck size={15} className="text-emerald-400 shrink-0" />
           </div>
           <p
             className={`text-[11px] truncate tabular-nums ${
@@ -1371,93 +1440,130 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
           >
             {syncNotice
               ? syncNotice
-              : `${authorizedUsersList.length} Firestore Chat${authorizedUsersList.length === 1 ? '' : 's'} · ${onlineCount} Online${
+              : `${authorizedUsersList.length} Chat${authorizedUsersList.length === 1 ? '' : 's'} · ${onlineCount} Online${
                   totalUnreadForAdmin > 0 ? ` · ${totalUnreadForAdmin} unread` : ''
                 }`}
           </p>
         </div>
       </div>
 
-      {/* Owner Mode Switcher: Chats vs Super Console */}
-      <div className="flex items-center gap-1.5 shrink-0">
-        <div
-          className={`p-1 rounded-2xl flex items-center text-xs font-bold ${
-            isDark ? 'bg-white/[0.06] border border-white/10' : 'bg-gray-100 border border-gray-200/70'
-          }`}
-        >
-          <button
-            type="button"
-            onClick={() => setChatViewMode('chats')}
-            className={`min-h-[36px] px-3 rounded-xl flex items-center gap-1.5 transition-all cursor-pointer ${
-              effectiveViewMode === 'chats'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : isDark
-                ? 'text-gray-400 hover:text-white'
-                : 'text-gray-600 hover:text-gray-900'
-            }`}
-          >
-            <MessageCircle size={14} />
-            <span>Chats</span>
-            {totalUnreadForAdmin > 0 && (
-              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-black flex items-center justify-center tabular-nums">
-                {totalUnreadForAdmin}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setChatViewMode('console');
-              setSelectedUserId(null);
-            }}
-            className={`min-h-[36px] px-3 rounded-xl flex items-center gap-1.5 transition-all cursor-pointer ${
-              effectiveViewMode === 'console'
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : isDark
-                ? 'text-gray-400 hover:text-white'
-                : 'text-gray-600 hover:text-gray-900'
-            }`}
-          >
-            <Activity size={14} />
-            <span className="hidden xs:inline sm:inline">Super Console</span>
-            <span className="sm:hidden xs:hidden">Console</span>
-          </button>
-        </div>
-
+      {/* Minimal 3-Dot Menu at the end of Owner Top Bar */}
+      <div ref={ownerTopMenuRef} className="relative shrink-0">
         <button
           type="button"
-          onClick={() => {
-            setWallpaperUrlDraft('');
-            setShowWallpaperModal(true);
-          }}
-          title="Set Default Chat Wallpaper for All Users"
-          aria-label="Set Default Chat Wallpaper"
-          className={`w-10 h-10 rounded-2xl flex items-center justify-center transition-colors cursor-pointer ${
-            ownerConfig.defaultChatWallpaperUrl
-              ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-400/35'
+          onClick={() => setShowOwnerTopMenu((prev) => !prev)}
+          title="Owner chat menu"
+          aria-label="Owner chat menu"
+          aria-expanded={showOwnerTopMenu}
+          className={`relative w-11 h-11 rounded-2xl flex items-center justify-center transition-colors cursor-pointer ${
+            showOwnerTopMenu
+              ? 'bg-indigo-600 text-white'
               : isDark
-              ? 'bg-white/[0.07] hover:bg-white/[0.13] text-gray-200'
-              : 'bg-gray-100 hover:bg-gray-200 text-gray-700'
+              ? 'bg-white/[0.07] hover:bg-white/[0.13] text-gray-100'
+              : 'bg-gray-100 hover:bg-gray-200 text-gray-800'
           }`}
         >
-          <Palette size={15} />
+          <MoreVertical size={18} />
+          {totalUnreadForAdmin > 0 && !showOwnerTopMenu && (
+            <span className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-[#0B1022]" />
+          )}
         </button>
 
-        <button
-          type="button"
-          onClick={() => handleRefreshUsers(true)}
-          disabled={isRefreshingUsers}
-          title="Sync visitors and members"
-          aria-label="Sync visitors and members"
-          className={`w-10 h-10 rounded-2xl flex items-center justify-center transition-colors cursor-pointer ${
-            isDark
-              ? 'bg-white/[0.07] hover:bg-white/[0.13] text-gray-200'
-              : 'bg-gray-100 hover:bg-gray-200 text-gray-700'
-          }`}
-        >
-          <RefreshCw size={15} className={isRefreshingUsers ? 'animate-spin' : ''} />
-        </button>
+        {showOwnerTopMenu && (
+          <div
+            className={`absolute right-0 top-[calc(100%+8px)] w-60 rounded-2xl border p-1.5 shadow-2xl z-40 ${
+              isDark
+                ? 'bg-[#0F172F]/98 border-white/15 text-white shadow-[0_20px_48px_rgba(0,0,0,0.72)]'
+                : 'bg-white/98 border-gray-200 text-gray-900 shadow-[0_18px_40px_rgba(15,23,42,0.18)]'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setShowOwnerTopMenu(false);
+                setChatViewMode('chats');
+              }}
+              className={`w-full min-h-[44px] px-3 rounded-xl flex items-center justify-between gap-2 text-xs font-bold cursor-pointer transition-colors ${
+                effectiveViewMode === 'chats'
+                  ? isDark
+                    ? 'bg-indigo-500/20 text-indigo-300'
+                    : 'bg-indigo-50 text-indigo-700'
+                  : isDark
+                  ? 'hover:bg-white/[0.07]'
+                  : 'hover:bg-gray-100'
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <MessageCircle size={15} />
+                <span>Chats Inbox</span>
+              </span>
+              <span className="flex items-center gap-1.5">
+                {totalUnreadForAdmin > 0 && (
+                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-black flex items-center justify-center tabular-nums">
+                    {totalUnreadForAdmin}
+                  </span>
+                )}
+                {effectiveViewMode === 'chats' && <Check size={14} />}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowOwnerTopMenu(false);
+                setChatViewMode('console');
+                setSelectedUserId(null);
+              }}
+              className={`w-full min-h-[44px] px-3 rounded-xl flex items-center justify-between gap-2 text-xs font-bold cursor-pointer transition-colors ${
+                effectiveViewMode === 'console'
+                  ? isDark
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : 'bg-emerald-50 text-emerald-700'
+                  : isDark
+                  ? 'hover:bg-white/[0.07]'
+                  : 'hover:bg-gray-100'
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <Activity size={15} />
+                <span>Super Console</span>
+              </span>
+              {effectiveViewMode === 'console' && <Check size={14} />}
+            </button>
+
+            <div className={`my-1 border-t ${isDark ? 'border-white/10' : 'border-gray-200/80'}`} />
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowOwnerTopMenu(false);
+                setWallpaperUrlDraft('');
+                setShowWallpaperModal(true);
+              }}
+              className={`w-full min-h-[44px] px-3 rounded-xl flex items-center gap-2.5 text-xs font-bold cursor-pointer transition-colors ${
+                isDark ? 'hover:bg-white/[0.07]' : 'hover:bg-gray-100'
+              }`}
+            >
+              <Palette size={15} className="text-indigo-400" />
+              <span>Default Chat Wallpaper</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isRefreshingUsers}
+              onClick={() => {
+                setShowOwnerTopMenu(false);
+                void handleRefreshUsers(true);
+              }}
+              className={`w-full min-h-[44px] px-3 rounded-xl flex items-center gap-2.5 text-xs font-bold cursor-pointer transition-colors disabled:opacity-50 ${
+                isDark ? 'hover:bg-white/[0.07]' : 'hover:bg-gray-100'
+              }`}
+            >
+              <RefreshCw size={15} className={`text-emerald-400 ${isRefreshingUsers ? 'animate-spin' : ''}`} />
+              <span>{isRefreshingUsers ? 'Syncing Chats...' : 'Sync Firestore Chats'}</span>
+            </button>
+          </div>
+        )}
       </div>
     </header>
   );
@@ -1619,8 +1725,8 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteChatId(partner.userId)}
-                        title="Clear chat"
-                        aria-label="Clear chat"
+                        title="Delete chat messages only"
+                        aria-label="Delete chat messages only"
                         className={`min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center border transition-colors cursor-pointer ${
                           isDark
                             ? 'bg-rose-500/10 hover:bg-rose-500/20 border-rose-500/20 text-rose-300'
@@ -1651,7 +1757,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                           : 'bg-rose-50 border-rose-200 text-rose-800'
                       }`}
                     >
-                      <span className="font-semibold truncate">Delete all messages in this chat?</span>
+                      <span className="font-semibold truncate">Delete messages only? (Chat stays)</span>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
@@ -1659,7 +1765,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                           onClick={() => handleDeleteChat(partner.userId)}
                           className="min-h-[34px] px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer"
                         >
-                          {isDeletingChat ? 'Deleting...' : 'Delete'}
+                          {isDeletingChat ? 'Deleting...' : 'Delete Messages'}
                         </button>
                         <button
                           type="button"
@@ -1961,8 +2067,8 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                       onClick={() =>
                         setConfirmDeleteChatId(isConfirming ? null : partner.userId)
                       }
-                      title="Clear chat"
-                      aria-label="Clear chat"
+                      title="Delete chat messages only"
+                      aria-label="Delete chat messages only"
                       className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
                         isConfirming
                           ? 'bg-rose-600 text-white'
@@ -1984,7 +2090,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                         : 'bg-rose-50 border-rose-200 text-rose-800'
                     }`}
                   >
-                    <span className="font-semibold truncate">Clear chat history?</span>
+                    <span className="font-semibold truncate">Delete messages only? (Chat stays)</span>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
@@ -1992,7 +2098,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                         onClick={() => handleDeleteChat(partner.userId)}
                         className="min-h-[32px] px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer"
                       >
-                        {isDeletingChat ? '...' : 'Delete'}
+                        {isDeletingChat ? '...' : 'Delete Messages'}
                       </button>
                       <button
                         type="button"
@@ -2066,7 +2172,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
           isSuperProfile && !selectedUserId ? 'hidden md:flex' : 'flex'
         }`}
       >
-        {/* Thread Top Bar (automatically clears status bar whenever upper Super Header is hidden) */}
+        {/* Thread Top Bar (minimal on Owner side with 3-dot menu at the right end) */}
         <div
           style={!showSuperHeader ? { paddingTop: topSafePadding } : undefined}
           className={`px-3 sm:px-5 pb-3 ${showSuperHeader ? 'pt-3' : ''} border-b flex items-center justify-between gap-2 shrink-0 z-20 ${headerSurface}`}
@@ -2077,6 +2183,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
               onClick={() => {
                 setShowThreadTelemetry(false);
                 setShowSwitchChatMenu(false);
+                setShowThreadMenu(false);
                 if (isSuperProfile) {
                   setSelectedUserId(null);
                 } else {
@@ -2084,7 +2191,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                 }
               }}
               aria-label={isSuperProfile ? 'Back to Listed Admins' : 'Back to StudyVerse'}
-              className={`w-10 h-10 sm:w-11 sm:h-11 rounded-2xl flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+              className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                 isDark
                   ? 'bg-white/[0.08] hover:bg-white/[0.14] text-white'
                   : 'bg-gray-100 hover:bg-gray-200 text-gray-800'
@@ -2114,6 +2221,9 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                 {!isSuperProfile && (
                   <ShieldCheck size={14} className="text-indigo-400 shrink-0" />
                 )}
+                {isSuperProfile && selectedChatUser?.pinnedByAdmin && (
+                  <Pin size={12} className="text-amber-400 shrink-0" />
+                )}
               </div>
               <p
                 className={`text-[11px] truncate tabular-nums ${
@@ -2130,60 +2240,67 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {isSuperProfile && selectedChatUser && (
-              <>
-                {authorizedUsersList.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={handleRotateChat}
-                    title="Rotate to next Listed Admin chat"
-                    aria-label="Rotate to next Listed Admin chat"
-                    className={`min-h-[40px] px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
+            {isSuperProfile && selectedChatUser ? (
+              <div ref={threadMenuRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowThreadMenu((prev) => !prev)}
+                  title="Chat options"
+                  aria-label="Chat options"
+                  aria-expanded={showThreadMenu}
+                  className={`relative w-11 h-11 rounded-2xl flex items-center justify-center transition-colors cursor-pointer ${
+                    showThreadMenu
+                      ? 'bg-indigo-600 text-white'
+                      : isDark
+                      ? 'bg-white/[0.08] hover:bg-white/[0.14] text-gray-100'
+                      : 'bg-gray-100 hover:bg-gray-200 text-gray-800'
+                  }`}
+                >
+                  <MoreVertical size={18} />
+                  {authorizedUsersList.some(
+                    (p) => p.userId !== selectedChatUser.userId && (p.unreadByAdmin || 0) > 0
+                  ) &&
+                    !showThreadMenu && (
+                      <span className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-indigo-400 ring-2 ring-[#0B1022]" />
+                    )}
+                </button>
+
+                {showThreadMenu && (
+                  <div
+                    className={`absolute right-0 top-[calc(100%+8px)] w-64 max-h-[75dvh] overflow-y-auto rounded-2xl border p-1.5 shadow-2xl z-40 ${
                       isDark
-                        ? 'bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-400/35 text-indigo-300'
-                        : 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-700'
+                        ? 'bg-[#0F172F]/98 border-white/15 text-white shadow-[0_20px_48px_rgba(0,0,0,0.75)]'
+                        : 'bg-white/98 border-gray-200 text-gray-900 shadow-[0_18px_40px_rgba(15,23,42,0.18)]'
                     }`}
                   >
-                    <RotateCw size={13} />
-                    <span className="hidden lg:inline">Rotate</span>
-                  </button>
-                )}
-
-                {authorizedUsersList.length > 0 && (
-                  <div ref={switchChatMenuRef} className="relative">
-                    <button
-                      type="button"
-                      onClick={() => setShowSwitchChatMenu((prev) => !prev)}
-                      title="Switch Listed Admin chat"
-                      aria-label="Switch Listed Admin chat"
-                      aria-expanded={showSwitchChatMenu}
-                      className={`min-h-[40px] px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
-                        showSwitchChatMenu
-                          ? 'bg-indigo-600 border-indigo-500 text-white'
-                          : isDark
-                          ? 'bg-white/[0.06] hover:bg-white/[0.12] border-white/10 text-gray-200'
-                          : 'bg-gray-100 hover:bg-gray-200 border-gray-200 text-gray-800'
-                      }`}
-                    >
-                      <Users size={13} />
-                      <span className="tabular-nums">
-                        {activePartnerIdx >= 0 ? activePartnerIdx + 1 : 1}/{authorizedUsersList.length}
-                      </span>
-                      <ChevronDown size={12} />
-                    </button>
-
-                    {showSwitchChatMenu && (
-                      <div
-                        className={`absolute right-0 top-[calc(100%+8px)] w-64 max-h-72 overflow-y-auto rounded-2xl border p-1.5 shadow-2xl z-40 ${
-                          isDark
-                            ? 'bg-[#0F172F]/98 border-white/15 text-white shadow-[0_20px_48px_rgba(0,0,0,0.7)]'
-                            : 'bg-white/98 border-gray-200 text-gray-900 shadow-[0_18px_40px_rgba(15,23,42,0.18)]'
-                        }`}
-                      >
-                        <div className={`px-2.5 py-1.5 text-[10px] font-extrabold uppercase tracking-wider ${isDark ? 'text-indigo-300/80' : 'text-indigo-600'}`}>
-                          Switch Admin Chat
+                    {/* Switch / Rotate Listed Admin Section */}
+                    {authorizedUsersList.length > 0 && (
+                      <div className="pb-1">
+                        <div className="px-2.5 py-1 flex items-center justify-between">
+                          <span
+                            className={`text-[10px] font-extrabold uppercase tracking-wider ${
+                              isDark ? 'text-indigo-300/80' : 'text-indigo-600'
+                            }`}
+                          >
+                            Switch Admin ({activePartnerIdx >= 0 ? activePartnerIdx + 1 : 1}/
+                            {authorizedUsersList.length})
+                          </span>
+                          {authorizedUsersList.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={handleRotateChat}
+                              className={`text-[10.5px] font-bold flex items-center gap-1 px-2 py-1 rounded-lg cursor-pointer ${
+                                isDark
+                                  ? 'bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300'
+                                  : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700'
+                              }`}
+                            >
+                              <RotateCw size={11} />
+                              <span>Next</span>
+                            </button>
+                          )}
                         </div>
-                        <div className="space-y-1">
+                        <div className="max-h-40 overflow-y-auto space-y-0.5 mt-0.5">
                           {authorizedUsersList.map((partner) => {
                             const isCurrent = partner.userId === selectedChatUser.userId;
                             return (
@@ -2191,7 +2308,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                                 key={partner.userId}
                                 type="button"
                                 onClick={() => {
-                                  setShowSwitchChatMenu(false);
+                                  setShowThreadMenu(false);
                                   if (!isCurrent) {
                                     setConfirmDeleteChatId(null);
                                     setShowThreadTelemetry(false);
@@ -2217,21 +2334,16 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                                       src={partner.avatarUrl}
                                       alt={partner.name}
                                       fallbackText={partner.name}
-                                      className="w-7 h-7 rounded-full object-cover"
-                                      containerClassName="w-7 h-7 rounded-full"
+                                      className="w-6 h-6 rounded-full object-cover"
+                                      containerClassName="w-6 h-6 rounded-full"
                                     />
                                     {partner.isOnline && (
-                                      <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-[#0F172F]" />
+                                      <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-400 border border-[#0F172F]" />
                                     )}
                                   </div>
-                                  <div className="min-w-0">
-                                    <p className="text-xs font-bold truncate">{partner.name}</p>
-                                    <p className={`text-[10px] truncate ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-                                      {partner.isOnline ? 'Online' : 'Listed Admin'}
-                                    </p>
-                                  </div>
+                                  <span className="text-xs font-bold truncate">{partner.name}</span>
                                 </div>
-                                <div className="flex items-center gap-1.5 shrink-0">
+                                <div className="flex items-center gap-1 shrink-0">
                                   {(partner.unreadByAdmin || 0) > 0 && !isCurrent && (
                                     <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-600 text-white text-[10px] font-black flex items-center justify-center tabular-nums">
                                       {partner.unreadByAdmin}
@@ -2243,104 +2355,140 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                             );
                           })}
                         </div>
+                        <div
+                          className={`my-1.5 border-t ${
+                            isDark ? 'border-white/10' : 'border-gray-200/80'
+                          }`}
+                        />
                       </div>
                     )}
+
+                    {/* Thread Actions */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowThreadMenu(false);
+                        setShowThreadTelemetry((prev) => !prev);
+                      }}
+                      className={`w-full min-h-[42px] px-3 rounded-xl flex items-center justify-between gap-2 text-xs font-bold cursor-pointer transition-colors ${
+                        showThreadTelemetry
+                          ? isDark
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-emerald-50 text-emerald-700'
+                          : isDark
+                          ? 'hover:bg-white/[0.07]'
+                          : 'hover:bg-gray-100'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Activity size={14} className="text-emerald-400" />
+                        <span>Site Data</span>
+                      </span>
+                      <span className="text-[10px] opacity-75">
+                        {showThreadTelemetry ? 'Hide' : 'Show'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowThreadMenu(false);
+                        setWallpaperUrlDraft('');
+                        setShowWallpaperModal(true);
+                      }}
+                      className={`w-full min-h-[42px] px-3 rounded-xl flex items-center justify-between gap-2 text-xs font-bold cursor-pointer transition-colors ${
+                        isDark ? 'hover:bg-white/[0.07]' : 'hover:bg-gray-100'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Palette size={14} className="text-indigo-400" />
+                        <span>Chat Wallpaper</span>
+                      </span>
+                      {selectedChatUser.wallpaperUrl && (
+                        <span className="text-[10px] text-purple-400 font-semibold">Custom</span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={pinBusyId === selectedChatUser.userId}
+                      onClick={() => {
+                        setShowThreadMenu(false);
+                        void handleTogglePin(selectedChatUser);
+                      }}
+                      className={`w-full min-h-[42px] px-3 rounded-xl flex items-center gap-2.5 text-xs font-bold cursor-pointer transition-colors disabled:opacity-50 ${
+                        isDark ? 'hover:bg-white/[0.07]' : 'hover:bg-gray-100'
+                      }`}
+                    >
+                      {selectedChatUser.pinnedByAdmin ? (
+                        <>
+                          <PinOff size={14} className="text-amber-400" />
+                          <span>Unpin Chat</span>
+                        </>
+                      ) : (
+                        <>
+                          <Pin size={14} className="text-amber-400" />
+                          <span>Pin Chat</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleCopyUserId(selectedChatUser.userId);
+                        setShowThreadMenu(false);
+                      }}
+                      className={`w-full min-h-[42px] px-3 rounded-xl flex items-center justify-between gap-2 text-xs font-bold cursor-pointer transition-colors ${
+                        isDark ? 'hover:bg-white/[0.07]' : 'hover:bg-gray-100'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        {copiedId === selectedChatUser.userId ? (
+                          <Check size={14} className="text-emerald-400 shrink-0" />
+                        ) : (
+                          <Copy size={14} className="text-gray-400 shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {copiedId === selectedChatUser.userId
+                            ? 'Copied Chat ID'
+                            : 'Copy Chat ID'}
+                        </span>
+                      </span>
+                      <span className="text-[10px] font-mono opacity-60 max-w-[78px] truncate">
+                        {selectedChatUser.userId}
+                      </span>
+                    </button>
+
+                    <div
+                      className={`my-1.5 border-t ${
+                        isDark ? 'border-white/10' : 'border-gray-200/80'
+                      }`}
+                    />
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowThreadMenu(false);
+                        setConfirmDeleteChatId(selectedChatUser.userId);
+                      }}
+                      className={`w-full min-h-[44px] px-3 rounded-xl flex items-center gap-2.5 text-left text-xs font-bold cursor-pointer transition-colors ${
+                        isDark
+                          ? 'text-rose-300 hover:bg-rose-500/15'
+                          : 'text-rose-600 hover:bg-rose-50'
+                      }`}
+                    >
+                      <Trash2 size={14} className="shrink-0" />
+                      <div className="min-w-0">
+                        <span className="block leading-tight">Delete Chat Messages</span>
+                        <span className="block text-[10px] font-medium opacity-75">
+                          Clears messages only · keeps chat
+                        </span>
+                      </div>
+                    </button>
                   </div>
                 )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWallpaperUrlDraft('');
-                    setShowWallpaperModal(true);
-                  }}
-                  title={`Set Wallpaper for ${selectedChatUser.name}`}
-                  aria-label="Set Chat Wallpaper"
-                  className={`min-h-[40px] min-w-[40px] rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
-                    selectedChatUser.wallpaperUrl
-                      ? 'bg-purple-500/20 border-purple-400/40 text-purple-300'
-                      : isDark
-                      ? 'bg-white/[0.05] hover:bg-white/[0.1] border-white/10 text-indigo-300'
-                      : 'bg-gray-100 hover:bg-gray-200 border-gray-200 text-indigo-700'
-                  }`}
-                >
-                  <Palette size={14} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleTogglePin(selectedChatUser)}
-                  disabled={pinBusyId === selectedChatUser.userId}
-                  title={selectedChatUser.pinnedByAdmin ? 'Unpin chat' : 'Pin chat'}
-                  aria-label={selectedChatUser.pinnedByAdmin ? 'Unpin chat' : 'Pin chat'}
-                  className={`min-h-[40px] min-w-[40px] rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
-                    selectedChatUser.pinnedByAdmin
-                      ? 'bg-amber-500/15 border-amber-400/35 text-amber-400'
-                      : isDark
-                      ? 'bg-white/[0.05] hover:bg-white/[0.1] border-white/10 text-gray-300'
-                      : 'bg-gray-100 hover:bg-gray-200 border-gray-200 text-gray-700'
-                  }`}
-                >
-                  {selectedChatUser.pinnedByAdmin ? <PinOff size={14} /> : <Pin size={14} />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setConfirmDeleteChatId(
-                      confirmDeleteChatId === selectedChatUser.userId ? null : selectedChatUser.userId
-                    )
-                  }
-                  title="Delete chat"
-                  aria-label="Delete chat"
-                  className={`min-h-[40px] min-w-[40px] rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
-                    confirmDeleteChatId === selectedChatUser.userId
-                      ? 'bg-rose-600 border-rose-500 text-white'
-                      : isDark
-                      ? 'bg-rose-500/10 hover:bg-rose-500/20 border-rose-500/25 text-rose-300'
-                      : 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-600'
-                  }`}
-                >
-                  <Trash2 size={14} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowThreadTelemetry((prev) => !prev)}
-                  className={`min-h-[40px] px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
-                    showThreadTelemetry
-                      ? 'bg-emerald-600 border-emerald-500 text-white'
-                      : isDark
-                      ? 'bg-white/[0.05] hover:bg-white/[0.1] border-white/10 text-emerald-300'
-                      : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-700'
-                  }`}
-                >
-                  <Activity size={13} />
-                  <span className="hidden sm:inline">Site Data</span>
-                  {showThreadTelemetry ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-                </button>
-              </>
-            )}
-
-            {isSuperProfile && selectedChatUser ? (
-              <button
-                type="button"
-                onClick={() => handleCopyUserId(selectedChatUser.userId)}
-                title="Copy User ID"
-                className={`min-h-[40px] flex items-center gap-1.5 text-[11px] font-mono font-bold px-2.5 sm:px-3 rounded-xl border shrink-0 cursor-pointer transition-colors ${
-                  copiedId === selectedChatUser.userId
-                    ? 'bg-emerald-500/20 border-emerald-500/30 text-emerald-300'
-                    : isDark
-                    ? 'bg-white/[0.06] hover:bg-white/[0.11] border-white/10 text-indigo-300'
-                    : 'bg-gray-100 hover:bg-gray-200 border-gray-200 text-indigo-700'
-                }`}
-              >
-                <span className="hidden sm:inline max-w-[140px] truncate">
-                  {copiedId === selectedChatUser.userId ? 'Copied!' : `ID: ${selectedChatUser.userId}`}
-                </span>
-                {copiedId === selectedChatUser.userId ? (
-                  <Check size={12} />
-                ) : (
-                  <Copy size={12} />
-                )}
-              </button>
+              </div>
             ) : (
               <div className="flex items-center gap-1.5 shrink-0">
                 {isTeamChatVerified && onOpenTeamChatAuth && (
@@ -2366,8 +2514,8 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                     onClick={() =>
                       setConfirmDeleteChatId(confirmDeleteChatId === myUserId ? null : myUserId)
                     }
-                    title="Delete chat"
-                    aria-label="Delete chat"
+                    title="Delete chat messages"
+                    aria-label="Delete chat messages"
                     className={`min-h-[40px] min-w-[40px] rounded-xl border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
                       confirmDeleteChatId === myUserId
                         ? 'bg-rose-600 border-rose-500 text-white'
@@ -2418,7 +2566,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
           </div>
         </div>
 
-        {/* Inline Two-Step Delete Chat Confirmation Bar */}
+        {/* Inline Two-Step Delete Chat Messages Confirmation Bar */}
         {activeChatId && confirmDeleteChatId === activeChatId && (
           <div
             className={`px-4 py-2.5 border-b flex items-center justify-between gap-2 text-xs shrink-0 ${
@@ -2429,7 +2577,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
           >
             <span className="font-semibold">
               {isSuperProfile
-                ? `Delete entire chat with ${peerName}?`
+                ? `Delete all messages with ${peerName}? (Chat stays in your list)`
                 : 'Clear all messages in this chat?'}
             </span>
             <div className="flex items-center gap-2 shrink-0">
@@ -2439,7 +2587,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                 onClick={() => handleDeleteChat(activeChatId)}
                 className="min-h-[36px] px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer"
               >
-                {isDeletingChat ? 'Deleting...' : 'Delete Chat'}
+                {isDeletingChat ? 'Deleting...' : 'Delete Messages'}
               </button>
               <button
                 type="button"
@@ -2727,11 +2875,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                           chatId={activeChatId || myUserId}
                           isMine={isMine}
                           isDark={isDark}
-                          onMediaLoaded={() => {
-                            if (!showScrollBottom) {
-                              scrollMessagesToBottom(false);
-                            }
-                          }}
+                          onMediaLoaded={handleMediaLoaded}
                         />
                       )}
                       {(!msg.mediaId && !msg.mediaUrl) ||
@@ -2856,16 +3000,11 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                       }`}
                     >
                       <div
-                        className={`px-2.5 py-1.5 mb-1.5 rounded-xl flex items-center justify-between text-[11px] font-bold ${
+                        className={`px-2.5 py-1.5 mb-1.5 rounded-xl flex items-center text-[11px] font-bold ${
                           isDark ? 'bg-white/[0.05] text-gray-300' : 'bg-gray-100 text-gray-600'
                         }`}
                       >
                         <span>Attach File</span>
-                        <span className="text-[10px] font-semibold opacity-85 tabular-nums">
-                          {storageQuotaInfo && storageQuotaInfo.indexedDbUsedBytes > 0
-                            ? `${formatFileSize(storageQuotaInfo.indexedDbUsedBytes)} · Max ${storageQuotaInfo.perFileMaxMB || 8} MB`
-                            : `Max ${storageQuotaInfo?.perFileMaxMB || 8} MB`}
-                        </span>
                       </div>
 
                       <div className="space-y-1">
