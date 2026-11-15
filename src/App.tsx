@@ -389,6 +389,8 @@ export default function App() {
   });
   const lastUpdatedAtRef = useRef<number>(lastUpdatedAt);
   const hasFirestoreSyncedRef = useRef<boolean>(false);
+  const hasLiveFirestoreServerConfigRef = useRef<boolean>(false);
+  const lastLocalConfigSaveAtRef = useRef<number>(0);
 
   // Sync ref with state
   useEffect(() => {
@@ -411,17 +413,42 @@ export default function App() {
     return normalizeModulesForDirectChat(INITIAL_MODULES);
   });
 
+  const latestOwnerConfigRef = useRef<OwnerConfig>(ownerConfig);
+  const latestModulesRef = useRef<AppModule[]>(modules);
+  useEffect(() => {
+    latestOwnerConfigRef.current = ownerConfig;
+  }, [ownerConfig]);
+  useEffect(() => {
+    latestModulesRef.current = modules;
+  }, [modules]);
+
   // Fetch global config from Firestore on mount for live multi-user sync
   useEffect(() => {
     const unsubscribe = subscribeToGlobalConfig(
-      (data) => {
-        if (!data) return;
-        const incomingTime = data.updatedAt || 0;
-        // Accept incoming Firestore data if newer or if this is our initial Firestore hydration
-        if (!hasFirestoreSyncedRef.current || incomingTime >= lastUpdatedAtRef.current || lastUpdatedAtRef.current === 0) {
+      (data, meta) => {
+        if (!data) {
+          setIsConfigLoaded(true);
+          return;
+        }
+        const isLiveServerSnapshot = Boolean(meta && !meta.fromCache);
+        if (isLiveServerSnapshot) {
+          hasLiveFirestoreServerConfigRef.current = true;
+        }
+        const incomingTime = typeof data.updatedAt === 'number' ? data.updatedAt : 0;
+        const justSavedLocally = Date.now() - lastLocalConfigSaveAtRef.current < 2500;
+        // Always accept authoritative live server updates (immune to device clock skew / stale localStorage),
+        // unless this tab just triggered a local Admin write within the last 2.5s.
+        const shouldApply =
+          (isLiveServerSnapshot && !justSavedLocally) ||
+          !hasFirestoreSyncedRef.current ||
+          incomingTime >= lastUpdatedAtRef.current ||
+          lastUpdatedAtRef.current === 0;
+
+        if (shouldApply) {
           hasFirestoreSyncedRef.current = true;
           if (data.ownerConfig) {
             const safeOwner = normalizeSecureOwnerConfig(data.ownerConfig);
+            latestOwnerConfigRef.current = safeOwner;
             setOwnerConfig(safeOwner);
             try {
               localStorage.setItem('app_owner_config', JSON.stringify(safeOwner));
@@ -431,6 +458,7 @@ export default function App() {
           }
           if (data.modules && Array.isArray(data.modules) && data.modules.length > 0) {
             const normalized = normalizeModulesForDirectChat(data.modules);
+            latestModulesRef.current = normalized;
             setModules(normalized);
             try {
               localStorage.setItem('app_modules', JSON.stringify(normalized));
@@ -459,17 +487,19 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // Sync with Backend API to get live configuration on mount & whenever tab regains focus
+  // Fallback pull from /api/config ONLY before Firestore live server snapshot connects
   useEffect(() => {
     const pullServerConfig = () => {
+      if (hasLiveFirestoreServerConfigRef.current) return;
       apiFetch('/api/config')
         .then((res) => res.json())
         .then((data) => {
+          if (hasLiveFirestoreServerConfigRef.current) return;
           const incomingTime = data.updatedAt || 0;
-          // Accept whenever server config is newer than current state
           if (incomingTime > 0 && incomingTime > lastUpdatedAtRef.current) {
             if (data.ownerConfig) {
               const safeOwner = normalizeSecureOwnerConfig(data.ownerConfig);
+              latestOwnerConfigRef.current = safeOwner;
               setOwnerConfig(safeOwner);
               try {
                 localStorage.setItem('app_owner_config', JSON.stringify(safeOwner));
@@ -477,6 +507,7 @@ export default function App() {
             }
             if (data.modules && Array.isArray(data.modules) && data.modules.length > 0) {
               const normalized = normalizeModulesForDirectChat(data.modules);
+              latestModulesRef.current = normalized;
               setModules(normalized);
               try {
                 localStorage.setItem('app_modules', JSON.stringify(normalized));
@@ -849,9 +880,11 @@ export default function App() {
     }
   };
 
-  const handleSaveOwnerConfig = async (newConfig: OwnerConfig) => {
-    const timestamp = Date.now();
+  const handleSaveOwnerConfig = async (newConfig: OwnerConfig): Promise<boolean> => {
+    const timestamp = Math.max(Date.now(), lastUpdatedAtRef.current + 1);
     const safeConfig = sanitizeOwnerConfigForPublicSync(newConfig);
+    lastLocalConfigSaveAtRef.current = Date.now();
+    latestOwnerConfigRef.current = safeConfig;
     setOwnerConfig(safeConfig);
     lastUpdatedAtRef.current = timestamp;
     setLastUpdatedAt(timestamp);
@@ -863,12 +896,17 @@ export default function App() {
       console.warn('localStorage error', e);
     }
 
-    // 1. Sync to Cloud Firestore (secret-free)
-    saveGlobalConfigToFirestore(safeConfig, modules, timestamp).catch(err => {
+    // 1. Sync to Cloud Firestore (authoritative, awaited so AdminPanel knows status)
+    const firestoreOk = await saveGlobalConfigToFirestore(
+      safeConfig,
+      latestModulesRef.current,
+      timestamp
+    ).catch((err) => {
       console.error('Failed to sync owner config to Firestore:', err);
+      return false;
     });
 
-    // 2. Sync to Server backend using Bearer session token
+    // 2. Sync to Server backend using Bearer session token (best-effort backup)
     try {
       await apiFetch('/api/admin/owner', {
         method: 'POST',
@@ -878,13 +916,17 @@ export default function App() {
           updatedAt: timestamp,
         }),
       });
-    } catch (err) {
-      console.error('Failed to sync owner config to server:', err);
+    } catch {
+      // ignore server backup error
     }
+
+    return firestoreOk;
   };
 
-  const handleSaveModules = async (newModules: AppModule[]) => {
-    const timestamp = Date.now();
+  const handleSaveModules = async (newModules: AppModule[]): Promise<boolean> => {
+    const timestamp = Math.max(Date.now(), lastUpdatedAtRef.current + 1);
+    lastLocalConfigSaveAtRef.current = Date.now();
+    latestModulesRef.current = newModules;
     setModules(newModules);
     lastUpdatedAtRef.current = timestamp;
     setLastUpdatedAt(timestamp);
@@ -896,12 +938,17 @@ export default function App() {
       console.warn('localStorage error', e);
     }
 
-    // 1. Sync to Cloud Firestore (authoritative)
-    saveGlobalConfigToFirestore(ownerConfig, newModules, timestamp).catch(err => {
+    // 1. Sync to Cloud Firestore (authoritative, awaited so AdminPanel knows status)
+    const firestoreOk = await saveGlobalConfigToFirestore(
+      latestOwnerConfigRef.current,
+      newModules,
+      timestamp
+    ).catch((err) => {
       console.error('Failed to sync modules to Firestore:', err);
+      return false;
     });
 
-    // 2. Sync to Server backend store.json using Bearer session token
+    // 2. Sync to Server backend store.json using Bearer session token (best-effort backup)
     try {
       await apiFetch('/api/admin/modules', {
         method: 'POST',
@@ -911,14 +958,20 @@ export default function App() {
           updatedAt: timestamp,
         }),
       });
-    } catch (err) {
-      console.error('Failed to sync modules to server:', err);
+    } catch {
+      // ignore server backup error
     }
+
+    return firestoreOk;
   };
 
   const handleResetDefaults = async () => {
-    const timestamp = Date.now();
-    const safeDefaultOwner = normalizeSecureOwnerConfig(DEFAULT_OWNER);
+    const timestamp = Math.max(Date.now(), lastUpdatedAtRef.current + 1);
+    lastLocalConfigSaveAtRef.current = Date.now();
+    const safeDefaultOwner = sanitizeOwnerConfigForPublicSync(normalizeSecureOwnerConfig(DEFAULT_OWNER));
+    let nextMods = INITIAL_MODULES;
+    let nextOwner = safeDefaultOwner;
+
     try {
       const res = await apiFetch('/api/admin/reset', {
         method: 'POST',
@@ -927,23 +980,27 @@ export default function App() {
       });
       const data = await res.json();
       if (res.ok && data.success) {
-        const safeOwner = normalizeSecureOwnerConfig(data.ownerConfig);
-        setModules(data.modules);
-        setOwnerConfig(safeOwner);
-        setLastUpdatedAt(timestamp);
-        localStorage.setItem('app_modules', JSON.stringify(data.modules));
-        localStorage.setItem('app_owner_config', JSON.stringify(safeOwner));
-        localStorage.setItem('app_config_timestamp', String(timestamp));
-      } else {
-        setModules(INITIAL_MODULES);
-        setOwnerConfig(safeDefaultOwner);
+        nextOwner = sanitizeOwnerConfigForPublicSync(normalizeSecureOwnerConfig(data.ownerConfig));
+        nextMods = data.modules || INITIAL_MODULES;
       }
     } catch {
-      setModules(INITIAL_MODULES);
-      setOwnerConfig(safeDefaultOwner);
+      // fallback to defaults above
     }
 
-    saveGlobalConfigToFirestore(safeDefaultOwner, INITIAL_MODULES, timestamp).catch(err => {
+    latestOwnerConfigRef.current = nextOwner;
+    latestModulesRef.current = nextMods;
+    setModules(nextMods);
+    setOwnerConfig(nextOwner);
+    lastUpdatedAtRef.current = timestamp;
+    setLastUpdatedAt(timestamp);
+
+    try {
+      localStorage.setItem('app_modules', JSON.stringify(nextMods));
+      localStorage.setItem('app_owner_config', JSON.stringify(nextOwner));
+      localStorage.setItem('app_config_timestamp', String(timestamp));
+    } catch {}
+
+    await saveGlobalConfigToFirestore(nextOwner, nextMods, timestamp).catch((err) => {
       console.error('Failed to reset config in Firestore:', err);
     });
   };

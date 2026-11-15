@@ -473,14 +473,41 @@ export function getOrCreateDeviceUserId(existingId?: string): string {
   return generated;
 }
 
+export interface GlobalConfigSnapshotMeta {
+  fromCache: boolean;
+  hasPendingWrites: boolean;
+}
+
+let lastGlobalConfigWriteError = '';
+
+export function getLastGlobalConfigWriteError(): string {
+  return lastGlobalConfigWriteError;
+}
+
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
 /**
  * Subscribes in real-time to the global portal configuration.
  */
 export function subscribeToGlobalConfig(
-  onData: (data: any) => void,
+  onData: (data: any, meta?: GlobalConfigSnapshotMeta) => void,
   onError?: (error: any) => void
 ) {
-  return subscribeSharedChannel<any>(
+  return subscribeSharedChannel<{ data: any; meta: GlobalConfigSnapshotMeta }>(
     'doc:config/global',
     OperationType.GET,
     'config/global',
@@ -489,43 +516,84 @@ export function subscribeToGlobalConfig(
       return onSnapshot(
         configRef,
         (snapshot) => {
-          emitData(snapshot.exists() ? snapshot.data() : null);
+          emitData({
+            data: snapshot.exists() ? snapshot.data() : null,
+            meta: {
+              fromCache: snapshot.metadata.fromCache,
+              hasPendingWrites: snapshot.metadata.hasPendingWrites,
+            },
+          });
         },
         emitError
       );
     },
-    onData,
+    (packet) => onData(packet.data, packet.meta),
     onError
   );
 }
 
 /**
  * Saves global configuration directly to Cloud Firestore.
+ * Uses full document replacement (no merge) so legacy forbidden keys like adminPin/ownerPassword
+ * inside ownerConfig are permanently cleared and never fail firestore.rules validation.
  */
 export async function saveGlobalConfigToFirestore(
   ownerConfig: any,
   modules: any[],
   updatedAt: number = Date.now()
 ): Promise<boolean> {
+  lastGlobalConfigWriteError = '';
   if (isFirestoreWriteQuotaExhausted()) {
+    lastGlobalConfigWriteError = 'Firestore write quota cooldown active. Wait a few seconds and retry.';
     return false;
   }
+
   const configRef = doc(db, 'config', 'global');
-  const safeOwnerConfig = sanitizeOwnerConfigForPublicSync(ownerConfig || {});
-  return safeFirestoreWrite(
-    () =>
-      setDoc(
-        configRef,
-        {
-          ownerConfig: safeOwnerConfig,
-          modules,
-          updatedAt,
-        },
-        { merge: true }
-      ),
-    'config/global',
-    OperationType.WRITE
-  );
+  const safeOwnerConfig = stripUndefinedDeep(sanitizeOwnerConfigForPublicSync(ownerConfig || {}));
+  const cleanModules = stripUndefinedDeep(Array.isArray(modules) ? modules.slice(0, 50) : []);
+  const payload = {
+    ownerConfig: safeOwnerConfig,
+    modules: cleanModules,
+    updatedAt: typeof updatedAt === 'number' && updatedAt >= 0 ? updatedAt : Date.now(),
+  };
+
+  try {
+    const serializedBytes = new TextEncoder().encode(JSON.stringify(payload)).length;
+    if (serializedBytes > 960_000) {
+      lastGlobalConfigWriteError = `Config size (${Math.round(serializedBytes / 1024)} KB) exceeds Firestore 1 MB limit. Use smaller images or image URLs.`;
+      return false;
+    }
+  } catch {
+    // ignore size check fallback
+  }
+
+  let timer: number | undefined;
+  try {
+    const result = await Promise.race<'ok' | 'timeout'>([
+      setDoc(configRef, payload).then(() => 'ok' as const),
+      new Promise<'timeout'>((resolve) => {
+        timer = window.setTimeout(() => resolve('timeout'), 12000);
+      }),
+    ]);
+    if (result === 'timeout') {
+      lastGlobalConfigWriteError = 'Cloud Firestore save timed out. Check network and retry.';
+      return false;
+    }
+    return true;
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreWriteQuotaExhausted(120 * 1000);
+      lastGlobalConfigWriteError = 'Firebase daily write quota exceeded.';
+      return false;
+    }
+    const info = handleFirestoreError(err, OperationType.WRITE, 'config/global');
+    lastGlobalConfigWriteError = info.error || 'Failed to sync changes to Cloud Firestore.';
+    return false;
+  } finally {
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+    }
+  }
 }
 
 /**

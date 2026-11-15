@@ -80,7 +80,7 @@ interface DirectChatModalProps {
   module?: AppModule | null;
   user: UserConfig;
   ownerConfig: OwnerConfig;
-  onSaveOwnerConfig?: (newConfig: OwnerConfig) => Promise<void> | void;
+  onSaveOwnerConfig?: (newConfig: OwnerConfig) => Promise<boolean | void> | void;
   isSuperProfile: boolean;
   superProfileToken?: string;
   teamChatAccess?: TeamChatAccessState | null;

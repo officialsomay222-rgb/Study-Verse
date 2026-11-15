@@ -68,6 +68,7 @@ import { ImageWithFallback } from './ImageWithFallback';
 import {
   deleteChatHistory,
   fetchAllChatUsersFromServer,
+  getLastGlobalConfigWriteError,
   getTeamAdminChatId,
   isAuthorizedDirectChatUser,
   isTeamAdminChatId,
@@ -96,8 +97,8 @@ interface AdminPanelProps {
   modules: AppModule[];
   ownerConfig: OwnerConfig;
   glassSettings?: GlassSettings;
-  onSaveModules: (modules: AppModule[]) => void;
-  onSaveOwnerConfig: (config: OwnerConfig) => void;
+  onSaveModules: (modules: AppModule[]) => Promise<boolean | void> | void;
+  onSaveOwnerConfig: (config: OwnerConfig) => Promise<boolean | void> | void;
   onResetDefaults: () => void;
   onClose: () => void;
   isDark: boolean;
@@ -410,7 +411,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const showToast = (msg: string) => {
     setStatusBanner(msg);
-    setTimeout(() => setStatusBanner(null), 3000);
+    setTimeout(() => setStatusBanner(null), 3500);
+  };
+
+  const syncModulesWithFeedback = async (nextModules: AppModule[], successMsg: string) => {
+    const res = await onSaveModules(nextModules);
+    if (res === false) {
+      showToast(getLastGlobalConfigWriteError() || 'Saved locally, but Cloud Firestore sync failed.');
+      return false;
+    }
+    showToast(successMsg);
+    return true;
+  };
+
+  const syncOwnerWithFeedback = async (nextOwner: OwnerConfig, successMsg: string) => {
+    const res = await onSaveOwnerConfig(nextOwner);
+    if (res === false) {
+      showToast(getLastGlobalConfigWriteError() || 'Saved locally, but Cloud Firestore sync failed.');
+      return false;
+    }
+    showToast(successMsg);
+    return true;
   };
 
   // Filtered Modules
@@ -577,12 +598,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setLoginError('');
   };
 
-  // High performance native DCT Compression (< 380px JPEG, zero raw full-res bitmap allocation)
+  // High performance native DCT Compression (compact thumbnails to stay well within Firestore 1MB config/global doc)
   const compressImage = async (file: File): Promise<string> => {
     const out = await compressImageFileLightweight(file, {
-      maxDimension: 380,
-      quality: 0.58,
-      maxBytes: 180_000,
+      maxDimension: 320,
+      quality: 0.56,
+      maxBytes: 55_000,
     });
     if (!out) {
       throw new Error('Could not process image.');
@@ -696,7 +717,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       ownerPasswordHash: nextHash,
       teamMembers,
     });
-    onSaveOwnerConfig(updated);
 
     if (session && session.role === 'owner' && session.userId !== cleanOwnerId) {
       const nextSession: AdminSession = { ...session, userId: cleanOwnerId };
@@ -710,9 +730,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     setCustomOwnerId(cleanOwnerId);
     setNewAdminPin('');
-    setSavedSuccess(true);
-    showToast('Settings saved with SHA-256 security!');
-    setTimeout(() => setSavedSuccess(false), 2500);
+    const ok = await syncOwnerWithFeedback(updated, 'Owner settings saved & synced live!');
+    if (ok) {
+      setSavedSuccess(true);
+      setTimeout(() => setSavedSuccess(false), 2500);
+    }
   };
 
   // Team Management Handlers (Owner Only - Enforces 8+ Char Hashed Passwords)
@@ -759,18 +781,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     };
 
     const updatedMembers = [...teamMembers, newAccount];
-    onSaveOwnerConfig(
-      sanitizeOwnerConfigForPublicSync({
-        ...ownerConfig,
-        teamMembers: updatedMembers,
-      })
-    );
-
     setLastCreatedCreds({ id: newId, userId: cleanUserId, password: cleanPass });
     setNewMemberName('');
     setNewMemberUserId('');
     setNewMemberPassword('');
-    showToast(`Team account @${cleanUserId} created (hashed).`);
+    await syncOwnerWithFeedback(
+      sanitizeOwnerConfigForPublicSync({
+        ...ownerConfig,
+        teamMembers: updatedMembers,
+      }),
+      `Team account @${cleanUserId} created & synced!`
+    );
   };
 
   const handleToggleTeamMemberActive = (id: string) => {
@@ -778,29 +799,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const updatedMembers = teamMembers.map((m) =>
       m.id === id ? { ...m, active: !m.active } : m
     );
-    onSaveOwnerConfig(
+    void syncOwnerWithFeedback(
       sanitizeOwnerConfigForPublicSync({
         ...ownerConfig,
         teamMembers: updatedMembers,
-      })
+      }),
+      'Team member status updated & synced!'
     );
   };
 
   const handleDeleteTeamMember = (id: string, name: string) => {
     if (currentRole !== 'owner') return;
     const updatedMembers = teamMembers.filter((m) => m.id !== id);
-    onSaveOwnerConfig(
-      sanitizeOwnerConfigForPublicSync({
-        ...ownerConfig,
-        teamMembers: updatedMembers,
-      })
-    );
     setConfirmDeleteMemberId(null);
     if (resetPasswordMemberId === id) {
       setResetPasswordMemberId(null);
       setResetPasswordValue('');
     }
-    showToast(`Removed ${name} from team.`);
+    void syncOwnerWithFeedback(
+      sanitizeOwnerConfigForPublicSync({
+        ...ownerConfig,
+        teamMembers: updatedMembers,
+      }),
+      `Removed ${name} from team & synced.`
+    );
   };
 
   const handleResetTeamMemberPassword = async (member: TeamMemberAccount) => {
@@ -816,12 +838,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const updatedMembers = teamMembers.map((m) =>
       m.id === member.id ? { ...m, passwordHash } : m
     );
-    onSaveOwnerConfig(
-      sanitizeOwnerConfigForPublicSync({
-        ...ownerConfig,
-        teamMembers: updatedMembers,
-      })
-    );
     setLastCreatedCreds({
       id: member.id,
       userId: member.userId,
@@ -829,7 +845,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     });
     setResetPasswordMemberId(null);
     setResetPasswordValue('');
-    showToast(`Password updated for @${member.userId}.`);
+    await syncOwnerWithFeedback(
+      sanitizeOwnerConfigForPublicSync({
+        ...ownerConfig,
+        teamMembers: updatedMembers,
+      }),
+      `Password updated & synced for @${member.userId}.`
+    );
   };
 
   const activeTeamMembersForChat = useMemo(
@@ -1104,7 +1126,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       updatedModules = [...modules, newModule];
     }
 
-    onSaveModules(updatedModules);
+    const wasEditing = editingModuleId !== null;
     setModuleForm({
       name: '',
       desc: '',
@@ -1117,7 +1139,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     });
     setIsAddingModule(false);
     setEditingModuleId(null);
-    showToast(editingModuleId !== null ? 'Module updated.' : 'New module added.');
+    void syncModulesWithFeedback(
+      updatedModules,
+      wasEditing ? 'Module updated & synced live!' : 'New module added & synced live!'
+    );
   };
 
   const handleDuplicateModule = (mod: AppModule) => {
@@ -1137,8 +1162,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const index = modules.findIndex((m) => m.id === mod.id);
     const updated = [...modules];
     updated.splice(index >= 0 ? index + 1 : updated.length, 0, cloned);
-    onSaveModules(updated);
-    showToast(`Duplicated "${mod.name.replace(/\n/g, ' ')}".`);
+    void syncModulesWithFeedback(updated, `Duplicated "${mod.name.replace(/\n/g, ' ')}" & synced.`);
   };
 
   const handleDeleteModule = (id: number) => {
@@ -1147,8 +1171,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setManagingSubSectionsModuleId(null);
     }
     setConfirmDeleteModuleId(null);
-    onSaveModules(filtered);
-    showToast('Module deleted.');
+    void syncModulesWithFeedback(filtered, 'Module deleted & synced.');
   };
 
   const handleMoveModule = (index: number, direction: 'up' | 'down') => {
@@ -1160,7 +1183,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     copy[index] = copy[targetIndex];
     copy[targetIndex] = temp;
 
-    onSaveModules(copy);
+    void syncModulesWithFeedback(copy, 'Module order updated & synced.');
   };
 
   const startEditModule = (mod: AppModule) => {
@@ -1230,7 +1253,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const updatedModules = modules.map((m) =>
       m.id === managingModule.id ? { ...m, url: '', subSections: updatedSubs } : m
     );
-    onSaveModules(updatedModules);
     setSubSectionForm({
       name: '',
       desc: '',
@@ -1243,7 +1265,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     });
     setIsAddingSubSection(false);
     setEditingSubSectionId(null);
-    showToast('Sub-section saved.');
+    void syncModulesWithFeedback(updatedModules, 'Sub-section saved & synced live!');
   };
 
   const handleDuplicateSubSection = (sub: SubSectionItem) => {
@@ -1259,8 +1281,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const updatedModules = modules.map((m) =>
       m.id === managingModule.id ? { ...m, url: '', subSections: currentSubs } : m
     );
-    onSaveModules(updatedModules);
-    showToast(`Duplicated "${sub.name.replace(/\n/g, ' ')}".`);
+    void syncModulesWithFeedback(updatedModules, `Duplicated "${sub.name.replace(/\n/g, ' ')}" & synced.`);
   };
 
   const handleDeleteSubSection = (subId: number) => {
@@ -1271,8 +1292,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       m.id === managingModule.id ? { ...m, subSections: updatedSubs } : m
     );
     setConfirmDeleteSubId(null);
-    onSaveModules(updatedModules);
-    showToast('Sub-section removed.');
+    void syncModulesWithFeedback(updatedModules, 'Sub-section removed & synced.');
   };
 
   const handleMoveSubSection = (index: number, direction: 'up' | 'down') => {
@@ -1288,7 +1308,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const updatedModules = modules.map((m) =>
       m.id === managingModule.id ? { ...m, subSections: currentSubs } : m
     );
-    onSaveModules(updatedModules);
+    void syncModulesWithFeedback(updatedModules, 'Sub-section order updated & synced.');
   };
 
   const startEditSubSection = (sub: SubSectionItem) => {
@@ -1311,27 +1331,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setIsPublishing(true);
     const safeOwner = sanitizeOwnerConfigForPublicSync(ownerConfig);
     try {
-      await saveGlobalConfigToFirestore(safeOwner, modules, Date.now());
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (session?.token) headers.Authorization = `Bearer ${session.token}`;
-      const res = await apiFetch('/api/admin/publish', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({}),
-      });
-      if (res.ok) {
+      const firestoreSynced = await saveGlobalConfigToFirestore(safeOwner, modules, Date.now());
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (session?.token) headers.Authorization = `Bearer ${session.token}`;
+        await apiFetch('/api/admin/publish', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({}),
+        });
+      } catch {
+        // Express backup is optional
+      }
+
+      if (firestoreSynced) {
         setPublishSuccess(true);
-        showToast('Published live for all users!');
+        showToast('Published live to Cloud Firestore for all users!');
         setTimeout(() => setPublishSuccess(false), 3000);
       } else {
-        setPublishSuccess(true);
-        showToast('Synced to Cloud Firestore!');
-        setTimeout(() => setPublishSuccess(false), 3000);
+        showToast(getLastGlobalConfigWriteError() || 'Could not sync changes to Cloud Firestore.');
       }
     } catch {
-      setPublishSuccess(true);
-      showToast('Synced to Cloud Firestore!');
-      setTimeout(() => setPublishSuccess(false), 3000);
+      showToast(getLastGlobalConfigWriteError() || 'Failed to sync changes to Cloud Firestore.');
     } finally {
       setIsPublishing(false);
     }
@@ -1379,8 +1400,8 @@ export const DEFAULT_USER: UserConfig = {
         const parsed = JSON.parse(event.target?.result as string);
         if (parsed.ownerConfig && Array.isArray(parsed.modules)) {
           const safeOwner = sanitizeOwnerConfigForPublicSync(parsed.ownerConfig);
-          onSaveOwnerConfig(safeOwner);
-          onSaveModules(parsed.modules);
+          await onSaveOwnerConfig(safeOwner);
+          await onSaveModules(parsed.modules);
           setOwnerName(safeOwner.name);
           setOwnerAvatarUrl(safeOwner.avatarUrl);
           setOwnerTitle(safeOwner.title);
@@ -1390,8 +1411,12 @@ export const DEFAULT_USER: UserConfig = {
           setCustomOwnerId(safeOwner.ownerId || 'owner');
           setNewAdminPin('');
 
-          await saveGlobalConfigToFirestore(safeOwner, parsed.modules);
-          showToast('Backup restored and synced!');
+          const synced = await saveGlobalConfigToFirestore(safeOwner, parsed.modules, Date.now());
+          showToast(
+            synced
+              ? 'Backup restored and synced live!'
+              : getLastGlobalConfigWriteError() || 'Restored locally, but Cloud sync failed.'
+          );
         } else {
           showToast('Invalid backup file format.');
         }

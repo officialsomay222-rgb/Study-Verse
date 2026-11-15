@@ -204,26 +204,35 @@ export function sanitizeOwnerConfigForPublicSync(config: OwnerConfig): OwnerConf
   const cleanTeam = Array.isArray(config.teamMembers)
     ? config.teamMembers.map((m) => {
         const copy: TeamMemberAccount = {
-          id: m.id,
-          userId: m.userId,
-          name: m.name,
-          active: m.active,
-          createdAt: m.createdAt,
+          id: String(m.id || ''),
+          userId: String(m.userId || '').slice(0, 64),
+          name: String(m.name || m.userId || 'Admin').slice(0, 60),
+          active: m.active !== false,
+          createdAt: typeof m.createdAt === 'number' && m.createdAt > 0 ? m.createdAt : Date.now(),
         };
         if (m.passwordHash) copy.passwordHash = m.passwordHash;
         return copy;
       })
     : [];
 
+  const cleanName = String(config.name || '').trim().slice(0, 80) || 'Owner_Official';
+  const cleanTitle = String(config.title || '').trim().slice(0, 160);
+  const rawOwnerId = String(config.ownerId || DEFAULT_OWNER_ID).trim().toLowerCase().slice(0, 40);
+  const cleanOwnerId = rawOwnerId.length >= 2 ? rawOwnerId : DEFAULT_OWNER_ID;
+  const cleanHash =
+    typeof config.ownerPasswordHash === 'string' && /^[a-f0-9]{64}$/i.test(config.ownerPasswordHash)
+      ? config.ownerPasswordHash.toLowerCase()
+      : DEFAULT_OWNER_PASSWORD_HASH;
+
   return {
-    name: config.name || 'Owner_Official',
-    avatarUrl: config.avatarUrl || '',
-    title: config.title || '',
-    bio: config.bio || '',
-    quote: config.quote || '',
-    quoteAuthor: config.quoteAuthor || '',
-    ownerId: (config.ownerId || DEFAULT_OWNER_ID).trim().toLowerCase(),
-    ownerPasswordHash: config.ownerPasswordHash || DEFAULT_OWNER_PASSWORD_HASH,
+    name: cleanName,
+    avatarUrl: typeof config.avatarUrl === 'string' ? config.avatarUrl : '',
+    title: cleanTitle,
+    bio: typeof config.bio === 'string' ? config.bio : '',
+    quote: typeof config.quote === 'string' ? config.quote : '',
+    quoteAuthor: typeof config.quoteAuthor === 'string' ? config.quoteAuthor : '',
+    ownerId: cleanOwnerId,
+    ownerPasswordHash: cleanHash,
     teamMembers: cleanTeam,
     ...(typeof config.defaultChatWallpaperUrl === 'string' &&
     config.defaultChatWallpaperUrl.length <= 340_000
