@@ -539,13 +539,9 @@ const ChatMediaAttachmentInner: React.FC<ChatMediaAttachmentProps> = ({
             </button>
             <button
               type="button"
-              onClick={(e) =>
-                void (isAndroidWebView() && canShareFiles
-                  ? handleSaveToGalleryOrShare(e)
-                  : handleTriggerDownload(e))
-              }
+              onClick={(e) => void handleTriggerDownload(e)}
               disabled={isDownloading}
-              title={downloadError ? 'Tap to retry download' : 'Download to device / gallery'}
+              title={downloadError ? 'Tap to retry download' : 'Save to device / gallery'}
               aria-label="Download image"
               className={`w-8 h-8 rounded-full text-white flex items-center justify-center cursor-pointer disabled:opacity-60 ${
                 downloadError ? 'bg-rose-600/90 hover:bg-rose-600' : 'bg-black/75 hover:bg-black/90'

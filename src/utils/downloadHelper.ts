@@ -7,7 +7,7 @@ export function isAndroidWebView(): boolean {
   if (w.AndroidApp || w.AndroidInterface) return true;
   if (typeof navigator === 'undefined') return false;
   const ua = navigator.userAgent || '';
-  return /Android/i.test(ua) && /;\s*wv\b/i.test(ua);
+  return /Android/i.test(ua);
 }
 
 /**
@@ -228,7 +228,12 @@ export async function shareBlobViaSystemSheet(
   blob: Blob,
   fileName: string
 ): Promise<'shared' | 'cancelled' | 'unsupported'> {
-  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function' || !blob || blob.size <= 0) {
+  if (
+    typeof navigator === 'undefined' ||
+    typeof navigator.share !== 'function' ||
+    !blob ||
+    blob.size <= 0
+  ) {
     return 'unsupported';
   }
   const rawName = (fileName || 'attachment').trim() || 'attachment';
@@ -237,7 +242,10 @@ export async function shareBlobViaSystemSheet(
   const file = new File([blob], safeName, { type: mimeType });
 
   try {
-    if (typeof navigator.canShare === 'function' && !navigator.canShare({ files: [file] })) {
+    if (
+      typeof navigator.canShare === 'function' &&
+      !navigator.canShare({ files: [file] })
+    ) {
       return 'unsupported';
     }
     await navigator.share({
@@ -253,9 +261,70 @@ export async function shareBlobViaSystemSheet(
   }
 }
 
+async function postBlobToDownloadRelay(
+  blob: Blob,
+  fileName: string,
+  mimeType: string,
+  inlineDataUrl?: string
+): Promise<string | null> {
+  // 1. Primary FormData POST to /api/download-relay
+  try {
+    const formData = new FormData();
+    formData.append('file', blob, fileName);
+    formData.append('fileName', fileName);
+    formData.append('mimeType', mimeType);
+
+    const res = await fetch('/api/download-relay', {
+      method: 'POST',
+      body: formData,
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { url?: string };
+      if (data && typeof data.url === 'string' && data.url.trim().length > 0) {
+        return data.url.trim();
+      }
+    }
+  } catch {
+    // try JSON fallback if FormData failed on WebView
+  }
+
+  // 2. Fallback JSON POST ({ base64, fileName, mimeType }) to /api/download-relay
+  try {
+    const dataUrl =
+      inlineDataUrl && inlineDataUrl.startsWith('data:')
+        ? inlineDataUrl
+        : await blobToDataUrl(blob);
+    if (dataUrl && dataUrl.length > 0) {
+      const res = await fetch('/api/download-relay', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          base64: dataUrl,
+          fileName,
+          mimeType,
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { url?: string };
+        if (data && typeof data.url === 'string' && data.url.trim().length > 0) {
+          return data.url.trim();
+        }
+      }
+    }
+  } catch {
+    // offline or relay unreachable
+  }
+
+  return null;
+}
+
 /**
- * Triggers direct download immediately (synchronous on Web/Mobile Chrome when Blob is ready,
- * with Android WebView & Web Share compatibility).
+ * Universal helper for downloading images, PDFs, or files on both Desktop/Web and Android WebView:
+ * - On Android / Android WebView: POSTs to `/api/download-relay` and navigates to the absolute
+ *   HTTPS URL so Android's native `DownloadManager` saves the file straight to the Gallery / Downloads folder
+ *   without leaving the current page. Falls back offline to `data:application/pdf;base64,...` (for PDFs)
+ *   or native bridge / share / anchor fallbacks.
+ * - On Desktop/iOS Web: Triggers instant `<a download>` via `URL.createObjectURL`.
  */
 export async function downloadBlobForAndroidAndWeb(
   blob: Blob,
@@ -274,7 +343,21 @@ export async function downloadBlobForAndroidAndWeb(
     mimeType.toLowerCase().includes('pdf') ||
     safeName.toLowerCase().endsWith('.pdf');
 
-  if (isAndroidWebView() && typedBlob.size <= 4 * 1024 * 1024) {
+  if (isAndroidWebView()) {
+    // 1. Relay through /api/download-relay so Android native DownloadManager downloads cleanly over HTTPS
+    const relayUrl = await postBlobToDownloadRelay(
+      typedBlob,
+      safeName,
+      mimeType,
+      options?.inlineDataUrl
+    );
+    if (relayUrl) {
+      const absoluteHttpsUrl = new URL(relayUrl, window.location.origin).href;
+      window.location.href = absoluteHttpsUrl;
+      return true;
+    }
+
+    // 2. Offline / relay-failed fallbacks on Android WebView
     try {
       let dataUrl =
         options?.inlineDataUrl && options.inlineDataUrl.startsWith('data:')
@@ -291,11 +374,18 @@ export async function downloadBlobForAndroidAndWeb(
         if (tryNativeAndroidBridgeDownload(dataUrl, safeName, mimeType)) {
           return true;
         }
-        triggerAnchorDownload(dataUrl, safeName);
-        return true;
+        if (isPdf || typedBlob.size <= 4 * 1024 * 1024) {
+          triggerAnchorDownload(dataUrl, safeName);
+          return true;
+        }
       }
     } catch {
-      // fall through to blob URL / Share fallback
+      // fall through to Web Share / blob URL fallback
+    }
+
+    if (canShareMediaFiles()) {
+      const shared = await shareBlobViaSystemSheet(typedBlob, safeName);
+      if (shared === 'shared') return true;
     }
   }
 

@@ -2487,7 +2487,7 @@ app.post(
 
     return res.json({
       id,
-      url: `/api/download-relay/${id}/${encodeURIComponent(fileName)}`,
+      url: `/api/download-relay?id=${id}&name=${encodeURIComponent(fileName)}`,
     });
   },
   express.raw({
@@ -2603,7 +2603,7 @@ app.post(
 
     return res.json({
       id,
-      url: `/api/download-relay/${id}/${encodeURIComponent(fileName)}`,
+      url: `/api/download-relay?id=${id}&name=${encodeURIComponent(fileName)}`,
     });
   }
 );

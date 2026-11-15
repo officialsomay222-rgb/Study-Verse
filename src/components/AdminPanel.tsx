@@ -347,7 +347,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [activeAdminChatId, setActiveAdminChatId] = useState<string | null>(null);
   const [adminThreadMessages, setAdminThreadMessages] = useState<ChatMessage[]>([]);
   const [adminReplyText, setAdminReplyText] = useState('');
-  const [isSendingAdminReply, setIsSendingAdminReply] = useState(false);
   const [isSyncingChats, setIsSyncingChats] = useState(false);
 
   // Module Modal State
@@ -1037,32 +1036,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleAdminSendQuickReply = async (e: React.FormEvent) => {
+  const handleAdminSendQuickReply = (e: React.FormEvent) => {
     e.preventDefault();
     if (
       currentRole !== 'owner' ||
       !activeAdminChatId ||
-      !adminReplyText.trim() ||
-      isSendingAdminReply
+      !adminReplyText.trim()
     ) {
       return;
     }
     const textToSend = adminReplyText.trim();
     setAdminReplyText('');
-    setIsSendingAdminReply(true);
-    try {
-      await sendDirectChatMessage({
-        chatId: activeAdminChatId,
-        text: textToSend,
-        senderName: ownerConfig.name || 'Owner',
-        senderRole: 'admin',
-      });
-    } catch {
-      setAdminReplyText(textToSend);
+    void sendDirectChatMessage({
+      chatId: activeAdminChatId,
+      text: textToSend,
+      senderName: ownerConfig.name || 'Owner',
+      senderRole: 'admin',
+      onDeliveryResult: (ok) => {
+        if (!ok) {
+          showToast('Saved locally — will sync when connection returns.');
+        }
+      },
+    }).catch(() => {
       showToast('Failed to send reply.');
-    } finally {
-      setIsSendingAdminReply(false);
-    }
+    });
   };
 
   const handleCopyMemberCredentials = (userId: string, pass?: string, idKey?: string) => {
@@ -2100,7 +2097,7 @@ export const DEFAULT_USER: UserConfig = {
                   Private 1-on-1 Firebase Chat
                 </h2>
                 <p className={`text-xs tabular-nums ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                  Owner ↔ Verified Listed Admins only · Images &amp; Documents up to 8 MB.
+                  Owner ↔ Verified Listed Admins only · Photos &amp; Images only.
                 </p>
               </div>
 
@@ -2396,7 +2393,7 @@ export const DEFAULT_USER: UserConfig = {
                     />
                     <button
                       type="submit"
-                      disabled={isSendingAdminReply || !adminReplyText.trim()}
+                      disabled={!adminReplyText.trim()}
                       className="min-h-[42px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
                     >
                       <Send size={13} />

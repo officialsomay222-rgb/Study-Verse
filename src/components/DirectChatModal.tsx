@@ -24,8 +24,6 @@ import {
   Plus,
   Loader2,
   Image as ImageIcon,
-  FileText,
-  FolderOpen,
   Palette,
   RotateCcw,
   RotateCw,
@@ -301,7 +299,6 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   const [isLoadingMessages, setIsLoadingMessages] = useState<boolean>(false);
   const [visibleMessageLimit, setVisibleMessageLimit] = useState<number>(200);
   const [inputText, setInputText] = useState('');
-  const [isSending, setIsSending] = useState(false);
   const [sendError, setSendError] = useState('');
   const [isRefreshingUsers, setIsRefreshingUsers] = useState(false);
   const [syncNotice, setSyncNotice] = useState('');
@@ -324,9 +321,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
 
   const messagesScrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const mediaInputRef = useRef<HTMLInputElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
-  const documentInputRef = useRef<HTMLInputElement>(null);
   const wallpaperFileInputRef = useRef<HTMLInputElement>(null);
   const attachMenuRef = useRef<HTMLDivElement>(null);
   const switchChatMenuRef = useRef<HTMLDivElement>(null);
@@ -1245,7 +1240,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     }
 
     if (file.size > 8 * 1024 * 1024) {
-      setSendError('Image or document must be under 8 MB for Firebase sync.');
+      setSendError('Photo must be under 8 MB for Firebase sync.');
       if (inputEl) inputEl.value = '';
       return;
     }
@@ -1254,16 +1249,16 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     setIsPreparingMedia(true);
     try {
       const prepared = await prepareAndStoreChatMedia(file, targetChatId, {
-        preferredMediaType,
+        preferredMediaType: preferredMediaType || 'image',
       });
       setStagedMedia(prepared);
       scheduleViewportSyncBurst();
     } catch (err) {
-      console.error('Failed to process selected media:', err);
+      console.error('Failed to process selected photo:', err);
       const msg =
         err instanceof Error && err.message
           ? err.message
-          : 'Could not process image/document. Please try another file.';
+          : 'Only photos / images can be sent in Direct Chat.';
       setSendError(msg);
     } finally {
       // Clear file input ONLY after file handle has been read/cloned safely (fixes Android WebView empty read)
@@ -1274,9 +1269,9 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     }
   };
 
-  const handleSend = async (e?: React.FormEvent, presetText?: string) => {
+  const handleSend = (e?: React.FormEvent, presetText?: string) => {
     e?.preventDefault();
-    if (!activeChatId || isSending || isPreparingMedia) return;
+    if (!activeChatId || isPreparingMedia) return;
 
     if (!isSuperProfile && !hasUserName) {
       onOpenNameModal();
@@ -1293,25 +1288,9 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     setSendError('');
     if (!presetText) {
       setInputText('');
-    }
-    setIsSending(true);
-    scheduleViewportSyncBurst();
-
-    if (mediaToSend?.mediaId) {
-      const uploadReady = await waitForMediaUploadReady(mediaToSend.mediaId, 30_000);
-      if (mediaToSend.fileSize > 420_000 && !uploadReady) {
-        setIsSending(false);
-        if (!presetText) {
-          if (cleanText) setInputText(cleanText);
-          setStagedMedia(mediaToSend);
-        }
-        setSendError(
-          isFirestoreWriteQuotaExhausted()
-            ? 'Document upload paused: Firebase daily write quota exceeded. Try a smaller file (<=420 KB) or wait for quota reset.'
-            : 'Document upload to Firebase did not finish yet. Please check your connection and try again.'
-        );
-        scheduleViewportSyncBurst();
-        return;
+      if (stagedMedia) {
+        setStagedMedia(null);
+        setStagedPreviewError(false);
       }
     }
 
@@ -1322,7 +1301,11 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
           : undefined)
       : undefined;
 
-    const ok = await sendDirectChatMessage({
+    const needsChunkUploadWait = Boolean(
+      mediaToSend?.mediaId && mediaToSend.fileSize > 420_000
+    );
+
+    void sendDirectChatMessage({
       chatId: targetChatId,
       senderRole: isSuperProfile ? 'admin' : 'user',
       senderName: sanitizeDisplayText(
@@ -1353,32 +1336,31 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
             avatarUrl: user.avatarUrl || '',
             createdAt: user.createdAt || Date.now(),
           },
+      onBeforeFirestoreWrite: needsChunkUploadWait && mediaToSend?.mediaId
+        ? () => waitForMediaUploadReady(mediaToSend.mediaId, 30_000)
+        : undefined,
+      onDeliveryResult: (ok) => {
+        if (!ok) {
+          setSendError(
+            isFirestoreWriteQuotaExhausted()
+              ? needsChunkUploadWait
+                ? 'Photo upload paused: Firebase daily write quota exceeded. Try a smaller photo or wait for quota reset.'
+                : 'Saved locally — Firebase daily write quota exceeded; will auto-sync when quota resets.'
+              : needsChunkUploadWait
+              ? 'Photo upload to Firebase did not finish. Please check your connection and try again.'
+              : 'Message saved locally and queued to sync when connection returns.'
+          );
+        } else if (isFirestoreWriteQuotaExhausted()) {
+          setSendError(
+            'Saved locally — Firebase daily write quota exceeded; will auto-sync when quota resets.'
+          );
+        }
+      },
     });
 
-    setIsSending(false);
-    if (ok && !presetText) {
-      setStagedMedia(null);
-    }
-    scheduleViewportSyncBurst();
     requestAnimationFrame(() => {
       scrollMessagesToBottom(false);
     });
-
-    if (!ok) {
-      setSendError(
-        isFirestoreWriteQuotaExhausted()
-          ? 'Saved locally — Firebase daily write quota exceeded; will auto-sync when quota resets.'
-          : 'Message could not be sent. Please check your connection.'
-      );
-      if (!presetText) {
-        if (cleanText) setInputText(cleanText);
-        if (mediaToSend) setStagedMedia(mediaToSend);
-      }
-    } else if (isFirestoreWriteQuotaExhausted()) {
-      setSendError(
-        'Saved locally — Firebase daily write quota exceeded; will auto-sync when quota resets.'
-      );
-    }
   };
 
   const bgSurface = isDark
@@ -2971,109 +2953,37 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                     aria-hidden="true"
                     tabIndex={-1}
                   />
-                  <input
-                    ref={documentInputRef}
-                    type="file"
-                    accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar,.7z,.json,.xml,application/pdf,application/*"
-                    onChange={(e) => handleSelectMediaFile(e, 'file')}
-                    className="sr-only"
-                    aria-hidden="true"
-                    tabIndex={-1}
-                  />
-                  <input
-                    ref={mediaInputRef}
-                    type="file"
-                    accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip,.rar,.7z,.json,.xml,application/pdf,text/plain"
-                    onChange={(e) => handleSelectMediaFile(e)}
-                    className="sr-only"
-                    aria-hidden="true"
-                    tabIndex={-1}
-                  />
 
-                  {/* Attach Image & Document Popup Menu */}
+                  {/* Attach Photo Popup Menu */}
                   {showAttachMenu && (
                     <div
-                      className={`absolute bottom-[calc(100%+12px)] left-0 w-[260px] rounded-2xl p-2 border backdrop-blur-2xl shadow-2xl z-30 animate-in fade-in slide-in-from-bottom-2 duration-150 ${
+                      className={`absolute bottom-[calc(100%+12px)] left-0 w-[240px] rounded-2xl p-2 border backdrop-blur-2xl shadow-2xl z-30 animate-in fade-in slide-in-from-bottom-2 duration-150 ${
                         isDark
                           ? 'bg-[#0F172F]/96 border-white/15 text-white shadow-[0_20px_48px_rgba(0,0,0,0.65)]'
                           : 'bg-white/98 border-gray-200/95 text-gray-900 shadow-[0_18px_40px_rgba(15,23,42,0.18)]'
                       }`}
                     >
-                      <div
-                        className={`px-2.5 py-1.5 mb-1.5 rounded-xl flex items-center text-[11px] font-bold ${
-                          isDark ? 'bg-white/[0.05] text-gray-300' : 'bg-gray-100 text-gray-600'
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          setShowAttachMenu(false);
+                          photoInputRef.current?.click();
+                        }}
+                        className={`w-full px-2.5 py-2.5 rounded-xl flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
+                          isDark ? 'hover:bg-white/[0.08]' : 'hover:bg-gray-100'
                         }`}
                       >
-                        <span>Attach File</span>
-                      </div>
-
-                      <div className="space-y-1">
-                        <button
-                          type="button"
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => {
-                            setShowAttachMenu(false);
-                            photoInputRef.current?.click();
-                          }}
-                          className={`w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
-                            isDark ? 'hover:bg-white/[0.08]' : 'hover:bg-gray-100'
-                          }`}
-                        >
-                          <div className="w-8 h-8 rounded-full bg-indigo-500/20 text-indigo-400 border border-indigo-400/30 flex items-center justify-center shrink-0">
-                            <ImageIcon size={15} />
-                          </div>
-                          <div className="min-w-0">
-                            <p className="text-xs font-bold leading-tight">Photo / Image</p>
-                            <p className={`text-[10px] truncate ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-                              Gallery photos &amp; screenshots
-                            </p>
-                          </div>
-                        </button>
-
-                        <button
-                          type="button"
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => {
-                            setShowAttachMenu(false);
-                            documentInputRef.current?.click();
-                          }}
-                          className={`w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
-                            isDark ? 'hover:bg-white/[0.08]' : 'hover:bg-gray-100'
-                          }`}
-                        >
-                          <div className="w-8 h-8 rounded-full bg-rose-500/20 text-rose-400 border border-rose-400/30 flex items-center justify-center shrink-0">
-                            <FileText size={15} />
-                          </div>
-                          <div className="min-w-0">
-                            <p className="text-xs font-bold leading-tight">PDF &amp; Document</p>
-                            <p className={`text-[10px] truncate ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-                              PDF, Word, Excel, ZIP, TXT
-                            </p>
-                          </div>
-                        </button>
-
-                        <button
-                          type="button"
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => {
-                            setShowAttachMenu(false);
-                            mediaInputRef.current?.click();
-                          }}
-                          className={`w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
-                            isDark ? 'hover:bg-white/[0.08]' : 'hover:bg-gray-100'
-                          }`}
-                        >
-                          <div className="w-8 h-8 rounded-full bg-cyan-500/20 text-cyan-400 border border-cyan-400/30 flex items-center justify-center shrink-0">
-                            <FolderOpen size={15} />
-                          </div>
-                          <div className="min-w-0">
-                            <p className="text-xs font-bold leading-tight">Browse Image or Document</p>
-                            <p className={`text-[10px] truncate ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
-                              Open device file picker
-                            </p>
-                          </div>
-                        </button>
-                      </div>
+                        <div className="w-8 h-8 rounded-full bg-indigo-500/20 text-indigo-400 border border-indigo-400/30 flex items-center justify-center shrink-0">
+                          <ImageIcon size={15} />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold leading-tight">Send Photo</p>
+                          <p className={`text-[10px] truncate ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
+                            Choose photo from gallery
+                          </p>
+                        </div>
+                      </button>
                     </div>
                   )}
 
@@ -3081,9 +2991,9 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                     type="button"
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => setShowAttachMenu((prev) => !prev)}
-                    disabled={isSending || isPreparingMedia || (!isSuperProfile && !hasUserName)}
-                    title="Attach Image or Document (+)"
-                    aria-label="Attach Image or Document"
+                    disabled={isPreparingMedia || (!isSuperProfile && !hasUserName)}
+                    title="Attach Photo (+)"
+                    aria-label="Attach Photo"
                     aria-expanded={showAttachMenu}
                     className={`w-[40px] h-[40px] rounded-full flex items-center justify-center shrink-0 transition-all active:scale-95 cursor-pointer ${
                       showAttachMenu
@@ -3143,22 +3053,20 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                               )}
                             </div>
                           )}
-                          {!isSending && (
-                            <button
-                              type="button"
-                              onMouseDown={(e) => e.preventDefault()}
-                              onClick={() => {
-                                setStagedMedia(null);
-                                setStagedPreviewError(false);
-                                scheduleViewportSyncBurst();
-                              }}
-                              title="Remove"
-                              aria-label="Remove attachment"
-                              className="absolute -top-1 -right-1 w-4.5 h-4.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow-md border border-black/30 cursor-pointer"
-                            >
-                              <X size={10} strokeWidth={2.8} />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              setStagedMedia(null);
+                              setStagedPreviewError(false);
+                              scheduleViewportSyncBurst();
+                            }}
+                            title="Remove"
+                            aria-label="Remove attachment"
+                            className="absolute -top-1 -right-1 w-4.5 h-4.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow-md border border-black/30 cursor-pointer"
+                          >
+                            <X size={10} strokeWidth={2.8} />
+                          </button>
                         </div>
                       );
                     })()
@@ -3172,12 +3080,10 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                   enterKeyHint="enter"
                   maxLength={10000}
                   placeholder={
-                    isSending && stagedMedia
-                      ? 'Sending attachment...'
-                      : isPreparingMedia
+                    isPreparingMedia
                       ? 'Preparing attachment...'
                       : stagedMedia
-                      ? 'Add a caption or tap plane icon to send...'
+                      ? 'Add a caption or tap send...'
                       : isSuperProfile
                       ? `Message ${peerName}...`
                       : hasUserName
@@ -3209,7 +3115,6 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => handleSend()}
                   disabled={
-                    isSending ||
                     isPreparingMedia ||
                     (!isSuperProfile && !hasUserName) ||
                     (!inputText.trim() && !stagedMedia)
@@ -3218,7 +3123,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                   aria-label="Send message"
                   className="min-w-[44px] min-h-[44px] rounded-full bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-[0_6px_18px_rgba(99,102,241,0.38)] active:scale-95 transition-transform cursor-pointer"
                 >
-                  {isSending ? <Loader2 size={17} className="animate-spin" /> : <Send size={17} />}
+                  <Send size={17} />
                 </button>
               </div>
             </div>

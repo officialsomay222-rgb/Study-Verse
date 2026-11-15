@@ -1492,6 +1492,43 @@ function broadcastChatMessagesToSubscribers(chatId: string, msgs: ChatMessage[])
   }
 }
 
+const inFlightOutboxIdsByChat = new Map<string, Set<string>>();
+
+function addInFlightOutboxId(chatId: string, messageId: string): void {
+  let set = inFlightOutboxIdsByChat.get(chatId);
+  if (!set) {
+    set = new Set<string>();
+    inFlightOutboxIdsByChat.set(chatId, set);
+  }
+  set.add(messageId);
+}
+
+function removeInFlightOutboxId(chatId: string, messageId: string): void {
+  const set = inFlightOutboxIdsByChat.get(chatId);
+  if (!set) return;
+  set.delete(messageId);
+  if (set.size === 0) {
+    inFlightOutboxIdsByChat.delete(chatId);
+  }
+}
+
+function broadcastChatUserDocToSubscribers(profile: ChatUserProfile): void {
+  const channel = sharedChannels.get(`doc:chat_users/${profile.userId}`) as
+    | SharedChannelEntry<ChatUserProfile | null>
+    | undefined;
+  if (channel) {
+    channel.hasValue = true;
+    channel.lastValue = profile;
+    channel.listeners.forEach((l) => {
+      try {
+        l.onData(profile);
+      } catch {
+        // ignore
+      }
+    });
+  }
+}
+
 /**
  * Automatically flushes any queued messages stored in the IndexedDB outbox to Cloud Firestore.
  */
@@ -1611,12 +1648,14 @@ export function subscribeToChatMessages(
 
           // If authoritative server confirmed 0 messages AND outbox is empty, clear deleted stale local thread
           if (!snapshot.metadata.fromCache && list.length === 0) {
-            let pendingCountForChat = 0;
-            try {
-              const outbox = await readAllChatOutboxIDB();
-              pendingCountForChat = outbox.filter((o) => o.chatId === chatId).length;
-            } catch {
-              pendingCountForChat = 0;
+            let pendingCountForChat = inFlightOutboxIdsByChat.get(chatId)?.size || 0;
+            if (pendingCountForChat === 0) {
+              try {
+                const outbox = await readAllChatOutboxIDB();
+                pendingCountForChat = outbox.filter((o) => o.chatId === chatId).length;
+              } catch {
+                pendingCountForChat = 0;
+              }
             }
             if (pendingCountForChat === 0) {
               idbMsgs = [];
@@ -1670,21 +1709,24 @@ export async function sendDirectChatMessage(params: {
     mediaUrl?: string;
   };
   userFallbackProfile?: { name: string; avatarUrl: string; createdAt?: number };
+  onBeforeFirestoreWrite?: () => Promise<boolean>;
+  onDeliveryResult?: (ok: boolean) => void;
 }): Promise<boolean> {
   if (!isAuthorizedDirectChatUser(params.chatId)) {
+    params.onDeliveryResult?.(false);
     return false;
   }
   const media = params.mediaAttachment;
-  if (media && media.mediaType !== 'image' && media.mediaType !== 'file') {
+  if (media && media.mediaType !== 'image') {
+    params.onDeliveryResult?.(false);
     return false;
   }
-  const defaultMediaLabel = media
-    ? media.mediaType === 'image'
-      ? '📷 Photo'
-      : `📎 ${media.mediaName || 'Document'}`
-    : '';
+  const defaultMediaLabel = media ? '📷 Photo' : '';
   const cleanText = (params.text.trim() || defaultMediaLabel).slice(0, 10000);
-  if (!cleanText) return false;
+  if (!cleanText) {
+    params.onDeliveryResult?.(false);
+    return false;
+  }
 
   const now = Date.now();
   const messageId = `m_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -1722,12 +1764,13 @@ export async function sendDirectChatMessage(params: {
     }
   }
 
-  // 1. Instant <2ms optimistic UI echo + IndexedDB persistence + Outbox queue
+  // 1. Instant <1ms optimistic UI echo + synchronous in-flight protection + parallel outbox queue
+  addInFlightOutboxId(params.chatId, messageId);
   const previousMsgs = getCachedChatMessagesSync(params.chatId);
   if (!previousMsgs.some((m) => m.id === messageId)) {
     broadcastChatMessagesToSubscribers(params.chatId, [...previousMsgs, msgPayload]);
   }
-  await enqueueChatOutboxIDB({
+  const outboxPromise = enqueueChatOutboxIDB({
     id: messageId,
     chatId: params.chatId,
     message: msgPayload,
@@ -1786,10 +1829,30 @@ export async function sendDirectChatMessage(params: {
       : { userLastReadAt: now }),
   });
   knownChatUsersCache.set(params.chatId, updatedUserProfile);
+  broadcastChatUserDocToSubscribers(updatedUserProfile);
   void writeChatUsersToIDB(updatedUserProfile);
 
-  // 3. Deliver exclusively via Cloud Firestore (`chats/{chatId}/messages` + `chat_users/{chatId}`)
+  // 3. Deliver in background via Cloud Firestore (`chats/{chatId}/messages` + `chat_users/{chatId}`)
+  if (params.onBeforeFirestoreWrite) {
+    let preflightOk = true;
+    try {
+      preflightOk = await params.onBeforeFirestoreWrite();
+    } catch {
+      preflightOk = false;
+    }
+    if (!preflightOk) {
+      await outboxPromise;
+      await removeChatOutboxIDB(messageId);
+      removeInFlightOutboxId(params.chatId, messageId);
+      params.onDeliveryResult?.(false);
+      return false;
+    }
+  }
+
   if (isFirestoreWriteQuotaExhausted()) {
+    await outboxPromise;
+    removeInFlightOutboxId(params.chatId, messageId);
+    params.onDeliveryResult?.(false);
     return false;
   }
 
@@ -1828,15 +1891,22 @@ export async function sendDirectChatMessage(params: {
     ),
   ]);
 
+  await outboxPromise;
+
   if (msgOk) {
     await removeChatOutboxIDB(messageId);
+    removeInFlightOutboxId(params.chatId, messageId);
+    params.onDeliveryResult?.(true);
     return true;
   }
 
+  removeInFlightOutboxId(params.chatId, messageId);
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    params.onDeliveryResult?.(true);
     return true;
   }
 
+  params.onDeliveryResult?.(false);
   return false;
 }
 

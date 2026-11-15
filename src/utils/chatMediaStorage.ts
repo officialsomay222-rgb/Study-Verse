@@ -1089,15 +1089,15 @@ export async function prepareAndStoreChatMedia(
       : 'application/octet-stream');
 
   let mediaType = detectChatMediaType(cleanMime, rawName);
-  if (mediaType === 'video' || mediaType === 'audio') {
-    throw new Error('Only images and documents (PDF, DOC, XLS, ZIP, TXT) are allowed in Direct Chat.');
-  }
   if (
     mediaType === 'file' &&
     options?.preferredMediaType === 'image' &&
     (!file.type || file.type === 'application/octet-stream')
   ) {
     mediaType = 'image';
+  }
+  if (mediaType !== 'image') {
+    throw new Error('Only photos / images are allowed in Direct Chat.');
   }
 
   const now = Date.now();
