@@ -17,7 +17,7 @@ import { Header } from './components/Header';
 import { HomeTab } from './components/HomeTab';
 import { OwnerTab } from './components/OwnerTab';
 import { ProfileTab } from './components/ProfileTab';
-import { AdminPanel, ADMIN_SESSION_STORAGE_KEY } from './components/AdminPanel';
+import { AdminPanel } from './components/AdminPanel';
 import { NameSetupModal } from './components/NameSetupModal';
 import { DirectChatModal } from './components/DirectChatModal';
 import { SuperProfileModal } from './components/SuperProfileModal';
@@ -52,23 +52,6 @@ import {
   normalizeSecureOwnerConfig,
   sanitizeOwnerConfigForPublicSync,
 } from './utils/security';
-import { apiFetch } from './utils/apiEndpoint';
-
-const getAdminAuthHeaders = (): Record<string, string> => {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  try {
-    const raw = sessionStorage.getItem(ADMIN_SESSION_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed?.token) {
-        headers.Authorization = `Bearer ${parsed.token}`;
-      }
-    }
-  } catch {
-    // ignore
-  }
-  return headers;
-};
 
 const normalizeModulesForDirectChat = (list: AppModule[]): AppModule[] =>
   list.map((mod) => {
@@ -368,7 +351,7 @@ export default function App() {
     };
   });
 
-  // Owner state (normalized to strip any legacy 4-digit PIN and enforce 8-digit SHA-256 hash)
+  // Owner state (normalized to strip any legacy plaintext keys and enforce 4+ digit SHA-256 hash)
   const [ownerConfig, setOwnerConfig] = useState<OwnerConfig>(() => {
     const saved = localStorage.getItem('app_owner_config');
     if (saved) {
@@ -485,52 +468,6 @@ export default function App() {
     );
 
     return () => unsubscribe();
-  }, []);
-
-  // Fallback pull from /api/config ONLY before Firestore live server snapshot connects
-  useEffect(() => {
-    const pullServerConfig = () => {
-      if (hasLiveFirestoreServerConfigRef.current) return;
-      apiFetch('/api/config')
-        .then((res) => res.json())
-        .then((data) => {
-          if (hasLiveFirestoreServerConfigRef.current) return;
-          const incomingTime = data.updatedAt || 0;
-          if (incomingTime > 0 && incomingTime > lastUpdatedAtRef.current) {
-            if (data.ownerConfig) {
-              const safeOwner = normalizeSecureOwnerConfig(data.ownerConfig);
-              latestOwnerConfigRef.current = safeOwner;
-              setOwnerConfig(safeOwner);
-              try {
-                localStorage.setItem('app_owner_config', JSON.stringify(safeOwner));
-              } catch {}
-            }
-            if (data.modules && Array.isArray(data.modules) && data.modules.length > 0) {
-              const normalized = normalizeModulesForDirectChat(data.modules);
-              latestModulesRef.current = normalized;
-              setModules(normalized);
-              try {
-                localStorage.setItem('app_modules', JSON.stringify(normalized));
-              } catch {}
-            }
-            lastUpdatedAtRef.current = incomingTime;
-            setLastUpdatedAt(incomingTime);
-            try {
-              localStorage.setItem('app_config_timestamp', String(incomingTime));
-            } catch {}
-          }
-          setIsConfigLoaded(true);
-        })
-        .catch((err) => {
-          console.warn('Failed to fetch live config from server:', err);
-          setIsConfigLoaded(true);
-        });
-    };
-
-    pullServerConfig();
-    const handleFocus = () => pullServerConfig();
-    window.addEventListener('focus', handleFocus);
-    return () => window.removeEventListener('focus', handleFocus);
   }, []);
 
   // Validate Firestore connection on startup & push member profile on first login, boot, update push, or reconnect
@@ -896,7 +833,7 @@ export default function App() {
       console.warn('localStorage error', e);
     }
 
-    // 1. Sync to Cloud Firestore (authoritative, awaited so AdminPanel knows status)
+    // Sync directly to Cloud Firestore (authoritative, awaited so AdminPanel knows status)
     const firestoreOk = await saveGlobalConfigToFirestore(
       safeConfig,
       latestModulesRef.current,
@@ -905,20 +842,6 @@ export default function App() {
       console.error('Failed to sync owner config to Firestore:', err);
       return false;
     });
-
-    // 2. Sync to Server backend using Bearer session token (best-effort backup)
-    try {
-      await apiFetch('/api/admin/owner', {
-        method: 'POST',
-        headers: getAdminAuthHeaders(),
-        body: JSON.stringify({
-          ownerConfig: safeConfig,
-          updatedAt: timestamp,
-        }),
-      });
-    } catch {
-      // ignore server backup error
-    }
 
     return firestoreOk;
   };
@@ -938,7 +861,7 @@ export default function App() {
       console.warn('localStorage error', e);
     }
 
-    // 1. Sync to Cloud Firestore (authoritative, awaited so AdminPanel knows status)
+    // Sync directly to Cloud Firestore (authoritative, awaited so AdminPanel knows status)
     const firestoreOk = await saveGlobalConfigToFirestore(
       latestOwnerConfigRef.current,
       newModules,
@@ -948,44 +871,14 @@ export default function App() {
       return false;
     });
 
-    // 2. Sync to Server backend store.json using Bearer session token (best-effort backup)
-    try {
-      await apiFetch('/api/admin/modules', {
-        method: 'POST',
-        headers: getAdminAuthHeaders(),
-        body: JSON.stringify({
-          modules: newModules,
-          updatedAt: timestamp,
-        }),
-      });
-    } catch {
-      // ignore server backup error
-    }
-
     return firestoreOk;
   };
 
   const handleResetDefaults = async () => {
     const timestamp = Math.max(Date.now(), lastUpdatedAtRef.current + 1);
     lastLocalConfigSaveAtRef.current = Date.now();
-    const safeDefaultOwner = sanitizeOwnerConfigForPublicSync(normalizeSecureOwnerConfig(DEFAULT_OWNER));
-    let nextMods = INITIAL_MODULES;
-    let nextOwner = safeDefaultOwner;
-
-    try {
-      const res = await apiFetch('/api/admin/reset', {
-        method: 'POST',
-        headers: getAdminAuthHeaders(),
-        body: JSON.stringify({ updatedAt: timestamp }),
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        nextOwner = sanitizeOwnerConfigForPublicSync(normalizeSecureOwnerConfig(data.ownerConfig));
-        nextMods = data.modules || INITIAL_MODULES;
-      }
-    } catch {
-      // fallback to defaults above
-    }
+    const nextOwner = sanitizeOwnerConfigForPublicSync(normalizeSecureOwnerConfig(DEFAULT_OWNER));
+    const nextMods = INITIAL_MODULES;
 
     latestOwnerConfigRef.current = nextOwner;
     latestModulesRef.current = nextMods;

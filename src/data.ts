@@ -63,7 +63,7 @@ export const DEFAULT_OWNER: OwnerConfig = {
   "avatarUrl": "https://i.ibb.co/ns3LTFwp/Picsart-26-02-28-11-29-26-443.jpg",
   "bio": "Creator and maintainer of this platform. Dedicated to providing the best learning experience for students.",
   "ownerId": "owner",
-  "ownerPasswordHash": "31dec9bebe328a6d72977033bd8d00a85d85c8d53e29018357b0a073f7d4a1ba"
+  "ownerPasswordHash": "316769e08b458885f45f95cabfb7d0099b51211d39bf5515dcaa477c4bf84280"
 };
 
 export const DEFAULT_USER: UserConfig = {

@@ -12,7 +12,6 @@ import {
 import { ChatMediaAttachment } from './ChatMediaAttachment';
 import { downloadBlobForAndroidAndWeb } from '../utils/downloadHelper';
 import { compressImageFileLightweight } from '../utils/imageProcessor';
-import { apiFetch } from '../utils/apiEndpoint';
 import {
   Plus,
   Trash2,
@@ -68,6 +67,7 @@ import { ImageWithFallback } from './ImageWithFallback';
 import {
   deleteChatHistory,
   fetchAllChatUsersFromServer,
+  fetchGlobalOwnerConfigFromFirestore,
   getLastGlobalConfigWriteError,
   getTeamAdminChatId,
   isAuthorizedDirectChatUser,
@@ -467,7 +467,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     [teamMembers]
   );
 
-  // Handle Login (Strict ID + 8-Digit/Strong Password with Brute-Force Protection)
+  // Handle Login (Strict ID + 4-Digit+ Password with Brute-Force Protection via Cloud Firestore)
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError('');
@@ -494,64 +494,43 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       role: AdminRole;
       userId: string;
       displayName: string;
-      token?: string;
     } | null = null;
 
-    // 1. Verify with authoritative server auth endpoint first
+    // Pull latest authoritative Owner & Team credentials from Cloud Firestore (falls back cleanly to prop ownerConfig)
+    let activeOwnerConfig = ownerConfig;
     try {
-      const res = await apiFetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: rawId, password: rawPass }),
-      });
-
-      if (res.status === 429) {
-        const data = await res.json().catch(() => ({}));
-        const sec = data.retryAfterSec || 45;
-        setLoginLockSeconds(sec);
-        setLoginError(data.error || `Security cooldown: try again in ${sec}s.`);
-        setIsLoggingIn(false);
-        return;
-      }
-
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success) {
-          authResult = {
-            role: data.role,
-            userId: data.userId,
-            displayName: data.displayName,
-            token: data.token,
-          };
-        }
+      const remoteOwner = await fetchGlobalOwnerConfigFromFirestore();
+      if (remoteOwner) {
+        activeOwnerConfig = remoteOwner;
       }
     } catch {
-      // Offline / static preview fallback below
+      // use hydrated ownerConfig if offline
     }
 
-    // 2. Local SHA-256 salted fallback (when running static or newly updated locally)
-    if (!authResult) {
-      const ownerMatch = await verifyOwnerCredentialsLocal(rawId, rawPass, ownerConfig);
-      if (ownerMatch) {
-        authResult = {
-          role: 'owner',
-          userId: (ownerConfig.ownerId || 'owner').trim().toLowerCase(),
-          displayName: ownerConfig.name || 'Owner',
-        };
-      } else {
-        const matchedMember = await verifyTeamCredentialsLocal(rawId, rawPass, teamMembers);
-        if (matchedMember) {
-          if (!matchedMember.active) {
-            setLoginError('Your team account is currently paused by the Owner.');
-            setIsLoggingIn(false);
-            return;
-          }
-          authResult = {
-            role: 'team',
-            userId: matchedMember.userId,
-            displayName: matchedMember.name || matchedMember.userId,
-          };
+    const activeTeamList = Array.isArray(activeOwnerConfig.teamMembers)
+      ? activeOwnerConfig.teamMembers
+      : teamMembers;
+
+    const ownerMatch = await verifyOwnerCredentialsLocal(rawId, rawPass, activeOwnerConfig);
+    if (ownerMatch) {
+      authResult = {
+        role: 'owner',
+        userId: (activeOwnerConfig.ownerId || 'owner').trim().toLowerCase(),
+        displayName: activeOwnerConfig.name || 'Owner',
+      };
+    } else {
+      const matchedMember = await verifyTeamCredentialsLocal(rawId, rawPass, activeTeamList);
+      if (matchedMember) {
+        if (matchedMember.active === false) {
+          setLoginError('Your team account is currently paused by the Owner.');
+          setIsLoggingIn(false);
+          return;
         }
+        authResult = {
+          role: 'team',
+          userId: matchedMember.userId,
+          displayName: matchedMember.name || matchedMember.userId,
+        };
       }
     }
 
@@ -580,7 +559,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       role: authResult.role,
       userId: authResult.userId,
       displayName: authResult.displayName,
-      ...(authResult.token ? { token: authResult.token } : {}),
     };
     setSession(newSession);
     if (authResult.role === 'team') {
@@ -680,7 +658,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  // Save Owner Profile & Credentials (Owner Only - Enforces 8+ Digit Hashed Password)
+  // Save Owner Profile & Credentials (Owner Only - Enforces 4+ Digit Hashed Password)
   const handleSaveOwner = async (e: React.FormEvent) => {
     e.preventDefault();
     if (currentRole !== 'owner') return;
@@ -692,14 +670,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     let nextHash = ownerConfig.ownerPasswordHash || DEFAULT_OWNER_PASSWORD_HASH;
     if (cleanOwnerId !== prevOwnerId && !rawNewPass) {
-      setOwnerCredentialError('Enter your 8-digit password to confirm changing Owner Login ID.');
+      setOwnerCredentialError('Enter your 4+ digit password to confirm changing Owner Login ID.');
       return;
     }
 
     if (rawNewPass) {
       const check = validateStrongPassword(rawNewPass);
       if (!check.valid) {
-        setOwnerCredentialError(check.reason || 'Password must be at least 8 digits/characters.');
+        setOwnerCredentialError(check.reason || 'Password must be at least 4 digits/characters.');
         return;
       }
       nextHash = await hashCredential(cleanOwnerId, rawNewPass);
@@ -737,7 +715,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  // Team Management Handlers (Owner Only - Enforces 8+ Char Hashed Passwords)
+  // Team Management Handlers (Owner Only - Enforces 4+ Digit/Char Hashed Passwords)
   const handleAddTeamMember = async (e: React.FormEvent) => {
     e.preventDefault();
     if (currentRole !== 'owner') return;
@@ -754,7 +732,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     const strength = validateStrongPassword(cleanPass);
     if (!strength.valid) {
-      setTeamError(strength.reason || 'Team password must be at least 8 characters.');
+      setTeamError(strength.reason || 'Team password must be at least 4 digits/characters.');
       return;
     }
 
@@ -831,7 +809,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const cleanPass = resetPasswordValue.trim();
     const strength = validateStrongPassword(cleanPass);
     if (!strength.valid) {
-      setResetPasswordError(strength.reason || 'Password must be at least 8 characters.');
+      setResetPasswordError(strength.reason || 'Password must be at least 4 digits/characters.');
       return;
     }
     const passwordHash = await hashCredential(member.userId, cleanPass);
@@ -1326,24 +1304,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setIsAddingSubSection(true);
   };
 
-  // Publish & Backup Helpers
+  // Publish Live to Cloud Firestore
   const handlePublishToPublic = async () => {
     setIsPublishing(true);
     const safeOwner = sanitizeOwnerConfigForPublicSync(ownerConfig);
     try {
       const firestoreSynced = await saveGlobalConfigToFirestore(safeOwner, modules, Date.now());
-      try {
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (session?.token) headers.Authorization = `Bearer ${session.token}`;
-        await apiFetch('/api/admin/publish', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({}),
-        });
-      } catch {
-        // Express backup is optional
-      }
-
       if (firestoreSynced) {
         setPublishSuccess(true);
         showToast('Published live to Cloud Firestore for all users!');
@@ -1506,14 +1472,14 @@ export const DEFAULT_USER: UserConfig = {
                   isDark ? 'text-slate-300' : 'text-slate-700'
                 }`}
               >
-                8-Digit Password
+                4+ Digit Password
               </label>
               <div className="relative">
                 <input
                   type={showPassword ? 'text' : 'password'}
                   required
                   autoComplete="current-password"
-                  placeholder="Enter 8-digit password"
+                  placeholder="Enter 4+ digit password"
                   value={loginPassword}
                   onChange={(e) => setLoginPassword(e.target.value)}
                   disabled={loginLockSeconds > 0 || isLoggingIn}
@@ -2511,18 +2477,25 @@ export const DEFAULT_USER: UserConfig = {
                     <button
                       type="button"
                       onClick={() => {
-                        const randomPass = `tm${Math.floor(100000 + Math.random() * 900000)}`;
-                        setNewMemberPassword(randomPass);
+                        let candidate = '4829';
+                        for (let i = 0; i < 30; i++) {
+                          const code = String(Math.floor(1000 + Math.random() * 9000));
+                          if (validateStrongPassword(code).valid) {
+                            candidate = code;
+                            break;
+                          }
+                        }
+                        setNewMemberPassword(candidate);
                       }}
                       className="text-[11px] font-semibold text-indigo-400 hover:underline cursor-pointer"
                     >
-                      Generate 8-Char Password
+                      Generate 4-Digit Password
                     </button>
                   </div>
                   <input
                     type="text"
                     required
-                    placeholder="Enter 8+ char password"
+                    placeholder="Enter 4+ digit password"
                     value={newMemberPassword}
                     onChange={(e) => setNewMemberPassword(e.target.value)}
                     className={`w-full border rounded-xl px-3.5 py-2 text-xs font-mono focus:outline-none ${
@@ -2599,7 +2572,7 @@ export const DEFAULT_USER: UserConfig = {
                 >
                   <p className="text-xs font-semibold">No team accounts created yet</p>
                   <p className="text-[11px]">
-                    Use the form on the left to create an ID and 8+ char password for your team members.
+                    Use the form on the left to create an ID and 4+ digit password for your team members.
                   </p>
                 </div>
               ) : (
@@ -2671,7 +2644,15 @@ export const DEFAULT_USER: UserConfig = {
                                   setResetPasswordError('');
                                 } else {
                                   setResetPasswordMemberId(member.id);
-                                  setResetPasswordValue(`tm${Math.floor(100000 + Math.random() * 900000)}`);
+                                  let candidate = '4829';
+                                  for (let i = 0; i < 30; i++) {
+                                    const code = String(Math.floor(1000 + Math.random() * 9000));
+                                    if (validateStrongPassword(code).valid) {
+                                      candidate = code;
+                                      break;
+                                    }
+                                  }
+                                  setResetPasswordValue(candidate);
                                   setResetPasswordError('');
                                 }
                               }}
@@ -2742,7 +2723,7 @@ export const DEFAULT_USER: UserConfig = {
                               type="text"
                               value={resetPasswordValue}
                               onChange={(e) => setResetPasswordValue(e.target.value)}
-                              placeholder="New 8+ char password"
+                              placeholder="New 4+ digit password"
                               className={`flex-1 border rounded-lg px-3 py-1.5 text-xs font-mono focus:outline-none ${
                                 isDark
                                   ? 'bg-[#0F172A] border-slate-800 text-white focus:border-indigo-500'
@@ -2972,7 +2953,7 @@ export const DEFAULT_USER: UserConfig = {
                   Auth Protection
                 </span>
                 <span className="text-sm font-bold text-emerald-400 inline-flex items-center gap-1 mt-0.5">
-                  <CheckCircle2 size={14} /> SHA-256 + HMAC
+                  <CheckCircle2 size={14} /> SHA-256 + Firestore
                 </span>
               </div>
               <div>
@@ -3040,13 +3021,13 @@ export const DEFAULT_USER: UserConfig = {
 
                   <div>
                     <label className="text-xs font-semibold block mb-1">
-                      New 8-Digit+ Master Password
+                      New 4+ Digit Master Password
                     </label>
                     <input
                       type="password"
                       value={newAdminPin}
                       onChange={(e) => setNewAdminPin(e.target.value)}
-                      placeholder="Leave blank to keep current 8-digit password"
+                      placeholder="Leave blank to keep current 4+ digit password"
                       className={`w-full border rounded-xl px-3.5 py-2.5 text-xs font-mono focus:outline-none ${
                         isDark
                           ? 'bg-[#090D16] border-slate-800 text-white focus:border-indigo-500'

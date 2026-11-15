@@ -24,6 +24,7 @@ import {
 import firebaseConfig from '../firebase-applet-config.json';
 import { ChatMessage, ChatUserProfile, UserConfig } from './types';
 import {
+  normalizeSecureOwnerConfig,
   sanitizeDisplayText,
   sanitizeOwnerConfigForPublicSync,
 } from './utils/security';
@@ -625,6 +626,26 @@ export async function fetchTeamMembersFromFirestore(): Promise<any[]> {
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, 'config/global');
     return [];
+  }
+}
+
+/**
+ * Fetches latest normalized OwnerConfig directly from Cloud Firestore (/config/global)
+ * so Owner & Team Admin logins verify strictly against live Firebase data.
+ */
+export async function fetchGlobalOwnerConfigFromFirestore() {
+  try {
+    const snap = await getDoc(doc(db, 'config', 'global'));
+    if (snap.exists()) {
+      const data = snap.data() as any;
+      if (data?.ownerConfig) {
+        return normalizeSecureOwnerConfig(data.ownerConfig);
+      }
+    }
+    return null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, 'config/global');
+    return null;
   }
 }
 

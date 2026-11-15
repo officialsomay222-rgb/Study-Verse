@@ -11,9 +11,9 @@ const PORT = 3000;
 
 const CREDENTIAL_SALT = "studyverse-owner-sec-v2";
 const DEFAULT_OWNER_ID = "owner";
-// Salted SHA-256 hex digest for username "owner" + 8-digit Owner Password
+// Salted SHA-256 hex digest for username "owner" + 4-digit Owner Password "8055"
 const DEFAULT_OWNER_PASSWORD_HASH =
-  "31dec9bebe328a6d72977033bd8d00a85d85c8d53e29018357b0a073f7d4a1ba";
+  "316769e08b458885f45f95cabfb7d0099b51211d39bf5515dcaa477c4bf84280";
 
 // Persistent HMAC signing key across server restarts & Vercel serverless cold starts
 const SESSION_HMAC_SECRET =
@@ -2748,7 +2748,7 @@ app.post("/api/auth/login", (req, res) => {
   recordIpFailure(req);
   return res.status(401).json({
     success: false,
-    error: "Invalid Username or 8-digit Password.",
+    error: "Invalid Username or 4+ digit Password.",
   });
 });
 
@@ -2786,7 +2786,7 @@ app.post("/api/auth/super-profile", (req, res) => {
   recordIpFailure(req);
   return res.status(401).json({
     success: false,
-    error: "Incorrect Owner Username or 8-digit Password.",
+    error: "Incorrect Owner Username or 4+ digit Password.",
   });
 });
 

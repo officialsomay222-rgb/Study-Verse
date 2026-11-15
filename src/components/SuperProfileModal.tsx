@@ -32,11 +32,11 @@ import {
 } from '../utils/security';
 import {
   CURRENT_PROFILE_SYNC_VERSION,
+  fetchGlobalOwnerConfigFromFirestore,
   fetchTeamMembersFromFirestore,
   getTeamAdminChatId,
   syncChatUserProfile,
 } from '../firebase';
-import { apiFetch } from '../utils/apiEndpoint';
 
 interface SuperProfileModalProps {
   isOpen: boolean;
@@ -146,42 +146,16 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
     const rawPass = password.trim();
 
     if (!rawUser || !rawPass) {
-      setError('Enter both Owner Username ("owner") and 8-digit Password.');
+      setError('Enter both Owner Username ("owner") and 4+ digit Password.');
       return;
     }
 
     setIsVerifying(true);
     let verified = false;
-    let sessionToken: string | undefined;
 
     try {
-      const res = await apiFetch('/api/auth/super-profile', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: rawUser, password: rawPass }),
-      });
-
-      if (res.status === 429) {
-        const data = await res.json().catch(() => ({}));
-        const sec = data.retryAfterSec || 45;
-        setLockSeconds(sec);
-        setError(data.error || `Too many failed attempts. Wait ${sec}s.`);
-        setIsVerifying(false);
-        return;
-      }
-
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success) {
-          verified = true;
-          sessionToken = data.token;
-        }
-      } else if (res.status === 401) {
-        const localOk = await verifyOwnerCredentialsLocal(rawUser, rawPass, ownerConfig);
-        verified = localOk;
-      } else {
-        verified = await verifyOwnerCredentialsLocal(rawUser, rawPass, ownerConfig);
-      }
+      const latestOwner = (await fetchGlobalOwnerConfigFromFirestore()) || ownerConfig;
+      verified = await verifyOwnerCredentialsLocal(rawUser, rawPass, latestOwner);
     } catch {
       verified = await verifyOwnerCredentialsLocal(rawUser, rawPass, ownerConfig);
     }
@@ -210,7 +184,6 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
       activated: true,
       username: rawUser,
       activatedAt: Date.now(),
-      ...(sessionToken ? { token: sessionToken } : {}),
     };
 
     onActivate(nextState);
@@ -388,7 +361,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                 {mode === 'owner'
                   ? isActivated
                     ? 'SHA-256 verified Owner access active on device'
-                    : 'One-time Owner verification (8-digit protected)'
+                    : 'One-time Owner verification (4-digit protected)'
                   : isTeamChatActive
                   ? 'One-time Admin verification active for Owner chat'
                   : 'One-time Admin ID login to message the Owner'}
@@ -503,7 +476,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                     : 'bg-indigo-50 border-indigo-200 text-indigo-800'
                 }`}
               >
-                Enter your Owner username (<strong>{ownerConfig.ownerId || 'owner'}</strong>) &amp; 8-digit Password <strong>once</strong> to unlock Private 1-on-1 Direct Chat on this device.
+                Enter your Owner username (<strong>{ownerConfig.ownerId || 'owner'}</strong>) &amp; 4+ digit Password <strong>once</strong> to unlock Private 1-on-1 Direct Chat on this device.
               </div>
 
               {lockSeconds > 0 && (
@@ -554,7 +527,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                     isDark ? 'text-gray-400' : 'text-gray-600'
                   }`}
                 >
-                  8-Digit Owner Password
+                  4+ Digit Owner Password
                 </label>
                 <div className="relative">
                   <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">
@@ -563,7 +536,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                   <input
                     type={showPassword ? 'text' : 'password'}
                     autoComplete="current-password"
-                    placeholder="Enter 8-digit password"
+                    placeholder="Enter 4+ digit password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     disabled={lockSeconds > 0 || isVerifying}

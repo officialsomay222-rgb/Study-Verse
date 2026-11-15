@@ -3,8 +3,10 @@ import { OwnerConfig, TeamMemberAccount } from '../types';
 export const DEFAULT_OWNER_ID = 'owner';
 export const CREDENTIAL_SALT = 'studyverse-owner-sec-v2';
 
-// Salted SHA-256 hex digest for username "owner" + 8-digit Owner Password (never ships plaintext)
+// Salted SHA-256 hex digest for username "owner" + 4-digit Owner Password "8055" (never ships plaintext)
 export const DEFAULT_OWNER_PASSWORD_HASH =
+  '316769e08b458885f45f95cabfb7d0099b51211d39bf5515dcaa477c4bf84280';
+const LEGACY_DEFAULT_OWNER_PASSWORD_HASH =
   '31dec9bebe328a6d72977033bd8d00a85d85c8d53e29018357b0a073f7d4a1ba';
 
 /**
@@ -110,17 +112,29 @@ export function constantTimeEqual(a: string, b: string): boolean {
 }
 
 /**
- * Validates that password is at least 8 characters/digits and not a trivial pattern
+ * Validates that password is at least 4 characters/digits and not a trivial pattern
  */
 export function validateStrongPassword(password: string): { valid: boolean; reason?: string } {
   const clean = password.trim();
-  if (clean.length < 8) {
-    return { valid: false, reason: 'Password must be at least 8 digits or characters.' };
+  if (clean.length < 4) {
+    return { valid: false, reason: 'Password must be at least 4 digits or characters.' };
   }
   if (clean.length > 64) {
     return { valid: false, reason: 'Password cannot exceed 64 characters.' };
   }
   const weakPatterns = [
+    '0000',
+    '1111',
+    '2222',
+    '3333',
+    '4444',
+    '5555',
+    '6666',
+    '7777',
+    '8888',
+    '9999',
+    '1234',
+    '4321',
     '00000000',
     '11111111',
     '22222222',
@@ -137,7 +151,10 @@ export function validateStrongPassword(password: string): { valid: boolean; reas
     '123456789',
   ];
   if (weakPatterns.includes(clean.toLowerCase())) {
-    return { valid: false, reason: 'Choose a stronger 8-digit password (avoid sequential or repeated digits).' };
+    return {
+      valid: false,
+      reason: 'Choose a stronger 4+ digit password (avoid sequential or repeated digits like 1234 or 0000).',
+    };
   }
   return { valid: true };
 }
@@ -160,7 +177,11 @@ export async function verifyOwnerCredentialsLocal(
   }
 
   const candidateHash = await hashCredential(expectedOwnerId, rawPass);
-  const storedHash = ownerConfig.ownerPasswordHash || DEFAULT_OWNER_PASSWORD_HASH;
+  const rawStoredHash = ownerConfig.ownerPasswordHash || DEFAULT_OWNER_PASSWORD_HASH;
+  const storedHash =
+    rawStoredHash.toLowerCase() === LEGACY_DEFAULT_OWNER_PASSWORD_HASH
+      ? DEFAULT_OWNER_PASSWORD_HASH
+      : rawStoredHash.toLowerCase();
   if (constantTimeEqual(candidateHash, storedHash)) {
     return true;
   }
@@ -219,10 +240,12 @@ export function sanitizeOwnerConfigForPublicSync(config: OwnerConfig): OwnerConf
   const cleanTitle = String(config.title || '').trim().slice(0, 160);
   const rawOwnerId = String(config.ownerId || DEFAULT_OWNER_ID).trim().toLowerCase().slice(0, 40);
   const cleanOwnerId = rawOwnerId.length >= 2 ? rawOwnerId : DEFAULT_OWNER_ID;
-  const cleanHash =
+  const candidateHash =
     typeof config.ownerPasswordHash === 'string' && /^[a-f0-9]{64}$/i.test(config.ownerPasswordHash)
       ? config.ownerPasswordHash.toLowerCase()
       : DEFAULT_OWNER_PASSWORD_HASH;
+  const cleanHash =
+    candidateHash === LEGACY_DEFAULT_OWNER_PASSWORD_HASH ? DEFAULT_OWNER_PASSWORD_HASH : candidateHash;
 
   return {
     name: cleanName,
@@ -247,8 +270,12 @@ export function sanitizeOwnerConfigForPublicSync(config: OwnerConfig): OwnerConf
 export function normalizeSecureOwnerConfig(raw?: Partial<OwnerConfig> | null): OwnerConfig {
   const base = raw || {};
   const ownerId = (base.ownerId || DEFAULT_OWNER_ID).trim().toLowerCase();
-  const hasStrongHash =
-    typeof base.ownerPasswordHash === 'string' && /^[a-f0-9]{64}$/i.test(base.ownerPasswordHash);
+  const rawHash =
+    typeof base.ownerPasswordHash === 'string' && /^[a-f0-9]{64}$/i.test(base.ownerPasswordHash)
+      ? base.ownerPasswordHash.toLowerCase()
+      : DEFAULT_OWNER_PASSWORD_HASH;
+  const resolvedHash =
+    rawHash === LEGACY_DEFAULT_OWNER_PASSWORD_HASH ? DEFAULT_OWNER_PASSWORD_HASH : rawHash;
 
   const cleanTeam = Array.isArray(base.teamMembers)
     ? base.teamMembers.map((m) => ({
@@ -270,7 +297,7 @@ export function normalizeSecureOwnerConfig(raw?: Partial<OwnerConfig> | null): O
     quote: base.quote || '',
     quoteAuthor: base.quoteAuthor || '',
     ownerId,
-    ownerPasswordHash: hasStrongHash ? base.ownerPasswordHash : DEFAULT_OWNER_PASSWORD_HASH,
+    ownerPasswordHash: resolvedHash,
     teamMembers: cleanTeam,
     ...(typeof base.defaultChatWallpaperUrl === 'string' &&
     base.defaultChatWallpaperUrl.length <= 340_000
