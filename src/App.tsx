@@ -75,30 +75,71 @@ const normalizeModulesForDirectChat = (list: AppModule[]): AppModule[] =>
   });
 
 export default function App() {
-  // Theme state
-  const [themeId, setThemeId] = useState<ThemeId>(() => {
-    const savedId = localStorage.getItem('app_theme_id') as ThemeId | null;
-    if (savedId && THEME_OPTIONS.some(t => t.id === savedId)) {
-      return savedId;
+  const getSystemThemeId = (): ThemeId => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return 'liquid-dark';
     }
-    const savedDark = localStorage.getItem('app_theme');
-    if (savedDark !== null) {
-      try {
-        return JSON.parse(savedDark) ? 'liquid-dark' : 'liquid-light';
-      } catch {
-        return 'liquid-dark';
-      }
+    if (window.matchMedia('(prefers-color-scheme: light)').matches) {
+      return 'liquid-light';
+    }
+    if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      return 'liquid-dark';
     }
     return 'liquid-dark';
+  };
+
+  // Theme Mode ('auto' tracks phone's system light/dark theme live; 'manual' uses user-chosen theme)
+  const [themeMode, setThemeMode] = useState<'auto' | 'manual'>(() => {
+    try {
+      const savedMode = localStorage.getItem('app_theme_mode');
+      return savedMode === 'manual' ? 'manual' : 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
+
+  // Theme state (Supports 6 Liquid Glass Themes + Auto Phone Light/Dark Detection)
+  const [themeId, setThemeId] = useState<ThemeId>(() => {
+    try {
+      const savedMode = localStorage.getItem('app_theme_mode');
+      if (savedMode === 'manual') {
+        const savedId = localStorage.getItem('app_theme_id') as ThemeId | null;
+        if (savedId && THEME_OPTIONS.some(t => t.id === savedId)) {
+          return savedId;
+        }
+        const savedDark = localStorage.getItem('app_theme');
+        if (savedDark !== null) {
+          return JSON.parse(savedDark) ? 'liquid-dark' : 'liquid-light';
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return getSystemThemeId();
   });
 
   const isDark = themeId !== 'liquid-light';
   const currentTheme = THEME_OPTIONS.find(t => t.id === themeId) || THEME_OPTIONS[0];
 
   const handleSelectTheme = (id: ThemeId) => {
+    setThemeMode('manual');
     setThemeId(id);
-    localStorage.setItem('app_theme_id', id);
-    localStorage.setItem('app_theme', JSON.stringify(id !== 'liquid-light'));
+    try {
+      localStorage.setItem('app_theme_mode', 'manual');
+      localStorage.setItem('app_theme_id', id);
+      localStorage.setItem('app_theme', JSON.stringify(id !== 'liquid-light'));
+    } catch {}
+  };
+
+  const handleEnableAutoTheme = () => {
+    const sysId = getSystemThemeId();
+    setThemeMode('auto');
+    setThemeId(sysId);
+    try {
+      localStorage.setItem('app_theme_mode', 'auto');
+      localStorage.setItem('app_theme_id', sysId);
+      localStorage.setItem('app_theme', JSON.stringify(sysId !== 'liquid-light'));
+    } catch {}
   };
 
   const handleCycleTheme = () => {
@@ -106,6 +147,52 @@ export default function App() {
     const nextIndex = (currentIndex + 1) % THEME_OPTIONS.length;
     handleSelectTheme(THEME_OPTIONS[nextIndex].id);
   };
+
+  // Live listener: automatically switch app between White (liquid-light) & Black (liquid-dark) when phone system theme changes
+  useEffect(() => {
+    if (themeMode !== 'auto' || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+
+    const syncToPhoneTheme = () => {
+      const nextSysTheme = getSystemThemeId();
+      setThemeId((prev) => (prev === nextSysTheme ? prev : nextSysTheme));
+    };
+
+    syncToPhoneTheme();
+
+    const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+    const lightQuery = window.matchMedia('(prefers-color-scheme: light)');
+
+    if (typeof darkQuery.addEventListener === 'function') {
+      darkQuery.addEventListener('change', syncToPhoneTheme);
+      lightQuery.addEventListener('change', syncToPhoneTheme);
+    } else {
+      // Fallback for older Android WebViews
+      darkQuery.addListener?.(syncToPhoneTheme);
+      lightQuery.addListener?.(syncToPhoneTheme);
+    }
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState !== 'hidden') {
+        syncToPhoneTheme();
+      }
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus, { passive: true });
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    return () => {
+      if (typeof darkQuery.removeEventListener === 'function') {
+        darkQuery.removeEventListener('change', syncToPhoneTheme);
+        lightQuery.removeEventListener('change', syncToPhoneTheme);
+      } else {
+        darkQuery.removeListener?.(syncToPhoneTheme);
+        lightQuery.removeListener?.(syncToPhoneTheme);
+      }
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [themeMode]);
 
   // Active tab & modal states
   const [activeTab, setActiveTab] = useState<'home' | 'owner' | 'profile'>('home');
@@ -688,8 +775,10 @@ export default function App() {
     try {
       localStorage.setItem('app_theme', JSON.stringify(isDark));
       localStorage.setItem('app_theme_id', themeId);
+      localStorage.setItem('app_theme_mode', themeMode);
     } catch {}
     document.documentElement.setAttribute('data-theme', themeId);
+    document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
     if (isDark) {
       document.documentElement.classList.add('dark');
     } else {
@@ -709,7 +798,17 @@ export default function App() {
         : '#070913';
     document.documentElement.style.backgroundColor = themeCanvasBg;
     document.body.style.backgroundColor = themeCanvasBg;
-  }, [isDark, themeId]);
+
+    const themeColorMeta = document.querySelector('meta[name="theme-color"]:not([media])') as HTMLMetaElement | null;
+    if (themeColorMeta) {
+      themeColorMeta.content = themeCanvasBg;
+    } else {
+      const meta = document.createElement('meta');
+      meta.name = 'theme-color';
+      meta.content = themeCanvasBg;
+      document.head.appendChild(meta);
+    }
+  }, [isDark, themeId, themeMode]);
 
   useEffect(() => {
     try {
@@ -1161,6 +1260,8 @@ export default function App() {
               user={user}
               isDark={isDark}
               themeId={themeId}
+              themeMode={themeMode}
+              onEnableAutoTheme={handleEnableAutoTheme}
               isUltraLite={Boolean(glassSettings.lowEndPerformanceMode)}
               glassSettings={glassSettings}
               onUpdateGlassSettings={setGlassSettings}

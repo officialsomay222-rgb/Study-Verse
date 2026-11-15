@@ -10,6 +10,8 @@ interface ProfileTabProps {
   user: UserConfig;
   isDark: boolean;
   themeId: ThemeId;
+  themeMode?: 'auto' | 'manual';
+  onEnableAutoTheme?: () => void;
   isUltraLite?: boolean;
   glassSettings?: GlassSettings;
   onUpdateGlassSettings?: (settings: GlassSettings) => void;
@@ -29,6 +31,8 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   user,
   isDark,
   themeId,
+  themeMode = 'auto',
+  onEnableAutoTheme,
   isUltraLite = false,
   glassSettings,
   onUpdateGlassSettings,
@@ -137,6 +141,56 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
             {THEME_OPTIONS.length} THEMES
           </span>
         </div>
+
+        {onEnableAutoTheme && (
+          <button
+            type="button"
+            onClick={() => {
+              onEnableAutoTheme();
+              if (typeof window !== 'undefined' && 'navigator' in window && navigator.vibrate) {
+                navigator.vibrate(10);
+              }
+            }}
+            className={`w-full p-3.5 rounded-[1.5rem] flex items-center justify-between gap-3 text-left transition-all spring-interactive liquid-glass-surface liquid-specular-rim cursor-pointer ${
+              themeMode === 'auto'
+                ? isDark
+                  ? 'bg-gradient-to-r from-indigo-500/20 to-cyan-500/15 border-2 border-indigo-400/90 text-white shadow-[0_10px_28px_rgba(99,102,241,0.28)]'
+                  : 'bg-white/95 border-2 border-indigo-500 text-slate-900 shadow-[0_10px_28px_rgba(99,102,241,0.18)]'
+                : isDark
+                ? 'bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.14] text-slate-200'
+                : 'bg-white/85 hover:bg-white border border-slate-200 text-slate-800'
+            }`}
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                  themeMode === 'auto'
+                    ? 'bg-indigo-500 text-white shadow-sm'
+                    : isDark
+                    ? 'bg-white/10 text-indigo-300'
+                    : 'bg-indigo-50 text-indigo-600'
+                }`}
+              >
+                <Smartphone size={18} />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-bold tracking-tight">
+                  Match Phone Theme (Auto)
+                </div>
+                <div className={`text-[11px] truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  {themeMode === 'auto'
+                    ? `Active · Synced with phone (${isDark ? 'Dark' : 'Light / White'})`
+                    : 'Automatically switch Light/Dark with your phone'}
+                </div>
+              </div>
+            </div>
+            {themeMode === 'auto' && (
+              <div className="w-6 h-6 rounded-full bg-gradient-to-r from-indigo-500 to-cyan-500 text-white flex items-center justify-center shrink-0 shadow-sm">
+                <Check size={14} strokeWidth={3} />
+              </div>
+            )}
+          </button>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {THEME_OPTIONS.map((theme) => {

@@ -3,12 +3,38 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=0, interactive-widget=overlays-content" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#F0F4F8" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#070913" media="(prefers-color-scheme: dark)" />
     <title>Owner Official Portal</title>
     <meta name="description" content="Premium application hub for Owner_Official" />
     <meta property="og:title" content="Owner Official Portal" />
     <meta property="og:description" content="Premium application hub for Owner_Official" />
     <script>
       (function() {
+        try {
+          var mode = localStorage.getItem('app_theme_mode');
+          var savedId = localStorage.getItem('app_theme_id');
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var prefersLight = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
+          var isDark = mode === 'manual' && savedId
+            ? savedId !== 'liquid-light'
+            : prefersLight
+              ? false
+              : prefersDark
+                ? true
+                : true;
+          if (isDark) {
+            document.documentElement.classList.add('dark');
+            document.documentElement.style.backgroundColor = '#070913';
+            document.documentElement.style.colorScheme = 'dark';
+          } else {
+            document.documentElement.classList.remove('dark');
+            document.documentElement.style.backgroundColor = '#F0F4F8';
+            document.documentElement.style.colorScheme = 'light';
+          }
+        } catch (e) {}
+
         try {
           const androidRules = {
             "default": {

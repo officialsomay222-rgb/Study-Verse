@@ -30,6 +30,13 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+@media (prefers-color-scheme: light) {
+  html:not(.dark),
+  html:not(.dark) body {
+    background-color: #F0F4F8;
+  }
+}
+
 @theme {
   --animate-shimmer: shimmer 2s infinite;
 
