@@ -1,16 +1,20 @@
 import React, { memo, useEffect, useRef, useState } from 'react';
 import {
+  Check,
+  Download,
   Eye,
   FileText,
   Image as ImageIcon,
   Loader2,
   Maximize2,
   RotateCw,
+  Share2,
   X,
 } from 'lucide-react';
 import { ChatMessage } from '../types';
 import {
   createObjectUrlForMediaRecord,
+  downloadChatMedia,
   fetchAndVerifyMediaBlob,
   formatFileSize,
   getCachedMediaSync,
@@ -19,6 +23,12 @@ import {
   resolveMediaFromIndexedDB,
   StoredChatMedia,
 } from '../utils/chatMediaStorage';
+import {
+  canShareMediaFiles,
+  dataUrlToBlob,
+  isAndroidWebView,
+  shareBlobViaSystemSheet,
+} from '../utils/downloadHelper';
 
 interface ChatMediaAttachmentProps {
   msg: ChatMessage;
@@ -50,6 +60,9 @@ const ChatMediaAttachmentInner: React.FC<ChatMediaAttachmentProps> = ({
   const [isLoading, setIsLoading] = useState<boolean>(
     Boolean((msg.mediaId || msg.mediaUrl) && !getCachedMediaSync(msg.mediaId) && !isValidImageSrc(msg.mediaUrl))
   );
+  const [isDownloading, setIsDownloading] = useState(false);
+  const [downloadDone, setDownloadDone] = useState(false);
+  const [downloadError, setDownloadError] = useState(false);
   const [isPreparingPreview, setIsPreparingPreview] = useState(false);
   const [isLightboxOpen, setIsLightboxOpen] = useState(false);
   const [pdfPreviewBlobUrl, setPdfPreviewBlobUrl] = useState<string | null>(null);
@@ -59,6 +72,7 @@ const ChatMediaAttachmentInner: React.FC<ChatMediaAttachmentProps> = ({
   const recoveredObjectUrlRef = useRef<string | null>(null);
   const onMediaLoadedRef = useRef<(() => void) | undefined>(onMediaLoaded);
   const notifiedKeyRef = useRef<string>('');
+  const canShareFiles = canShareMediaFiles();
 
   useEffect(() => {
     onMediaLoadedRef.current = onMediaLoaded;
@@ -77,6 +91,7 @@ const ChatMediaAttachmentInner: React.FC<ChatMediaAttachmentProps> = ({
     setImageBroken(false);
     setIsRecovering(false);
     setIsImageDecoded(false);
+    setDownloadError(false);
     if (recoveredObjectUrlRef.current) {
       URL.revokeObjectURL(recoveredObjectUrlRef.current);
       recoveredObjectUrlRef.current = null;
@@ -239,9 +254,10 @@ const ChatMediaAttachmentInner: React.FC<ChatMediaAttachmentProps> = ({
     ['TXT', 'CSV', 'JSON', 'XML', 'MD'].includes(extBadge) ||
     effectiveMime.toLowerCase().startsWith('text/') ||
     effectiveMime.toLowerCase().includes('json');
-  const hasViewableSource = Boolean(
+  const hasDownloadableSource = Boolean(
     resolved?.blob ||
       resolved?.dataUrl ||
+      resolved?.previewDataUrl ||
       msg.mediaId ||
       msg.mediaUrl
   );
@@ -254,15 +270,147 @@ const ChatMediaAttachmentInner: React.FC<ChatMediaAttachmentProps> = ({
     msg.text === `📎 ${effectiveName}` ||
     msg.text.startsWith('📎 ');
 
+  const getSyncReadyBlob = (): Blob | null => {
+    if (resolved?.blob instanceof Blob && resolved.blob.size > 0) {
+      return resolved.blob;
+    }
+    const inline =
+      resolved?.dataUrl ||
+      resolved?.previewDataUrl ||
+      msg.mediaUrl ||
+      (effectiveSrc.startsWith('data:') ? effectiveSrc : '');
+    if (inline && inline.startsWith('data:')) {
+      return dataUrlToBlob(inline, isPdf ? 'application/pdf' : effectiveMime);
+    }
+    return null;
+  };
+
+  const handleTriggerDownload = async (e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    if (!hasDownloadableSource || isDownloading) return;
+    setIsDownloading(true);
+    setDownloadDone(false);
+    setDownloadError(false);
+
+    try {
+      const inlineData =
+        resolved?.dataUrl || resolved?.previewDataUrl || msg.mediaUrl || undefined;
+      const syncBlob = getSyncReadyBlob();
+
+      // In Android WebView when share sheet is supported and no native bridge intercepted download,
+      // direct anchor download works for Chrome & bridges; also try Web Share fallback if anchor fails.
+      const ok = await downloadChatMedia({
+        mediaId: msg.mediaId,
+        chatId,
+        blob: syncBlob || resolved?.blob,
+        dataUrl: inlineData,
+        fileName: effectiveName,
+        mimeType: isPdf ? 'application/pdf' : effectiveMime,
+      });
+
+      if (!ok && canShareFiles) {
+        const fetched = await fetchAndVerifyMediaBlob({
+          mediaId: msg.mediaId,
+          chatId,
+          blob: syncBlob || resolved?.blob,
+          dataUrl: inlineData,
+          fileName: effectiveName,
+          mimeType: isPdf ? 'application/pdf' : effectiveMime,
+        });
+        if (fetched) {
+          const shareRes = await shareBlobViaSystemSheet(fetched, effectiveName);
+          if (shareRes === 'shared') {
+            setDownloadDone(true);
+            window.setTimeout(() => setDownloadDone(false), 2400);
+            return;
+          }
+        }
+      }
+
+      if (ok) {
+        setDownloadDone(true);
+        window.setTimeout(() => setDownloadDone(false), 2400);
+      } else {
+        setDownloadError(true);
+        window.setTimeout(() => setDownloadError(false), 2800);
+      }
+    } catch {
+      setDownloadError(true);
+      window.setTimeout(() => setDownloadError(false), 2800);
+    } finally {
+      setIsDownloading(false);
+    }
+  };
+
+  // Dedicated Gallery / Share Sheet action for mobile & Android WebView users
+  const handleSaveToGalleryOrShare = async (e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    if (!hasDownloadableSource || isDownloading) return;
+    setIsDownloading(true);
+    setDownloadDone(false);
+    setDownloadError(false);
+    try {
+      const inlineData =
+        resolved?.dataUrl || resolved?.previewDataUrl || msg.mediaUrl || undefined;
+      const syncBlob = getSyncReadyBlob();
+      const targetBlob =
+        syncBlob ||
+        (await fetchAndVerifyMediaBlob({
+          mediaId: msg.mediaId,
+          chatId,
+          blob: resolved?.blob,
+          dataUrl: inlineData,
+          fileName: effectiveName,
+          mimeType: isPdf ? 'application/pdf' : effectiveMime,
+        }));
+
+      if (!targetBlob) {
+        setDownloadError(true);
+        window.setTimeout(() => setDownloadError(false), 2800);
+        return;
+      }
+
+      if (canShareFiles) {
+        const shareStatus = await shareBlobViaSystemSheet(targetBlob, effectiveName);
+        if (shareStatus === 'shared') {
+          setDownloadDone(true);
+          window.setTimeout(() => setDownloadDone(false), 2400);
+          return;
+        }
+        if (shareStatus === 'cancelled') {
+          return;
+        }
+      }
+
+      const fallbackOk = await downloadChatMedia({
+        mediaId: msg.mediaId,
+        chatId,
+        blob: targetBlob,
+        dataUrl: inlineData,
+        fileName: effectiveName,
+        mimeType: isPdf ? 'application/pdf' : effectiveMime,
+      });
+      if (fallbackOk) {
+        setDownloadDone(true);
+        window.setTimeout(() => setDownloadDone(false), 2400);
+      } else {
+        setDownloadError(true);
+        window.setTimeout(() => setDownloadError(false), 2800);
+      }
+    } finally {
+      setIsDownloading(false);
+    }
+  };
+
   const handleOpenDocumentPreview = async () => {
-    if (!hasViewableSource || isPreparingPreview) return;
+    if (!hasDownloadableSource || isPreparingPreview) return;
     setIsPreparingPreview(true);
     try {
       const verifiedBlob = await fetchAndVerifyMediaBlob({
         mediaId: msg.mediaId,
         chatId,
         blob: resolved?.blob,
-        dataUrl: resolved?.dataUrl || msg.mediaUrl,
+        dataUrl: resolved?.dataUrl || resolved?.previewDataUrl || msg.mediaUrl,
         fileName: effectiveName,
         mimeType: isPdf ? 'application/pdf' : effectiveMime,
       });
@@ -294,7 +442,7 @@ const ChatMediaAttachmentInner: React.FC<ChatMediaAttachmentProps> = ({
         mediaId: msg.mediaId,
         chatId,
         blob: resolved?.blob,
-        dataUrl: resolved?.dataUrl || msg.mediaUrl,
+        dataUrl: resolved?.dataUrl || resolved?.previewDataUrl || msg.mediaUrl,
         fileName: effectiveName,
         mimeType: effectiveMime,
       });
@@ -335,7 +483,7 @@ const ChatMediaAttachmentInner: React.FC<ChatMediaAttachmentProps> = ({
   if (isLoading && !effectiveSrc && effectiveType !== 'file') {
     return (
       <div
-        className={`w-[220px] sm:w-[260px] h-[168px] sm:h-[196px] rounded-2xl border flex flex-col items-center justify-center gap-2 text-xs select-none ${
+        className={`w-[220px] sm:w-[260px] h-[168px] sm:h-[196px] rounded-2xl border flex flex-col items-center justify-center gap-2 text-xs ${
           isDefaultCaption ? '' : 'mb-2'
         } ${
           isMine
@@ -352,10 +500,7 @@ const ChatMediaAttachmentInner: React.FC<ChatMediaAttachmentProps> = ({
   }
 
   return (
-    <div
-      className={`select-none ${isDefaultCaption ? '' : 'mb-2'}`}
-      onContextMenu={(e) => e.preventDefault()}
-    >
+    <div className={isDefaultCaption ? '' : 'mb-2'}>
       {effectiveType === 'image' && effectiveSrc && !imageBroken && (
         <div className="relative group w-[220px] sm:w-[260px] h-[168px] sm:h-[196px] overflow-hidden rounded-2xl border border-white/15 bg-black/25">
           {!isImageDecoded && (
@@ -369,8 +514,6 @@ const ChatMediaAttachmentInner: React.FC<ChatMediaAttachmentProps> = ({
             loading="eager"
             decoding="async"
             referrerPolicy="no-referrer"
-            draggable={false}
-            onContextMenu={(e) => e.preventDefault()}
             onLoad={() => {
               setImageBroken(false);
               setIsImageDecoded(true);
@@ -380,19 +523,43 @@ const ChatMediaAttachmentInner: React.FC<ChatMediaAttachmentProps> = ({
               void handleRecoverMediaStream(false);
             }}
             onClick={() => setIsLightboxOpen(true)}
-            className={`w-full h-full object-cover cursor-pointer transition-opacity duration-150 select-none ${
+            className={`w-full h-full object-cover cursor-pointer transition-opacity duration-150 ${
               isImageDecoded ? 'opacity-100' : 'opacity-0'
             }`}
           />
-          <button
-            type="button"
-            onClick={() => setIsLightboxOpen(true)}
-            title="View full image"
-            aria-label="View full image"
-            className="absolute bottom-2 right-2 w-8 h-8 rounded-full bg-black/75 hover:bg-black/90 text-white flex items-center justify-center cursor-pointer"
-          >
-            <Maximize2 size={13} />
-          </button>
+          <div className="absolute bottom-2 right-2 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setIsLightboxOpen(true)}
+              title="View full image"
+              aria-label="View full image"
+              className="w-8 h-8 rounded-full bg-black/75 hover:bg-black/90 text-white flex items-center justify-center cursor-pointer"
+            >
+              <Maximize2 size={13} />
+            </button>
+            <button
+              type="button"
+              onClick={(e) =>
+                void (isAndroidWebView() && canShareFiles
+                  ? handleSaveToGalleryOrShare(e)
+                  : handleTriggerDownload(e))
+              }
+              disabled={isDownloading}
+              title={downloadError ? 'Tap to retry download' : 'Download to device / gallery'}
+              aria-label="Download image"
+              className={`w-8 h-8 rounded-full text-white flex items-center justify-center cursor-pointer disabled:opacity-60 ${
+                downloadError ? 'bg-rose-600/90 hover:bg-rose-600' : 'bg-black/75 hover:bg-black/90'
+              }`}
+            >
+              {isDownloading ? (
+                <Loader2 size={13} className="animate-spin" />
+              ) : downloadDone ? (
+                <Check size={13} className="text-emerald-400" />
+              ) : (
+                <Download size={13} />
+              )}
+            </button>
+          </div>
         </div>
       )}
 
@@ -441,6 +608,23 @@ const ChatMediaAttachmentInner: React.FC<ChatMediaAttachmentProps> = ({
               <RotateCw size={11} className={isRecovering ? 'animate-spin' : ''} />
               <span>Retry</span>
             </button>
+            {hasDownloadableSource && (
+              <button
+                type="button"
+                onClick={(e) => void handleTriggerDownload(e)}
+                disabled={isDownloading}
+                className={`h-7 px-2.5 rounded-full text-[10.5px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                  downloadDone
+                    ? 'bg-emerald-500/25 text-emerald-300'
+                    : isMine
+                    ? 'bg-white/20 hover:bg-white/30 text-white'
+                    : 'bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-400'
+                }`}
+              >
+                {isDownloading ? <Loader2 size={11} className="animate-spin" /> : <Download size={11} />}
+                <span>{downloadDone ? 'Saved' : downloadError ? 'Retry' : 'Save'}</span>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -479,37 +663,72 @@ const ChatMediaAttachmentInner: React.FC<ChatMediaAttachmentProps> = ({
             </div>
           </div>
 
-          {hasViewableSource && (isPdf || isTextPreviewable) && (
-            <button
-              type="button"
-              onClick={() => void handleOpenDocumentPreview()}
-              disabled={isPreparingPreview}
-              title="View in app"
-              className={`h-7 px-2.5 rounded-lg text-[10.5px] font-bold flex items-center gap-1 shrink-0 cursor-pointer transition-colors disabled:opacity-60 ${
-                isMine
-                  ? 'bg-white/15 hover:bg-white/25 text-white'
-                  : isDark
-                  ? 'bg-white/10 hover:bg-white/20 text-indigo-300'
-                  : 'bg-white hover:bg-gray-200 text-indigo-700 border border-gray-200'
-              }`}
-            >
-              {isPreparingPreview ? (
-                <Loader2 size={12} className="animate-spin" />
-              ) : (
-                <Eye size={12} />
+          {hasDownloadableSource && (
+            <div className="flex items-center gap-1 shrink-0">
+              {(isPdf || isTextPreviewable) && (
+                <button
+                  type="button"
+                  onClick={() => void handleOpenDocumentPreview()}
+                  disabled={isPreparingPreview}
+                  title="View document"
+                  className={`h-7 px-2.5 rounded-lg text-[10.5px] font-bold flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-60 ${
+                    isMine
+                      ? 'bg-white/15 hover:bg-white/25 text-white'
+                      : isDark
+                      ? 'bg-white/10 hover:bg-white/20 text-indigo-300'
+                      : 'bg-white hover:bg-gray-200 text-indigo-700 border border-gray-200'
+                  }`}
+                >
+                  {isPreparingPreview ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <Eye size={12} />
+                  )}
+                  <span>{isPreparingPreview ? 'Opening' : 'View'}</span>
+                </button>
               )}
-              <span>{isPreparingPreview ? 'Opening' : 'View'}</span>
-            </button>
+              <button
+                type="button"
+                onClick={(e) => void handleTriggerDownload(e)}
+                disabled={isDownloading}
+                title="Download file"
+                className={`h-7 px-2.5 rounded-lg text-[10.5px] font-bold flex items-center gap-1 shrink-0 cursor-pointer transition-colors disabled:opacity-60 ${
+                  downloadDone
+                    ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40'
+                    : downloadError
+                    ? 'bg-rose-500/25 text-rose-300 border border-rose-400/40'
+                    : isMine
+                    ? 'bg-white/20 hover:bg-white/30 text-white'
+                    : 'bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-400'
+                }`}
+              >
+                {isDownloading ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : downloadDone ? (
+                  <Check size={12} className="text-emerald-300" />
+                ) : (
+                  <Download size={12} />
+                )}
+                <span>
+                  {isDownloading
+                    ? 'Saving'
+                    : downloadDone
+                    ? 'Saved'
+                    : downloadError
+                    ? 'Retry'
+                    : 'Save'}
+                </span>
+              </button>
+            </div>
           )}
         </div>
       )}
 
-      {/* Fullscreen Image Lightbox (View-only, non-downloadable) */}
+      {/* Fullscreen Image Lightbox with Save / Share to Gallery & Download */}
       {isLightboxOpen && effectiveType === 'image' && effectiveSrc && (
         <div
           onClick={() => setIsLightboxOpen(false)}
-          onContextMenu={(e) => e.preventDefault()}
-          className="fixed inset-0 z-[120] bg-black/90 backdrop-blur-xl flex flex-col items-center justify-center p-4 animate-in fade-in duration-150 select-none"
+          className="fixed inset-0 z-[120] bg-black/90 backdrop-blur-xl flex flex-col items-center justify-center p-4 animate-in fade-in duration-150"
         >
           <div className="w-full max-w-4xl flex items-center justify-between gap-3 mb-3 px-2">
             <div className="min-w-0 text-white">
@@ -519,37 +738,70 @@ const ChatMediaAttachmentInner: React.FC<ChatMediaAttachmentProps> = ({
               </p>
               {effectiveSize > 0 && (
                 <p className="text-[10px] text-gray-300 tabular-nums">
-                  {formatFileSize(effectiveSize)} · View Only
+                  {formatFileSize(effectiveSize)}
                 </p>
               )}
             </div>
-            <button
-              type="button"
-              onClick={() => setIsLightboxOpen(false)}
-              aria-label="Close image preview"
-              className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0 cursor-pointer"
-            >
-              <X size={17} />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {canShareFiles && (
+                <button
+                  type="button"
+                  onClick={(e) => void handleSaveToGalleryOrShare(e)}
+                  disabled={isDownloading}
+                  className="min-h-[36px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {isDownloading ? <Loader2 size={13} className="animate-spin" /> : <Share2 size={13} />}
+                  <span>Save to Gallery</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={(e) => void handleTriggerDownload(e)}
+                disabled={isDownloading}
+                className="min-h-[36px] px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {isDownloading ? (
+                  <Loader2 size={13} className="animate-spin" />
+                ) : downloadDone ? (
+                  <Check size={13} className="text-emerald-300" />
+                ) : (
+                  <Download size={13} />
+                )}
+                <span>
+                  {isDownloading
+                    ? 'Saving...'
+                    : downloadDone
+                    ? 'Saved'
+                    : downloadError
+                    ? 'Retry'
+                    : 'Download'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsLightboxOpen(false)}
+                aria-label="Close image preview"
+                className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
+              >
+                <X size={17} />
+              </button>
+            </div>
           </div>
           <img
             src={effectiveSrc}
             alt={effectiveName}
             referrerPolicy="no-referrer"
-            draggable={false}
-            onContextMenu={(e) => e.preventDefault()}
             onClick={(e) => e.stopPropagation()}
-            className="max-h-[80dvh] max-w-full rounded-2xl object-contain shadow-2xl select-none"
+            className="max-h-[80dvh] max-w-full rounded-2xl object-contain shadow-2xl"
           />
         </div>
       )}
 
-      {/* Fullscreen In-App PDF Viewer Modal (View-only, toolbar hidden) */}
+      {/* Fullscreen In-App PDF Viewer Modal */}
       {pdfPreviewBlobUrl && (
         <div
           onClick={() => setPdfPreviewBlobUrl(null)}
-          onContextMenu={(e) => e.preventDefault()}
-          className="fixed inset-0 z-[120] bg-black/90 backdrop-blur-xl flex flex-col items-center justify-center p-3 sm:p-5 animate-in fade-in duration-150 select-none"
+          className="fixed inset-0 z-[120] bg-black/90 backdrop-blur-xl flex flex-col items-center justify-center p-3 sm:p-5 animate-in fade-in duration-150"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -562,21 +814,43 @@ const ChatMediaAttachmentInner: React.FC<ChatMediaAttachmentProps> = ({
               </p>
               {effectiveSize > 0 && (
                 <p className="text-[10px] text-gray-300 tabular-nums">
-                  PDF · {formatFileSize(effectiveSize)} · View Only
+                  PDF · {formatFileSize(effectiveSize)}
                 </p>
               )}
             </div>
-            <button
-              type="button"
-              onClick={() => setPdfPreviewBlobUrl(null)}
-              aria-label="Close PDF preview"
-              className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0 cursor-pointer"
-            >
-              <X size={17} />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {canShareFiles && (
+                <button
+                  type="button"
+                  onClick={(e) => void handleSaveToGalleryOrShare(e)}
+                  disabled={isDownloading}
+                  className="min-h-[36px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {isDownloading ? <Loader2 size={13} className="animate-spin" /> : <Share2 size={13} />}
+                  <span>Share</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={(e) => void handleTriggerDownload(e)}
+                disabled={isDownloading}
+                className="min-h-[36px] px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {isDownloading ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+                <span>{isDownloading ? 'Saving...' : downloadDone ? 'Saved' : 'Download'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPdfPreviewBlobUrl(null)}
+                aria-label="Close PDF preview"
+                className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
+              >
+                <X size={17} />
+              </button>
+            </div>
           </div>
           <iframe
-            src={`${pdfPreviewBlobUrl}#toolbar=0&navpanes=0`}
+            src={pdfPreviewBlobUrl}
             title={effectiveName}
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-4xl h-[78dvh] rounded-2xl bg-white border border-white/20 shadow-2xl"
@@ -584,7 +858,7 @@ const ChatMediaAttachmentInner: React.FC<ChatMediaAttachmentProps> = ({
         </div>
       )}
 
-      {/* Fullscreen In-App Text Document Viewer Modal (View-only) */}
+      {/* Fullscreen In-App Text Document Viewer Modal */}
       {textPreviewContent !== null && (
         <div
           onClick={() => setTextPreviewContent(null)}
@@ -600,21 +874,32 @@ const ChatMediaAttachmentInner: React.FC<ChatMediaAttachmentProps> = ({
                 <span className="truncate">{effectiveName}</span>
               </p>
               <p className="text-[10px] text-gray-300 tabular-nums">
-                {extBadge} · View Only
+                {extBadge}{effectiveSize > 0 ? ` · ${formatFileSize(effectiveSize)}` : ''}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setTextPreviewContent(null)}
-              aria-label="Close document preview"
-              className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0 cursor-pointer"
-            >
-              <X size={17} />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={(e) => void handleTriggerDownload(e)}
+                disabled={isDownloading}
+                className="min-h-[36px] px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {isDownloading ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+                <span>{isDownloading ? 'Saving...' : downloadDone ? 'Saved' : 'Download'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTextPreviewContent(null)}
+                aria-label="Close document preview"
+                className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
+              >
+                <X size={17} />
+              </button>
+            </div>
           </div>
           <pre
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-3xl h-[75dvh] overflow-auto rounded-2xl bg-[#0B1022] text-gray-100 p-4 text-xs font-mono whitespace-pre-wrap break-words border border-white/15 shadow-2xl select-none"
+            className="w-full max-w-3xl h-[75dvh] overflow-auto rounded-2xl bg-[#0B1022] text-gray-100 p-4 text-xs font-mono whitespace-pre-wrap break-words border border-white/15 shadow-2xl"
           >
             {textPreviewContent}
           </pre>

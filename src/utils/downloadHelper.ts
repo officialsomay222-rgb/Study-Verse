@@ -96,11 +96,17 @@ function triggerAnchorDownload(href: string, fileName: string): void {
   const link = document.createElement('a');
   link.href = href;
   link.download = fileName || 'download';
+  link.rel = 'noopener noreferrer';
   link.setAttribute('data-bypass-android-relay', 'true');
   link.style.display = 'none';
   document.body.appendChild(link);
   link.click();
-  document.body.removeChild(link);
+  // Defer anchor removal so mobile browsers & Android WebViews never abort the click dispatch
+  window.setTimeout(() => {
+    if (link.parentNode) {
+      link.parentNode.removeChild(link);
+    }
+  }, 1800);
 }
 
 function inferMimeFromFilename(fileName: string, blobType: string): string {
@@ -112,38 +118,151 @@ function inferMimeFromFilename(fileName: string, blobType: string): string {
   if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
   if (ext === 'webp') return 'image/webp';
   if (ext === 'gif') return 'image/gif';
+  if (ext === 'bmp') return 'image/bmp';
   if (ext === 'json') return 'application/json';
   if (ext === 'txt') return 'text/plain';
   return cleanType || 'application/octet-stream';
 }
 
 function ensureFilenameExtension(fileName: string, mimeType: string): string {
-  const clean = (fileName || '').trim() || 'download';
+  const clean = (fileName || '').trim().replace(/[\\/:*?"<>|]/g, '_') || 'download';
+  const m = mimeType.toLowerCase();
   const lastDot = clean.lastIndexOf('.');
+  const base = lastDot > 0 ? clean.slice(0, lastDot) : clean;
+  const existingExt = lastDot > 0 ? clean.slice(lastDot + 1).toLowerCase() : '';
+
+  // Ensure image extension matches real MIME so Android Gallery / MediaStore indexes it cleanly
+  if (m === 'image/jpeg' || m === 'image/jpg') {
+    if (existingExt === 'jpg' || existingExt === 'jpeg') return clean;
+    return `${base}.jpg`;
+  }
+  if (m === 'image/png') {
+    return existingExt === 'png' ? clean : `${base}.png`;
+  }
+  if (m === 'image/webp') {
+    return existingExt === 'webp' ? clean : `${base}.webp`;
+  }
+  if (m === 'image/gif') {
+    return existingExt === 'gif' ? clean : `${base}.gif`;
+  }
+  if (m.includes('pdf')) {
+    return existingExt === 'pdf' ? clean : `${base}.pdf`;
+  }
+
   if (lastDot > 0 && lastDot < clean.length - 1) {
     return clean;
   }
-  const m = mimeType.toLowerCase();
-  if (m.includes('pdf')) return `${clean}.pdf`;
-  if (m === 'image/png') return `${clean}.png`;
-  if (m === 'image/jpeg' || m === 'image/jpg') return `${clean}.jpg`;
-  if (m === 'image/webp') return `${clean}.webp`;
-  if (m === 'image/gif') return `${clean}.gif`;
-  if (m.startsWith('image/')) return `${clean}.png`;
+  if (m.startsWith('image/')) return `${clean}.jpg`;
   if (m === 'application/json') return `${clean}.json`;
   if (m.startsWith('text/plain')) return `${clean}.txt`;
   return clean;
 }
 
+function tryNativeAndroidBridgeDownload(
+  dataUrl: string,
+  safeName: string,
+  mimeType: string
+): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as unknown as {
+    AndroidApp?: Record<string, unknown>;
+    AndroidInterface?: Record<string, unknown>;
+  };
+  const bridges = [w.AndroidApp, w.AndroidInterface];
+  const base64Only = dataUrl.includes(',') ? dataUrl.split(',')[1] || '' : dataUrl;
+
+  for (const bridge of bridges) {
+    if (!bridge || typeof bridge !== 'object') continue;
+    try {
+      if (typeof bridge.saveFile === 'function') {
+        (bridge.saveFile as (a: string, b: string, c: string) => void)(
+          dataUrl,
+          safeName,
+          mimeType
+        );
+        return true;
+      }
+      if (typeof bridge.downloadBase64 === 'function') {
+        (bridge.downloadBase64 as (a: string, b: string, c: string) => void)(
+          base64Only,
+          safeName,
+          mimeType
+        );
+        return true;
+      }
+      if (typeof bridge.saveImage === 'function' && mimeType.startsWith('image/')) {
+        (bridge.saveImage as (a: string, b: string) => void)(dataUrl, safeName);
+        return true;
+      }
+      if (typeof bridge.downloadFile === 'function') {
+        (bridge.downloadFile as (a: string, b: string, c: string) => void)(
+          dataUrl,
+          safeName,
+          mimeType
+        );
+        return true;
+      }
+    } catch {
+      // fall through to browser download
+    }
+  }
+  return false;
+}
+
+export function canShareMediaFiles(): boolean {
+  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+    return false;
+  }
+  if (typeof navigator.canShare !== 'function') {
+    return false;
+  }
+  try {
+    const probe = new File(['x'], 'probe.jpg', { type: 'image/jpeg' });
+    return navigator.canShare({ files: [probe] });
+  } catch {
+    return false;
+  }
+}
+
+export async function shareBlobViaSystemSheet(
+  blob: Blob,
+  fileName: string
+): Promise<'shared' | 'cancelled' | 'unsupported'> {
+  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function' || !blob || blob.size <= 0) {
+    return 'unsupported';
+  }
+  const rawName = (fileName || 'attachment').trim() || 'attachment';
+  const mimeType = inferMimeFromFilename(rawName, blob.type);
+  const safeName = ensureFilenameExtension(rawName, mimeType);
+  const file = new File([blob], safeName, { type: mimeType });
+
+  try {
+    if (typeof navigator.canShare === 'function' && !navigator.canShare({ files: [file] })) {
+      return 'unsupported';
+    }
+    await navigator.share({
+      files: [file],
+      title: safeName,
+    });
+    return 'shared';
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return 'cancelled';
+    }
+    return 'unsupported';
+  }
+}
+
 /**
- * Pure client-side download helper for Web & Android WebView (0 Express relay calls).
+ * Triggers direct download immediately (synchronous on Web/Mobile Chrome when Blob is ready,
+ * with Android WebView & Web Share compatibility).
  */
 export async function downloadBlobForAndroidAndWeb(
   blob: Blob,
   fileName: string,
-  _options?: { directServerUrl?: string }
-): Promise<void> {
-  if (typeof window === 'undefined' || !blob || blob.size <= 0) return;
+  options?: { directServerUrl?: string; inlineDataUrl?: string }
+): Promise<boolean> {
+  if (typeof window === 'undefined' || !blob || blob.size <= 0) return false;
 
   const rawName = (fileName || 'download').trim() || 'download';
   const mimeType = inferMimeFromFilename(rawName, blob.type);
@@ -155,9 +274,12 @@ export async function downloadBlobForAndroidAndWeb(
     mimeType.toLowerCase().includes('pdf') ||
     safeName.toLowerCase().endsWith('.pdf');
 
-  if (isAndroidWebView() && typedBlob.size <= 8 * 1024 * 1024) {
+  if (isAndroidWebView() && typedBlob.size <= 4 * 1024 * 1024) {
     try {
-      let dataUrl = await blobToDataUrl(typedBlob);
+      let dataUrl =
+        options?.inlineDataUrl && options.inlineDataUrl.startsWith('data:')
+          ? options.inlineDataUrl
+          : await blobToDataUrl(typedBlob);
       if (isPdf && !dataUrl.startsWith('data:application/pdf')) {
         const commaIdx = dataUrl.indexOf(',');
         const payload = commaIdx !== -1 ? dataUrl.slice(commaIdx + 1) : '';
@@ -166,17 +288,21 @@ export async function downloadBlobForAndroidAndWeb(
         }
       }
       if (dataUrl && dataUrl !== 'data:,') {
+        if (tryNativeAndroidBridgeDownload(dataUrl, safeName, mimeType)) {
+          return true;
+        }
         triggerAnchorDownload(dataUrl, safeName);
-        return;
+        return true;
       }
     } catch {
-      // fall through to blob URL
+      // fall through to blob URL / Share fallback
     }
   }
 
   const blobUrl = URL.createObjectURL(typedBlob);
   triggerAnchorDownload(blobUrl, safeName);
-  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+  return true;
 }
 
 /**

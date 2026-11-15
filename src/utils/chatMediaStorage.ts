@@ -576,7 +576,8 @@ export async function isValidMediaBlob(
 
     if (isImage && !mime.includes('svg')) {
       const probed = await probeMimeFromMagicBytes(blob);
-      if (!probed.startsWith('image/')) {
+      const declaredImageType = (blob.type || mime || '').toLowerCase();
+      if (!probed.startsWith('image/') && !declaredImageType.startsWith('image/')) {
         return false;
       }
     }
@@ -688,8 +689,8 @@ export async function downloadChatMedia(
       },
   legacyFileName?: string,
   legacyMimeType = 'application/octet-stream'
-): Promise<void> {
-  if (typeof window === 'undefined') return;
+): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
 
   const opts =
     typeof optionsOrSrc === 'string'
@@ -708,6 +709,22 @@ export async function downloadChatMedia(
       ? 'application/pdf'
       : opts.mimeType || 'application/octet-stream';
 
+  // Fast synchronous Blob resolution FIRST so mobile browsers keep the click user-gesture token
+  if (opts.blob instanceof Blob && opts.blob.size > 0) {
+    return downloadBlobForAndroidAndWeb(opts.blob, safeName, {
+      inlineDataUrl: opts.dataUrl?.startsWith('data:') ? opts.dataUrl : undefined,
+    });
+  }
+
+  if (opts.dataUrl && opts.dataUrl.startsWith('data:')) {
+    const quickBlob = dataUrlToBlob(opts.dataUrl, safeMime);
+    if (quickBlob && quickBlob.size > 0) {
+      return downloadBlobForAndroidAndWeb(quickBlob, safeName, {
+        inlineDataUrl: opts.dataUrl,
+      });
+    }
+  }
+
   const verifiedBlob = await fetchAndVerifyMediaBlob({
     mediaId: opts.mediaId,
     chatId: opts.chatId,
@@ -718,8 +735,11 @@ export async function downloadChatMedia(
   });
 
   if (verifiedBlob) {
-    await downloadBlobForAndroidAndWeb(verifiedBlob, safeName);
+    return downloadBlobForAndroidAndWeb(verifiedBlob, safeName, {
+      inlineDataUrl: opts.dataUrl?.startsWith('data:') ? opts.dataUrl : undefined,
+    });
   }
+  return false;
 }
 
 async function createCompressedImagePreviewFromFile(
