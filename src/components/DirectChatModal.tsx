@@ -28,6 +28,8 @@ import {
   FolderOpen,
   Palette,
   RotateCcw,
+  RotateCw,
+  Users,
 } from 'lucide-react';
 import {
   AppModule,
@@ -39,10 +41,8 @@ import {
   UserConfig,
 } from '../types';
 import {
-  AUTHORIZED_DIRECT_CHAT_USER_ID,
   deleteChatHistory,
   fetchAllChatUsersFromServer,
-  fetchChatUsersFromServerApi,
   getCachedChatMessagesSync,
   getOrCreateDeviceUserId,
   getTeamAdminChatId,
@@ -68,6 +68,7 @@ import {
   getChatStorageQuotaInfo,
   getFileExtensionBadge,
   isMediaEnabledForUser,
+  isValidImageSrc,
   prepareAndStoreChatMedia,
   StoredChatMedia,
   waitForMediaUploadReady,
@@ -83,7 +84,6 @@ interface DirectChatModalProps {
   isSuperProfile: boolean;
   superProfileToken?: string;
   teamChatAccess?: TeamChatAccessState | null;
-  serverAuthExpired?: boolean;
   chatUsers: ChatUserProfile[];
   myChatStatus?: ChatUserProfile | null;
   glassSettings?: GlassSettings;
@@ -260,7 +260,6 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   isSuperProfile,
   superProfileToken,
   teamChatAccess = null,
-  serverAuthExpired: serverAuthExpiredProp = false,
   chatUsers,
   myChatStatus,
   glassSettings,
@@ -295,19 +294,11 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   );
   const canUseDirectChat = isSuperProfile || isAuthorizedMember;
   const isLowEnd = Boolean(glassSettings?.lowEndPerformanceMode);
-  const [selectedUserId, setSelectedUserId] = useState<string | null>(() =>
-    isSuperProfile ? AUTHORIZED_DIRECT_CHAT_USER_ID : null
-  );
+  const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [chatViewMode, setChatViewMode] = useState<'chats' | 'console'>('chats');
   const [showThreadTelemetry, setShowThreadTelemetry] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>(() =>
-    getCachedChatMessagesSync(
-      isSuperProfile
-        ? AUTHORIZED_DIRECT_CHAT_USER_ID
-        : isAuthorizedMember
-        ? myUserId
-        : null
-    )
+    getCachedChatMessagesSync(isAuthorizedMember ? myUserId : null)
   );
   const [isLoadingMessages, setIsLoadingMessages] = useState<boolean>(false);
   const [visibleMessageLimit, setVisibleMessageLimit] = useState<number>(200);
@@ -315,7 +306,6 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   const [isSending, setIsSending] = useState(false);
   const [sendError, setSendError] = useState('');
   const [isRefreshingUsers, setIsRefreshingUsers] = useState(false);
-  const [serverAuthExpired, setServerAuthExpired] = useState(false);
   const [syncNotice, setSyncNotice] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmDeleteChatId, setConfirmDeleteChatId] = useState<string | null>(null);
@@ -324,8 +314,10 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [stagedMedia, setStagedMedia] = useState<StoredChatMedia | null>(null);
   const [stagedImageBlobUrl, setStagedImageBlobUrl] = useState<string>('');
+  const [stagedPreviewError, setStagedPreviewError] = useState(false);
   const [isPreparingMedia, setIsPreparingMedia] = useState(false);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
+  const [showSwitchChatMenu, setShowSwitchChatMenu] = useState(false);
   const [storageQuotaInfo, setStorageQuotaInfo] = useState<ChatStorageQuotaInfo | null>(null);
   const [showWallpaperModal, setShowWallpaperModal] = useState(false);
   const [isSavingWallpaper, setIsSavingWallpaper] = useState(false);
@@ -338,6 +330,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   const documentInputRef = useRef<HTMLInputElement>(null);
   const wallpaperFileInputRef = useRef<HTMLInputElement>(null);
   const attachMenuRef = useRef<HTMLDivElement>(null);
+  const switchChatMenuRef = useRef<HTMLDivElement>(null);
   const composerBoxRef = useRef<HTMLDivElement>(null);
   const bottomSpacerRef = useRef<HTMLDivElement>(null);
   const lastBottomPaddingRef = useRef<number>(100);
@@ -535,7 +528,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     [activeTeamMembers]
   );
 
-  // Strict partner inbox list: u_mwezhuoi_khdot8 + active Listed Admins from Admin Panel
+  // Strict partner inbox list: active Listed Admins from Admin Panel only
   const authorizedUsersList = useMemo(() => {
     const byId = new Map<string, ChatUserProfile>();
     chatUsers
@@ -543,17 +536,6 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
       .forEach((u) => {
         byId.set(u.userId, u);
       });
-
-    if (!byId.has(AUTHORIZED_DIRECT_CHAT_USER_ID)) {
-      byId.set(AUTHORIZED_DIRECT_CHAT_USER_ID, {
-        userId: AUTHORIZED_DIRECT_CHAT_USER_ID,
-        name: `Member (${AUTHORIZED_DIRECT_CHAT_USER_ID.slice(-6)})`,
-        avatarUrl: '',
-        hasSetName: true,
-        createdAt: 1,
-        updatedAt: 1,
-      });
-    }
 
     activeTeamMembers.forEach((m) => {
       const chatId = getTeamAdminChatId(m.userId);
@@ -580,14 +562,14 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     });
   }, [chatUsers, activeTeamMembers]);
 
-  // Active chat room ID (Owner views selected partner; authorized Member or Listed Admin views their own thread)
+  // Active chat room ID (Owner views selected Listed Admin; verified Listed Admin views their own thread)
   const activeChatId = canUseDirectChat
     ? isSuperProfile
-      ? selectedUserId || authorizedUsersList[0]?.userId || AUTHORIZED_DIRECT_CHAT_USER_ID
+      ? selectedUserId
       : myUserId
     : null;
 
-  // Enable Send Image & Document option for authorized chat rooms (u_mwezhuoi_khdot8 & Listed Admins)
+  // Enable Send Image & Document option for Listed Admin chat rooms
   const isMediaEnabled = useMemo(
     () => isMediaEnabledForUser({ myUserId, activeChatId }),
     [myUserId, activeChatId]
@@ -620,33 +602,49 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     [authorizedUsersList]
   );
 
-  // Sync authorized members fresh from BOTH Firestore server and Express registry
+  // Sync authorized members fresh from Firestore (manual tap only to save Spark quota)
   const handleRefreshUsers = async (showFeedback = false) => {
     if (!isSuperProfile || isRefreshingUsers) return;
     setIsRefreshingUsers(true);
-    const [fsList, srvRes] = await Promise.all([
-      fetchAllChatUsersFromServer(authorizedAdminChatIds),
-      fetchChatUsersFromServerApi(superProfileToken),
-    ]);
-    setServerAuthExpired(srvRes.authExpired);
+    const fsList = await fetchAllChatUsersFromServer(authorizedAdminChatIds);
     if (onUsersSynced) {
-      onUsersSynced(fsList, srvRes.users, true);
+      onUsersSynced(fsList, undefined, true);
     }
     if (showFeedback) {
-      setSyncNotice('1-on-1 Firestore chats synced');
+      setSyncNotice('Firestore admin chats synced');
       setTimeout(() => setSyncNotice(''), 2500);
     }
     setIsRefreshingUsers(false);
   };
 
+  // Rotate directly to the next Listed Admin thread in 1 tap
+  const handleRotateChat = useCallback(() => {
+    if (!isSuperProfile || authorizedUsersList.length <= 1) return;
+    const currentIdx = authorizedUsersList.findIndex(
+      (u) => u.userId === (selectedChatUser?.userId || selectedUserId)
+    );
+    const nextIdx = currentIdx >= 0 ? (currentIdx + 1) % authorizedUsersList.length : 0;
+    const nextPartner = authorizedUsersList[nextIdx];
+    if (!nextPartner) return;
+    setConfirmDeleteChatId(null);
+    setShowThreadTelemetry(false);
+    setShowSwitchChatMenu(false);
+    setShowAttachMenu(false);
+    setChatViewMode('chats');
+    setSelectedUserId(nextPartner.userId);
+    setSyncNotice(`Switched to ${nextPartner.name}`);
+    window.setTimeout(() => setSyncNotice(''), 2000);
+  }, [isSuperProfile, authorizedUsersList, selectedChatUser?.userId, selectedUserId]);
+
   useEffect(() => {
     if (isOpen && isSuperProfile) {
       setChatViewMode('chats');
-      setSelectedUserId(AUTHORIZED_DIRECT_CHAT_USER_ID);
-      void handleRefreshUsers(false);
+      setSelectedUserId((prev) =>
+        prev && authorizedUsersList.some((u) => u.userId === prev) ? prev : null
+      );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, isSuperProfile, superProfileToken]);
+  }, [isOpen, isSuperProfile]);
 
   const handleCopyUserId = (idToCopy: string) => {
     navigator.clipboard?.writeText(idToCopy).then(() => {
@@ -689,7 +687,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
       setMessages([]);
     }
     if (isSuperProfile) {
-      setSelectedUserId(AUTHORIZED_DIRECT_CHAT_USER_ID);
+      setSelectedUserId(null);
       setShowThreadTelemetry(false);
       onUserDeleted?.(targetId);
       setSyncNotice('Chat history cleared');
@@ -716,18 +714,24 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   // Reset transient state when closed
   useEffect(() => {
     if (!isOpen) {
-      setSelectedUserId(isSuperProfile ? AUTHORIZED_DIRECT_CHAT_USER_ID : null);
+      setSelectedUserId(null);
       setSendError('');
       setShowThreadTelemetry(false);
       setConfirmDeleteChatId(null);
       setStagedMedia(null);
+      setStagedPreviewError(false);
+      setShowSwitchChatMenu(false);
       setShowWallpaperModal(false);
     }
-  }, [isOpen, isSuperProfile]);
+  }, [isOpen]);
 
   useEffect(() => {
     setStagedMedia(null);
+    setStagedPreviewError(false);
     setSendError('');
+    setConfirmDeleteChatId(null);
+    setShowAttachMenu(false);
+    setShowSwitchChatMenu(false);
     setVisibleMessageLimit(200);
     if (activeChatId) {
       const cached = getCachedChatMessagesSync(activeChatId);
@@ -853,11 +857,12 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   };
 
   useEffect(() => {
+    setStagedPreviewError(false);
     if (!stagedMedia || stagedMedia.mediaType !== 'image') {
       setStagedImageBlobUrl('');
       return;
     }
-    if (stagedMedia.previewDataUrl || stagedMedia.dataUrl) {
+    if (isValidImageSrc(stagedMedia.previewDataUrl) || isValidImageSrc(stagedMedia.dataUrl)) {
       setStagedImageBlobUrl('');
       return;
     }
@@ -1017,8 +1022,25 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   }, [showAttachMenu]);
 
   useEffect(() => {
+    if (!showSwitchChatMenu) return;
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (switchChatMenuRef.current && target && !switchChatMenuRef.current.contains(target)) {
+        setShowSwitchChatMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside, { passive: true });
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+    };
+  }, [showSwitchChatMenu]);
+
+  useEffect(() => {
     if (!isOpen) {
       setShowAttachMenu(false);
+      setShowSwitchChatMenu(false);
     }
   }, [isOpen]);
 
@@ -1074,11 +1096,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                 Access Restricted
               </h2>
               <p className={`text-xs leading-relaxed ${isDark ? 'text-gray-400' : 'text-gray-600'}`}>
-                Direct Chat is restricted to the Owner Profile, listed Admins (one-time verification), and member{' '}
-                <span className="font-mono font-bold text-indigo-400">
-                  {AUTHORIZED_DIRECT_CHAT_USER_ID}
-                </span>
-                .
+                Direct Chat is strictly restricted to the Owner Profile and active Listed Admins (one-time verification per device).
               </p>
             </div>
 
@@ -1463,7 +1481,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                 Private Firestore
               </p>
               <p className={`text-[11px] mt-0.5 truncate ${isDark ? 'text-gray-500' : 'text-gray-500'}`}>
-                Member + {activeTeamMembers.length} Listed Admin{activeTeamMembers.length === 1 ? '' : 's'}
+                {activeTeamMembers.length} Listed Admin{activeTeamMembers.length === 1 ? '' : 's'}
               </p>
             </div>
 
@@ -1499,27 +1517,16 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
             </div>
           </div>
 
-          {serverAuthExpired && onOpenSuperProfile && (
-            <div
-              className={`p-3.5 rounded-2xl border text-xs flex items-center justify-between gap-2 ${
-                isDark
-                  ? 'bg-amber-500/10 border-amber-400/25 text-amber-200'
-                  : 'bg-amber-50 border-amber-200 text-amber-900'
-              }`}
-            >
-              <span>Verify Super Profile to also pull server backup sync.</span>
-              <button
-                type="button"
-                onClick={onOpenSuperProfile}
-                className="min-h-[36px] px-3 rounded-xl bg-amber-500 text-black font-extrabold shrink-0 cursor-pointer"
-              >
-                Verify
-              </button>
-            </div>
-          )}
-
-          {/* Authorized Partner Cards */}
+          {/* Authorized Listed Admin Cards */}
           <div className="space-y-4">
+            {authorizedUsersList.length === 0 && (
+              <div className={`p-6 rounded-2xl border text-center space-y-1.5 ${cardBg}`}>
+                <p className="text-sm font-extrabold">No Active Listed Admins</p>
+                <p className={`text-xs ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
+                  Add Listed Admins in Admin Panel → Team so they can verify once and chat 1-on-1 with you here.
+                </p>
+              </div>
+            )}
             {authorizedUsersList.map((partner) => {
               const isSelfDevice = partner.userId === myUserId;
               const isListedAdmin = isTeamAdminChatId(partner.userId);
@@ -1792,32 +1799,28 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
               </span>
             </div>
             <p className={`text-[11px] leading-snug ${isDark ? 'text-gray-300/85' : 'text-gray-600'}`}>
-              Member <span className="font-mono font-bold">{AUTHORIZED_DIRECT_CHAT_USER_ID}</span> &amp; verified Listed Admins. Images &amp; Docs up to 8 MB.
+              Verified Listed Admins only · Images &amp; Docs up to 8 MB.
             </p>
           </div>
         </div>
 
-        {/* Authorized Partners List */}
+        {/* Authorized Listed Admins List */}
         <div
           className="flex-1 overflow-y-auto overscroll-y-contain"
           style={{ paddingBottom: bottomSafeOffset }}
         >
-          {(serverAuthExpiredProp || serverAuthExpired) && onOpenSuperProfile && (
-            <div
-              className={`m-3 p-3 rounded-2xl border text-[11px] flex items-center justify-between gap-2 ${
-                isDark
-                  ? 'bg-amber-500/10 border-amber-400/25 text-amber-200'
-                  : 'bg-amber-50 border-amber-200 text-amber-900'
-              }`}
-            >
-              <span>Verify Super Profile to sync server relay backup.</span>
-              <button
-                type="button"
-                onClick={onOpenSuperProfile}
-                className="px-2.5 py-1 rounded-lg bg-amber-500 text-black font-extrabold shrink-0 cursor-pointer"
+
+          {authorizedUsersList.length === 0 && (
+            <div className="p-6 text-center space-y-2">
+              <div
+                className={`w-12 h-12 rounded-2xl border flex items-center justify-center mx-auto ${cardBg}`}
               >
-                Verify
-              </button>
+                <ShieldCheck size={20} className="text-indigo-400" />
+              </div>
+              <p className="text-xs font-extrabold">No Listed Admins Yet</p>
+              <p className={`text-[11px] leading-relaxed ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
+                Add active Listed Admins in Admin Panel → Team. Each admin verifies once to chat directly with you.
+              </p>
             </div>
           )}
 
@@ -2027,27 +2030,35 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
               isDark ? 'text-gray-400' : 'text-gray-500'
             }`}
           >
-            Select Member {AUTHORIZED_DIRECT_CHAT_USER_ID} or any verified Listed Admin on the left to send text, images, and documents (up to 8 MB).
+            {authorizedUsersList.length > 0
+              ? 'Select a verified Listed Admin on the left to send text, images, and documents (up to 8 MB).'
+              : 'Add active Listed Admins in Admin Panel → Team to open private 1-on-1 Firestore chats.'}
           </p>
         </div>
       );
     }
 
     const peerName = isSuperProfile
-      ? selectedChatUser?.name || `Member (${AUTHORIZED_DIRECT_CHAT_USER_ID.slice(-6)})`
+      ? selectedChatUser?.name || 'Listed Admin'
       : ownerConfig.name || 'Owner';
     const peerAvatar = isSuperProfile
       ? selectedChatUser?.avatarUrl || ''
       : ownerConfig.avatarUrl || '';
-    const peerSub = isSuperProfile
+    const peerSub = syncNotice
+      ? syncNotice
+      : isSuperProfile
       ? selectedChatUser?.isOnline
         ? `Online · ${selectedChatUser.deviceLabel || 'Active'} · ${selectedChatUser.visitCount || 1} visits`
         : selectedChatUser?.lastLeftAt || selectedChatUser?.updatedAt
         ? `Last seen ${formatDateTimeCompact(
             selectedChatUser?.lastLeftAt || selectedChatUser?.updatedAt
           )}`
-        : `Private 1-on-1 · ${selectedChatUser?.userId || AUTHORIZED_DIRECT_CHAT_USER_ID}`
+        : `Private 1-on-1 · ${selectedChatUser?.userId || 'Admin'}`
       : ownerConfig.title || 'Owner · Private 1-on-1 Chat';
+
+    const activePartnerIdx = isSuperProfile && selectedChatUser
+      ? authorizedUsersList.findIndex((u) => u.userId === selectedChatUser.userId)
+      : -1;
 
     return (
       <div
@@ -2058,17 +2069,22 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
         {/* Thread Top Bar (automatically clears status bar whenever upper Super Header is hidden) */}
         <div
           style={!showSuperHeader ? { paddingTop: topSafePadding } : undefined}
-          className={`px-3 sm:px-5 pb-3 ${showSuperHeader ? 'pt-3' : ''} border-b flex items-center justify-between gap-2.5 shrink-0 z-10 ${headerSurface}`}
+          className={`px-3 sm:px-5 pb-3 ${showSuperHeader ? 'pt-3' : ''} border-b flex items-center justify-between gap-2 shrink-0 z-20 ${headerSurface}`}
         >
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => {
                 setShowThreadTelemetry(false);
-                onClose();
+                setShowSwitchChatMenu(false);
+                if (isSuperProfile) {
+                  setSelectedUserId(null);
+                } else {
+                  onClose();
+                }
               }}
-              aria-label="Back to StudyVerse"
-              className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+              aria-label={isSuperProfile ? 'Back to Listed Admins' : 'Back to StudyVerse'}
+              className={`w-10 h-10 sm:w-11 sm:h-11 rounded-2xl flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                 isDark
                   ? 'bg-white/[0.08] hover:bg-white/[0.14] text-white'
                   : 'bg-gray-100 hover:bg-gray-200 text-gray-800'
@@ -2101,7 +2117,11 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
               </div>
               <p
                 className={`text-[11px] truncate tabular-nums ${
-                  isDark ? 'text-gray-400' : 'text-gray-500'
+                  syncNotice
+                    ? 'text-indigo-400 font-bold'
+                    : isDark
+                    ? 'text-gray-400'
+                    : 'text-gray-500'
                 }`}
               >
                 {peerSub}
@@ -2112,6 +2132,122 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
           <div className="flex items-center gap-1.5 shrink-0">
             {isSuperProfile && selectedChatUser && (
               <>
+                {authorizedUsersList.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={handleRotateChat}
+                    title="Rotate to next Listed Admin chat"
+                    aria-label="Rotate to next Listed Admin chat"
+                    className={`min-h-[40px] px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
+                      isDark
+                        ? 'bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-400/35 text-indigo-300'
+                        : 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-700'
+                    }`}
+                  >
+                    <RotateCw size={13} />
+                    <span className="hidden lg:inline">Rotate</span>
+                  </button>
+                )}
+
+                {authorizedUsersList.length > 0 && (
+                  <div ref={switchChatMenuRef} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setShowSwitchChatMenu((prev) => !prev)}
+                      title="Switch Listed Admin chat"
+                      aria-label="Switch Listed Admin chat"
+                      aria-expanded={showSwitchChatMenu}
+                      className={`min-h-[40px] px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
+                        showSwitchChatMenu
+                          ? 'bg-indigo-600 border-indigo-500 text-white'
+                          : isDark
+                          ? 'bg-white/[0.06] hover:bg-white/[0.12] border-white/10 text-gray-200'
+                          : 'bg-gray-100 hover:bg-gray-200 border-gray-200 text-gray-800'
+                      }`}
+                    >
+                      <Users size={13} />
+                      <span className="tabular-nums">
+                        {activePartnerIdx >= 0 ? activePartnerIdx + 1 : 1}/{authorizedUsersList.length}
+                      </span>
+                      <ChevronDown size={12} />
+                    </button>
+
+                    {showSwitchChatMenu && (
+                      <div
+                        className={`absolute right-0 top-[calc(100%+8px)] w-64 max-h-72 overflow-y-auto rounded-2xl border p-1.5 shadow-2xl z-40 ${
+                          isDark
+                            ? 'bg-[#0F172F]/98 border-white/15 text-white shadow-[0_20px_48px_rgba(0,0,0,0.7)]'
+                            : 'bg-white/98 border-gray-200 text-gray-900 shadow-[0_18px_40px_rgba(15,23,42,0.18)]'
+                        }`}
+                      >
+                        <div className={`px-2.5 py-1.5 text-[10px] font-extrabold uppercase tracking-wider ${isDark ? 'text-indigo-300/80' : 'text-indigo-600'}`}>
+                          Switch Admin Chat
+                        </div>
+                        <div className="space-y-1">
+                          {authorizedUsersList.map((partner) => {
+                            const isCurrent = partner.userId === selectedChatUser.userId;
+                            return (
+                              <button
+                                key={partner.userId}
+                                type="button"
+                                onClick={() => {
+                                  setShowSwitchChatMenu(false);
+                                  if (!isCurrent) {
+                                    setConfirmDeleteChatId(null);
+                                    setShowThreadTelemetry(false);
+                                    setChatViewMode('chats');
+                                    setSelectedUserId(partner.userId);
+                                    setSyncNotice(`Switched to ${partner.name}`);
+                                    window.setTimeout(() => setSyncNotice(''), 2000);
+                                  }
+                                }}
+                                className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                                  isCurrent
+                                    ? isDark
+                                      ? 'bg-indigo-600/30 border border-indigo-400/40'
+                                      : 'bg-indigo-50 border border-indigo-200'
+                                    : isDark
+                                    ? 'hover:bg-white/[0.07]'
+                                    : 'hover:bg-gray-100'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <div className="relative shrink-0">
+                                    <ImageWithFallback
+                                      src={partner.avatarUrl}
+                                      alt={partner.name}
+                                      fallbackText={partner.name}
+                                      className="w-7 h-7 rounded-full object-cover"
+                                      containerClassName="w-7 h-7 rounded-full"
+                                    />
+                                    {partner.isOnline && (
+                                      <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-[#0F172F]" />
+                                    )}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-bold truncate">{partner.name}</p>
+                                    <p className={`text-[10px] truncate ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
+                                      {partner.isOnline ? 'Online' : 'Listed Admin'}
+                                    </p>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {(partner.unreadByAdmin || 0) > 0 && !isCurrent && (
+                                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-600 text-white text-[10px] font-black flex items-center justify-center tabular-nums">
+                                      {partner.unreadByAdmin}
+                                    </span>
+                                  )}
+                                  {isCurrent && <Check size={13} className="text-indigo-400" />}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {
@@ -2207,6 +2343,22 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
               </button>
             ) : (
               <div className="flex items-center gap-1.5 shrink-0">
+                {isTeamChatVerified && onOpenTeamChatAuth && (
+                  <button
+                    type="button"
+                    onClick={onOpenTeamChatAuth}
+                    title="Switch Listed Admin chat"
+                    aria-label="Switch Listed Admin chat"
+                    className={`min-h-[40px] px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer transition-colors ${
+                      isDark
+                        ? 'bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-400/35 text-indigo-300'
+                        : 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-700'
+                    }`}
+                  >
+                    <RotateCw size={13} />
+                    <span>Switch</span>
+                  </button>
+                )}
                 {/* Sender ONLY gets Delete Chat (no pin option) */}
                 {messages.length > 0 && (
                   <button
@@ -2823,41 +2975,54 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
                       <Loader2 size={15} className="animate-spin" />
                     </div>
                   ) : stagedMedia ? (
-                    <div className="relative w-[40px] h-[40px] rounded-full shrink-0">
-                      {stagedMedia.mediaType === 'image' && (stagedMedia.previewDataUrl || stagedMedia.dataUrl || stagedImageBlobUrl || stagedMedia.serverFileUrl) ? (
-                        <img
-                          src={stagedMedia.previewDataUrl || stagedMedia.dataUrl || stagedImageBlobUrl || stagedMedia.serverFileUrl}
-                          alt=""
-                          className="w-[40px] h-[40px] rounded-full object-cover border-2 border-indigo-400/60 shadow-sm"
-                        />
-                      ) : stagedMedia.mediaType === 'image' ? (
-                        <div className="w-[40px] h-[40px] rounded-full bg-indigo-500/20 border-2 border-indigo-400/50 text-indigo-300 flex items-center justify-center">
-                          <ImageIcon size={16} />
-                        </div>
-                      ) : (
-                        <div className="w-[40px] h-[40px] rounded-full bg-rose-500/20 border-2 border-rose-400/50 text-rose-300 flex items-center justify-center text-[9.5px] font-black tracking-wider">
-                          {getFileExtensionBadge(
-                            stagedMedia.fileName,
-                            stagedMedia.mimeType
+                    (() => {
+                      const stagedPreviewSrc = isValidImageSrc(stagedMedia.previewDataUrl)
+                        ? stagedMedia.previewDataUrl
+                        : isValidImageSrc(stagedMedia.dataUrl)
+                        ? stagedMedia.dataUrl
+                        : isValidImageSrc(stagedImageBlobUrl)
+                        ? stagedImageBlobUrl
+                        : '';
+                      return (
+                        <div className="relative w-[40px] h-[40px] rounded-full shrink-0">
+                          {stagedMedia.mediaType === 'image' && stagedPreviewSrc && !stagedPreviewError ? (
+                            <img
+                              src={stagedPreviewSrc}
+                              alt=""
+                              onError={() => setStagedPreviewError(true)}
+                              className="w-[40px] h-[40px] rounded-full object-cover border-2 border-indigo-400/60 shadow-sm"
+                            />
+                          ) : stagedMedia.mediaType === 'image' ? (
+                            <div className="w-[40px] h-[40px] rounded-full bg-indigo-500/20 border-2 border-indigo-400/50 text-indigo-300 flex items-center justify-center">
+                              <ImageIcon size={16} />
+                            </div>
+                          ) : (
+                            <div className="w-[40px] h-[40px] rounded-full bg-rose-500/20 border-2 border-rose-400/50 text-rose-300 flex items-center justify-center text-[9.5px] font-black tracking-wider">
+                              {getFileExtensionBadge(
+                                stagedMedia.fileName,
+                                stagedMedia.mimeType
+                              )}
+                            </div>
+                          )}
+                          {!isSending && (
+                            <button
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => {
+                                setStagedMedia(null);
+                                setStagedPreviewError(false);
+                                scheduleViewportSyncBurst();
+                              }}
+                              title="Remove"
+                              aria-label="Remove attachment"
+                              className="absolute -top-1 -right-1 w-4.5 h-4.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow-md border border-black/30 cursor-pointer"
+                            >
+                              <X size={10} strokeWidth={2.8} />
+                            </button>
                           )}
                         </div>
-                      )}
-                      {!isSending && (
-                        <button
-                          type="button"
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => {
-                            setStagedMedia(null);
-                            scheduleViewportSyncBurst();
-                          }}
-                          title="Remove"
-                          aria-label="Remove attachment"
-                          className="absolute -top-1 -right-1 w-4.5 h-4.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow-md border border-black/30 cursor-pointer"
-                        >
-                          <X size={10} strokeWidth={2.8} />
-                        </button>
-                      )}
-                    </div>
+                      );
+                    })()
                   ) : null}
                 </div>
               )}

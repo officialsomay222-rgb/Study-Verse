@@ -66,15 +66,12 @@ import {
 } from 'lucide-react';
 import { ImageWithFallback } from './ImageWithFallback';
 import {
-  AUTHORIZED_DIRECT_CHAT_USER_ID,
   deleteChatHistory,
   fetchAllChatUsersFromServer,
-  fetchChatUsersFromServerApi,
   getTeamAdminChatId,
   isAuthorizedDirectChatUser,
   isTeamAdminChatId,
   markDirectChatAsRead,
-  mergeChatUserLists,
   saveGlobalConfigToFirestore,
   sendDirectChatMessage,
   subscribeToAllChatUsers,
@@ -341,15 +338,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [confirmDeleteMemberId, setConfirmDeleteMemberId] = useState<string | null>(null);
   const [confirmResetAll, setConfirmResetAll] = useState(false);
 
-  // Owner-Only Chats Management State (Locked 1-on-1 Partner: u_mwezhuoi_khdot8)
+  // Owner-Only Chats Management State (Verified Listed Admins)
   const [adminChatUsersFirestore, setAdminChatUsersFirestore] = useState<ChatUserProfile[]>([]);
-  const [adminChatUsersServer, setAdminChatUsersServer] = useState<ChatUserProfile[]>([]);
   const [adminPinBusyId, setAdminPinBusyId] = useState<string | null>(null);
   const [confirmDeleteAdminChatId, setConfirmDeleteAdminChatId] = useState<string | null>(null);
   const [isDeletingAdminChat, setIsDeletingAdminChat] = useState(false);
-  const [activeAdminChatId, setActiveAdminChatId] = useState<string | null>(
-    AUTHORIZED_DIRECT_CHAT_USER_ID
-  );
+  const [activeAdminChatId, setActiveAdminChatId] = useState<string | null>(null);
   const [adminThreadMessages, setAdminThreadMessages] = useState<ChatMessage[]>([]);
   const [adminReplyText, setAdminReplyText] = useState('');
   const [isSendingAdminReply, setIsSendingAdminReply] = useState(false);
@@ -863,7 +857,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     let cancelled = false;
     setIsSyncingChats(true);
     setActiveAdminChatId((prev) =>
-      prev && isAuthorizedDirectChatUser(prev) ? prev : AUTHORIZED_DIRECT_CHAT_USER_ID
+      prev && isAuthorizedDirectChatUser(prev) ? prev : adminChatRoomIds[0] || null
     );
 
     const unsubUsers = subscribeToAllChatUsers(
@@ -873,34 +867,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           setIsSyncingChats(false);
         }
       },
-      undefined,
+      () => {
+        if (!cancelled) {
+          setIsSyncingChats(false);
+        }
+      },
       adminChatRoomIds
     );
-
-    const loadServerChats = async () => {
-      try {
-        const [fsUsers, apiResult] = await Promise.all([
-          fetchAllChatUsersFromServer(adminChatRoomIds),
-          fetchChatUsersFromServerApi(session.token),
-        ]);
-        if (!cancelled) {
-          if (fsUsers.length > 0) setAdminChatUsersFirestore(fsUsers);
-          if (apiResult.users.length > 0) setAdminChatUsersServer(apiResult.users);
-        }
-      } catch {
-        // ignore network hiccup
-      } finally {
-        if (!cancelled) setIsSyncingChats(false);
-      }
-    };
-
-    void loadServerChats();
 
     return () => {
       cancelled = true;
       unsubUsers();
     };
-  }, [session?.authenticated, session?.token, currentRole, effectiveTab, adminChatRoomIds]);
+  }, [session?.authenticated, currentRole, effectiveTab, adminChatRoomIds]);
 
   // Active Chat Thread Subscription inside Owner Chats Tab
   useEffect(() => {
@@ -939,22 +918,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }, [session?.authenticated, currentRole, effectiveTab, activeAdminChatId]);
 
   const mergedAdminChatUsers = useMemo(() => {
-    const merged = mergeChatUserLists(adminChatUsersFirestore, adminChatUsersServer).filter((u) =>
+    const merged = adminChatUsersFirestore.filter((u) =>
       isAuthorizedDirectChatUser(u.userId)
     );
     const byId = new Map<string, ChatUserProfile>();
     merged.forEach((u) => byId.set(u.userId, u));
-
-    if (!byId.has(AUTHORIZED_DIRECT_CHAT_USER_ID)) {
-      byId.set(AUTHORIZED_DIRECT_CHAT_USER_ID, {
-        userId: AUTHORIZED_DIRECT_CHAT_USER_ID,
-        name: `Member (${AUTHORIZED_DIRECT_CHAT_USER_ID.slice(-6)})`,
-        avatarUrl: '',
-        hasSetName: true,
-        createdAt: 1,
-        updatedAt: 1,
-      });
-    }
 
     activeTeamMembersForChat.forEach((member) => {
       const chatId = getTeamAdminChatId(member.userId);
@@ -986,7 +954,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         Math.max(a.lastMessageAt || 0, a.updatedAt || 0)
       );
     });
-  }, [adminChatUsersFirestore, adminChatUsersServer, activeTeamMembersForChat]);
+  }, [adminChatUsersFirestore, activeTeamMembersForChat]);
 
   const activeAdminChatUser = useMemo(
     () =>
@@ -1005,13 +973,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (currentRole !== 'owner') return;
     setIsSyncingChats(true);
     try {
-      const [fsUsers, apiResult] = await Promise.all([
-        fetchAllChatUsersFromServer(adminChatRoomIds),
-        fetchChatUsersFromServerApi(session?.token),
-      ]);
+      const fsUsers = await fetchAllChatUsersFromServer(adminChatRoomIds);
       setAdminChatUsersFirestore(fsUsers);
-      setAdminChatUsersServer(apiResult.users);
-      showToast('1-on-1 chat synced!');
+      showToast('1-on-1 Firebase chat synced!');
     } catch {
       showToast('Failed to sync chat.');
     } finally {
@@ -1026,13 +990,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       await togglePinChatUser(user.userId, nextPinned);
       setAdminChatUsersFirestore((prev) =>
-        prev.map((u) =>
-          u.userId === user.userId
-            ? { ...u, pinnedByAdmin: nextPinned, pinnedAt: nextPinned ? Date.now() : 0 }
-            : u
-        )
-      );
-      setAdminChatUsersServer((prev) =>
         prev.map((u) =>
           u.userId === user.userId
             ? { ...u, pinnedByAdmin: nextPinned, pinnedAt: nextPinned ? Date.now() : 0 }
@@ -1057,7 +1014,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         ownerToken: session?.token,
       });
       setAdminChatUsersFirestore((prev) => prev.filter((u) => u.userId !== chatId));
-      setAdminChatUsersServer((prev) => prev.filter((u) => u.userId !== chatId));
       setAdminThreadMessages([]);
       setConfirmDeleteAdminChatId(null);
       showToast('Chat & messages permanently deleted.');
@@ -2140,7 +2096,7 @@ export const DEFAULT_USER: UserConfig = {
                   Private 1-on-1 Firebase Chat
                 </h2>
                 <p className={`text-xs tabular-nums ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                  Owner ↔ <span className="font-mono font-bold">{AUTHORIZED_DIRECT_CHAT_USER_ID}</span> + Verified Listed Admins · Images &amp; Documents up to 8 MB.
+                  Owner ↔ Verified Listed Admins only · Images &amp; Documents up to 8 MB.
                 </p>
               </div>
 
@@ -2160,8 +2116,20 @@ export const DEFAULT_USER: UserConfig = {
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-              {/* Left Column: Locked Partner Card */}
+              {/* Left Column: Active Listed Admin Chat Rooms */}
               <div className="lg:col-span-5 space-y-2.5">
+                {mergedAdminChatUsers.length === 0 && (
+                  <div
+                    className={`p-5 rounded-2xl border text-center space-y-1.5 ${
+                      isDark ? 'bg-[#0F172A] border-slate-800' : 'bg-white border-slate-200'
+                    }`}
+                  >
+                    <p className="text-sm font-bold">No Listed Admins Yet</p>
+                    <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      Add an admin in the Team tab so they can verify once and chat 1-on-1 with you.
+                    </p>
+                  </div>
+                )}
                 {mergedAdminChatUsers.map((u) => {
                   const isSelected = activeAdminChatId === u.userId;
                   const isConfirming = confirmDeleteAdminChatId === u.userId;
@@ -2377,9 +2345,12 @@ export const DEFAULT_USER: UserConfig = {
                                   isDark={isDark}
                                 />
                               )}
-                              {msg.text && (
+                              {(!msg.mediaId && !msg.mediaUrl) ||
+                              (msg.text &&
+                                msg.text !== '📷 Photo' &&
+                                !msg.text.startsWith('📎 ')) ? (
                                 <p className="whitespace-pre-wrap break-words">{msg.text}</p>
-                              )}
+                              ) : null}
                             </div>
                             <div
                               className={`flex items-center gap-1 mt-0.5 px-1 text-[10px] tabular-nums ${

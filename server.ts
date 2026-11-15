@@ -685,11 +685,8 @@ app.get("/api/config", (_req, res) => {
   });
 });
 
-const AUTHORIZED_CHAT_USER_ID = "u_mwezhuoi_khdot8";
-const isAuthorizedChatId = (id: string): boolean => {
-  const clean = id.trim();
-  return clean === AUTHORIZED_CHAT_USER_ID || /^admin_[a-z0-9_-]{1,64}$/.test(clean);
-};
+const isAuthorizedChatId = (id: string): boolean =>
+  /^admin_[a-z0-9_-]{1,64}$/.test(id.trim());
 
 // =========================================================================
 // Direct Chat Member Registry (Dual-Synced Backup Alongside Firestore)

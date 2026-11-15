@@ -2,6 +2,8 @@ import { initializeApp, getApps } from 'firebase/app';
 import {
   initializeFirestore,
   getFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   setLogLevel,
   doc,
   collection,
@@ -11,7 +13,6 @@ import {
   limitToLast,
   onSnapshot,
   setDoc,
-  updateDoc,
   deleteDoc,
   getDoc,
   getDocFromCache,
@@ -39,13 +40,12 @@ import {
   clearChatOutboxForThreadIDB,
   readAllChatOutboxIDB,
 } from './utils/chatIndexedDB';
-import { apiUrl, apiFetch } from './utils/apiEndpoint';
 
 // Initialize Firebase App safely (singleton)
 export const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
 
-// Initialize Firestore targeting the configured multi-database ID.
-// Use experimentalAutoDetectLongPolling (NOT forceLongPolling) to avoid Target ID collisions on Watch streams.
+// Initialize Firestore targeting the configured multi-database ID with persistent IndexedDB local cache
+// so repeat reads hit local cache first (saving Spark read tokens) and autoDetectLongPolling avoids Target ID collisions.
 function createFirestoreDb() {
   const databaseId = firebaseConfig.firestoreDatabaseId || undefined;
   try {
@@ -53,11 +53,24 @@ function createFirestoreDb() {
       app,
       {
         experimentalAutoDetectLongPolling: true,
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
       },
       databaseId
     );
   } catch {
-    return getFirestore(app, databaseId);
+    try {
+      return initializeFirestore(
+        app,
+        {
+          experimentalAutoDetectLongPolling: true,
+        },
+        databaseId
+      );
+    } catch {
+      return getFirestore(app, databaseId);
+    }
   }
 }
 
@@ -405,7 +418,6 @@ export async function testFirestoreConnection(): Promise<boolean> {
   return activeBootConnectionCheck;
 }
 
-export const AUTHORIZED_DIRECT_CHAT_USER_ID = 'u_mwezhuoi_khdot8';
 export const TEAM_ADMIN_CHAT_ID_REGEX = /^admin_[a-z0-9_-]{1,64}$/;
 
 export function getTeamAdminChatId(rawUserId?: string | null): string {
@@ -425,8 +437,7 @@ export function isTeamAdminChatId(chatId?: string | null): boolean {
 }
 
 export function isAuthorizedDirectChatUser(userId?: string | null): boolean {
-  const clean = (userId || '').trim();
-  return clean === AUTHORIZED_DIRECT_CHAT_USER_ID || isTeamAdminChatId(clean);
+  return isTeamAdminChatId(userId);
 }
 
 /**
@@ -564,26 +575,6 @@ function sanitizeAvatarForChat(raw?: string): string {
   return '';
 }
 
-async function postUserToServerRegistry(payload: {
-  userId: string;
-  name: string;
-  avatarUrl: string;
-  createdAt: number;
-  updatedAt: number;
-}): Promise<boolean> {
-  try {
-    const res = await apiFetch('/api/chat-users/register', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      keepalive: true,
-      body: JSON.stringify({ ...payload, hasSetName: true }),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
 export const CURRENT_PROFILE_SYNC_VERSION = 2;
 const FINAL_SYNC_EPOCH_KEY = 'studyverse_final_profile_sync_v2';
 
@@ -659,11 +650,14 @@ function setFirebaseUserSyncSig(userId: string, sig: string): void {
 }
 
 /**
- * Registers or updates a user's profile in Firebase `/chat_users/{userId}`, IndexedDB, and `/api/chat-users/register`.
+ * Registers or updates an authorized Admin Chat user's profile in Firebase `/chat_users/{userId}` and IndexedDB.
  * Deduplicates unchanged Firebase writes so User ID sync never exhausts daily Firestore write quota.
  */
 export async function syncChatUserProfile(user: UserConfig): Promise<boolean> {
   const userId = getOrCreateDeviceUserId(user.userId);
+  if (!isAuthorizedDirectChatUser(userId)) {
+    return false;
+  }
   const cleanName = sanitizeDisplayText(user.name || '', 60).replace(/\s+/g, ' ');
   const isListedAdminRoom = isTeamAdminChatId(userId);
   if (
@@ -686,16 +680,7 @@ export async function syncChatUserProfile(user: UserConfig): Promise<boolean> {
         ? user.createdAt
         : now;
 
-    // 1. Always push to server backup registry in parallel (keepalive handles immediate tab close)
-    const serverPromise = postUserToServerRegistry({
-      userId,
-      name: cleanName,
-      avatarUrl: safeAvatar,
-      createdAt: localCreatedAt,
-      updatedAt: now,
-    });
-
-    // 2. Update in-memory + IndexedDB user store immediately
+    // 1. Update in-memory + IndexedDB user store immediately
     const cachedUser = knownChatUsersCache.get(userId);
     const createdAt =
       cachedUser && typeof cachedUser.createdAt === 'number' && cachedUser.createdAt > 0
@@ -714,11 +699,11 @@ export async function syncChatUserProfile(user: UserConfig): Promise<boolean> {
     knownChatUsersCache.set(userId, mergedProfile);
     void writeChatUsersToIDB(mergedProfile);
 
-    // 3. Only write to Firebase `/chat_users/{userId}` for the authorized chat member when profile changed
+    // 2. Write to Firebase `/chat_users/{userId}` ONLY when profile signature changed
     const currentSig = `${cleanName}|${safeAvatar.length}:${safeAvatar.slice(-24)}`;
     const prevSig = getFirebaseUserSyncSig(userId);
     let firestoreOk = true;
-    if (isAuthorizedDirectChatUser(userId) && prevSig !== currentSig) {
+    if (prevSig !== currentSig) {
       firestoreOk = await safeFirestoreWrite(
         () =>
           setDoc(
@@ -741,8 +726,7 @@ export async function syncChatUserProfile(user: UserConfig): Promise<boolean> {
       }
     }
 
-    const serverOk = await serverPromise;
-    return firestoreOk || serverOk;
+    return firestoreOk;
   };
 
   const promise = runSync().finally(() => {
@@ -753,13 +737,16 @@ export async function syncChatUserProfile(user: UserConfig): Promise<boolean> {
 }
 
 /**
- * Verifies that /chat_users/{userId} is synced with a valid >2-letter name without competing Watch stream reads
+ * Verifies that /chat_users/{userId} is synced without competing Watch stream reads
  */
 export async function ensureChatUserSynced(user: UserConfig): Promise<boolean> {
-  if (!hasCompletedFinalSyncEpoch(user)) return false;
   const uid = getOrCreateDeviceUserId(user.userId);
+  if (!isAuthorizedDirectChatUser(uid)) return false;
+  if (!hasCompletedFinalSyncEpoch(user)) return false;
   const cleanName = sanitizeDisplayText(user.name || '', 60).replace(/\s+/g, ' ');
-  if (!isValidRealDisplayName(cleanName)) return false;
+  if (isTeamAdminChatId(uid) ? cleanName.length < 2 : !isValidRealDisplayName(cleanName)) {
+    return false;
+  }
 
   const cached = knownChatUsersCache.get(uid);
   if (cached && cached.hasSetName === true && cached.name === cleanName) {
@@ -773,9 +760,11 @@ export async function ensureChatUserSynced(user: UserConfig): Promise<boolean> {
   });
 }
 
+const lastTelemetryWriteByUser = new Map<string, { at: number; isOnline: boolean }>();
+
 /**
- * Updates live arrival / departure / session telemetry on /chat_users/{userId}
- * Skips Firestore writes if write quota is exhausted (server `/api/chat-users/telemetry` handles telemetry).
+ * Updates live arrival / departure / session telemetry on /chat_users/{userId} ONLY for authorized Admins.
+ * Uses a 60s cooldown for same-state updates to conserve Spark daily write quota.
  */
 export async function syncVisitorTelemetryToFirestore(params: {
   userId: string;
@@ -863,10 +852,22 @@ export async function syncVisitorTelemetryToFirestore(params: {
     payload.lastSessionDurationSec = params.lastSessionDurationSec;
   }
 
-  knownChatUsersCache.set(
-    cleanId,
-    mapDocToChatUserProfile(cleanId, { ...(prevData || {}), ...payload })
-  );
+  const mergedLocal = mapDocToChatUserProfile(cleanId, { ...(prevData || {}), ...payload });
+  knownChatUsersCache.set(cleanId, mergedLocal);
+  void writeChatUsersToIDB(mergedLocal);
+
+  // Write throttle: skip Firestore write when presence hasn't changed within 60s (and min 12s between state flips)
+  const lastWrite = lastTelemetryWriteByUser.get(cleanId);
+  if (lastWrite) {
+    const elapsed = now - lastWrite.at;
+    if (lastWrite.isOnline === params.isOnline && elapsed < 60_000) {
+      return true;
+    }
+    if (lastWrite.isOnline !== params.isOnline && elapsed < 12_000 && params.isOnline) {
+      return true;
+    }
+  }
+  lastTelemetryWriteByUser.set(cleanId, { at: now, isOnline: params.isOnline });
 
   return safeFirestoreWrite(
     () => setDoc(userRef, payload, { merge: true }),
@@ -931,7 +932,7 @@ function mapDocToChatUserProfile(uid: string, data: Partial<ChatUserProfile>): C
 
 /**
  * Real-time subscription for Owner Super Profile Inbox:
- * Watches ONLY the authorized 1-on-1 member (`u_mwezhuoi_khdot8`) plus listed active team admins (`admin_<userId>`).
+ * Watches ONLY listed active team admins (`admin_<userId>`).
  * Hydrates in <3ms from IndexedDB and uses targeted Firestore document listeners (zero collection scans).
  */
 export function subscribeToAllChatUsers(
@@ -940,11 +941,18 @@ export function subscribeToAllChatUsers(
   extraChatIds: string[] = []
 ) {
   const targetIds = Array.from(
-    new Set([
-      AUTHORIZED_DIRECT_CHAT_USER_ID,
-      ...extraChatIds.map((id) => (id || '').trim()).filter((id) => isTeamAdminChatId(id)),
-    ])
+    new Set(
+      extraChatIds
+        .map((id) => (id || '').trim())
+        .filter((id) => isTeamAdminChatId(id))
+    )
   ).sort();
+
+  if (targetIds.length === 0) {
+    onData([]);
+    return () => {};
+  }
+
   const channelKey = `list:chat_users:${targetIds.join(',')}`;
   const path = `chat_users/${targetIds[0]}`;
 
@@ -962,20 +970,7 @@ export function subscribeToAllChatUsers(
         const merged = mergeChatUserLists(fsList, idbUsers).filter((u) =>
           targetSet.has(u.userId)
         );
-        if (merged.length > 0) {
-          emitData(merged);
-        } else {
-          emitData([
-            {
-              userId: AUTHORIZED_DIRECT_CHAT_USER_ID,
-              name: `Member (${AUTHORIZED_DIRECT_CHAT_USER_ID.slice(-6)})`,
-              avatarUrl: '',
-              hasSetName: true,
-              createdAt: 1,
-              updatedAt: 1,
-            },
-          ]);
-        }
+        emitData(merged);
       };
 
       // 1. Instant <3ms IndexedDB hydration
@@ -1030,17 +1025,23 @@ export function subscribeToAllChatUsers(
 }
 
 /**
- * Fetches authorized direct chat profiles (`u_mwezhuoi_khdot8` + listed team admin IDs) from Firestore.
+ * Fetches authorized direct chat profiles (listed team admin IDs `admin_<userId>`) from Firestore.
  */
 export async function fetchAllChatUsersFromServer(
   extraChatIds: string[] = []
 ): Promise<ChatUserProfile[]> {
   const targetIds = Array.from(
-    new Set([
-      AUTHORIZED_DIRECT_CHAT_USER_ID,
-      ...extraChatIds.map((id) => (id || '').trim()).filter((id) => isTeamAdminChatId(id)),
-    ])
+    new Set(
+      extraChatIds
+        .map((id) => (id || '').trim())
+        .filter((id) => isTeamAdminChatId(id))
+    )
   ).sort();
+
+  if (targetIds.length === 0) {
+    return [];
+  }
+
   const channelKey = `list:chat_users:${targetIds.join(',')}`;
   const activeChannel = sharedChannels.get(channelKey) as
     | SharedChannelEntry<ChatUserProfile[]>
@@ -1074,82 +1075,7 @@ export async function fetchAllChatUsersFromServer(
 }
 
 /**
- * Fetches server-side backup user registry (Owner Super Profile Bearer token required)
- */
-export async function fetchChatUsersFromServerApi(
-  token?: string
-): Promise<{ users: ChatUserProfile[]; authExpired: boolean }> {
-  if (!token) {
-    return { users: [], authExpired: true };
-  }
-  try {
-    const res = await apiFetch('/api/chat-users', {
-      cache: 'no-store',
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (res.status === 401 || res.status === 403) {
-      return { users: [], authExpired: true };
-    }
-    if (!res.ok) {
-      return { users: [], authExpired: false };
-    }
-    const data = await res.json();
-    const rawList = Array.isArray(data?.users) ? data.users : [];
-    const users: ChatUserProfile[] = rawList
-      .filter((u: any) => u && typeof u.userId === 'string' && typeof u.name === 'string')
-      .map((u: any) => ({
-        userId: u.userId,
-        name: sanitizeDisplayText(u.name, 60) || `Visitor ${u.userId.slice(-4)}`,
-        avatarUrl: sanitizeAvatarForChat(u.avatarUrl),
-        createdAt: typeof u.createdAt === 'number' && u.createdAt > 0 ? u.createdAt : Date.now(),
-        updatedAt: typeof u.updatedAt === 'number' && u.updatedAt > 0 ? u.updatedAt : Date.now(),
-        lastMessageText:
-          typeof u.lastMessageText === 'string' ? u.lastMessageText : undefined,
-        lastMessageAt:
-          typeof u.lastMessageAt === 'number' ? u.lastMessageAt : undefined,
-        lastMessageSenderRole:
-          u.lastMessageSenderRole === 'user' || u.lastMessageSenderRole === 'admin'
-            ? u.lastMessageSenderRole
-            : undefined,
-        unreadByAdmin:
-          typeof u.unreadByAdmin === 'number' ? u.unreadByAdmin : undefined,
-        unreadByUser:
-          typeof u.unreadByUser === 'number' ? u.unreadByUser : undefined,
-        adminLastReadAt:
-          typeof u.adminLastReadAt === 'number' ? u.adminLastReadAt : undefined,
-        userLastReadAt:
-          typeof u.userLastReadAt === 'number' ? u.userLastReadAt : undefined,
-        pinnedByAdmin:
-          typeof u.pinnedByAdmin === 'boolean' ? u.pinnedByAdmin : undefined,
-        pinnedAt: typeof u.pinnedAt === 'number' ? u.pinnedAt : undefined,
-        isOnline: typeof u.isOnline === 'boolean' ? u.isOnline : undefined,
-        lastSeenAt: typeof u.lastSeenAt === 'number' ? u.lastSeenAt : undefined,
-        lastLeftAt: typeof u.lastLeftAt === 'number' ? u.lastLeftAt : undefined,
-        visitCount: typeof u.visitCount === 'number' ? u.visitCount : undefined,
-        totalTimeSpentSec:
-          typeof u.totalTimeSpentSec === 'number' ? u.totalTimeSpentSec : undefined,
-        lastSessionDurationSec:
-          typeof u.lastSessionDurationSec === 'number'
-            ? u.lastSessionDurationSec
-            : undefined,
-        deviceLabel: u.deviceLabel,
-        timezone: u.timezone,
-        screenSize: u.screenSize,
-        lastAction: u.lastAction,
-        hasSetName: typeof u.hasSetName === 'boolean' ? u.hasSetName : undefined,
-        wallpaperUrl:
-          typeof u.wallpaperUrl === 'string' && u.wallpaperUrl.length <= 350_000
-            ? u.wallpaperUrl
-            : undefined,
-      }));
-    return { users, authExpired: false };
-  } catch {
-    return { users: [], authExpired: false };
-  }
-}
-
-/**
- * Merges Firestore live directory + server backup directory cleanly without losing unread/message/telemetry metadata
+ * Merges two ChatUserProfile lists cleanly without losing unread/message/telemetry metadata
  */
 export function mergeChatUserLists(
   firestoreUsers: ChatUserProfile[],
@@ -1255,59 +1181,6 @@ export function mergeChatUserLists(
 }
 
 /**
- * Lazily backfills the authorized member profile if missing in Firestore so Owner session sees it.
- */
-export async function backfillMissingUsersToFirestore(
-  serverUsers: ChatUserProfile[],
-  existingFirestoreIds: Set<string>
-): Promise<void> {
-  const authorizedOnly = serverUsers.filter((u) => isAuthorizedDirectChatUser(u.userId));
-  if (authorizedOnly.length > 0) {
-    void writeChatUsersToIDB(authorizedOnly);
-  }
-  if (isFirestoreWriteQuotaExhausted()) return;
-  const missing = authorizedOnly
-    .filter(
-      (u) =>
-        u.userId &&
-        !existingFirestoreIds.has(u.userId) &&
-        !knownChatUsersCache.has(u.userId) &&
-        !getFirebaseUserSyncSig(u.userId)
-    )
-    .slice(0, 1);
-  if (missing.length === 0) return;
-
-  for (const u of missing) {
-    if (isFirestoreWriteQuotaExhausted()) break;
-    const ref = doc(db, 'chat_users', u.userId);
-    const now = Date.now();
-    const cleanName =
-      sanitizeDisplayText(u.name, 60) || `Account ${u.userId.slice(-4)}`;
-    const safeAvatar = sanitizeAvatarForChat(u.avatarUrl);
-    const payload = {
-      userId: u.userId,
-      name: cleanName,
-      avatarUrl: safeAvatar,
-      hasSetName: true,
-      createdAt: u.createdAt > 0 ? u.createdAt : now,
-      updatedAt: u.updatedAt > 0 ? u.updatedAt : now,
-    };
-    knownChatUsersCache.set(u.userId, mapDocToChatUserProfile(u.userId, payload));
-    const ok = await safeFirestoreWrite(
-      () => setDoc(ref, payload, { merge: true }),
-      `chat_users/${u.userId}`,
-      OperationType.WRITE
-    );
-    if (ok) {
-      setFirebaseUserSyncSig(
-        u.userId,
-        `${cleanName}|${safeAvatar.length}:${safeAvatar.slice(-24)}`
-      );
-    }
-  }
-}
-
-/**
  * Allows Super Profile Admin to open or create a private chat room directly by User ID
  */
 export async function createOrOpenChatUserById(
@@ -1356,13 +1229,6 @@ export async function createOrOpenChatUserById(
     };
     knownChatUsersCache.set(cleanId, newProfile);
     void writeChatUsersToIDB(newProfile);
-    void postUserToServerRegistry({
-      userId: cleanId,
-      name: cleanName,
-      avatarUrl: '',
-      createdAt: now,
-      updatedAt: now,
-    });
     await safeFirestoreWrite(
       () => setDoc(ref, newProfile, { merge: true }),
       path,
@@ -1376,8 +1242,8 @@ export async function createOrOpenChatUserById(
 }
 
 /**
- * Real-time subscription for a regular user's own chat inbox summary (unread badge, last reply, wallpaper)
- * Hydrates in <3ms from IndexedDB + listens to SSE (`/api/chat-stream/:userId`) + Firestore `chat_users/{userId}`
+ * Real-time subscription for a Listed Admin's own chat room summary (unread badge, last reply, wallpaper).
+ * 100% Firebase Cloud Firestore `onSnapshot` + instant IndexedDB hydration (zero polling / zero Express).
  */
 export function subscribeToUserChatStatus(
   userId: string,
@@ -1394,150 +1260,41 @@ export function subscribeToUserChatStatus(
     OperationType.GET,
     path,
     (emitData, emitError) => {
-      let latestFsProfile: ChatUserProfile | null = null;
-      let latestSrvProfile: ChatUserProfile | null = null;
-
-      const publishMergedProfile = () => {
-        const candidates = [latestFsProfile, latestSrvProfile].filter(
-          (p): p is ChatUserProfile => Boolean(p && p.userId)
-        );
-        if (candidates.length === 0) {
-          emitData(knownChatUsersCache.get(userId) || null);
-          return;
-        }
-        const merged =
-          candidates.length === 2
-            ? mergeChatUserLists([candidates[0]], [candidates[1]])[0] || candidates[1]
-            : candidates[0];
-        knownChatUsersCache.set(userId, merged);
-        void writeChatUsersToIDB(merged);
-        emitData(merged);
-      };
+      let hasFsEmission = false;
 
       // 1. Instant <3ms IndexedDB hydration
       readChatUserFromIDB(userId)
         .then((idbProfile) => {
-          if (idbProfile && !latestSrvProfile && !latestFsProfile) {
+          if (idbProfile && !hasFsEmission) {
             knownChatUsersCache.set(userId, idbProfile);
             emitData(idbProfile);
           }
         })
         .catch(() => {});
 
-      const pullServerStatus = async () => {
-        try {
-          const res = await apiFetch(
-            `/api/chat-users/status/${encodeURIComponent(userId)}`,
-            { cache: 'no-store' }
-          );
-          if (!res.ok) return;
-          const data = await res.json();
-          if (data?.user && typeof data.user.userId === 'string') {
-            latestSrvProfile = mapDocToChatUserProfile(userId, data.user);
-            publishMergedProfile();
-          }
-        } catch {
-          // ignore
-        }
-      };
-
-      void pullServerStatus();
-
-      // 2. Real-time SSE listener for <10ms push updates when Owner replies or changes wallpaper
-      let eventSource: EventSource | null = null;
-      let reconnectTimer: number | null = null;
-      let isDisposed = false;
-
-      const connectStatusSse = () => {
-        if (isDisposed || typeof window === 'undefined' || typeof EventSource === 'undefined') {
-          return;
-        }
-        try {
-          if (eventSource) {
-            eventSource.close();
-          }
-          eventSource = new EventSource(
-            apiUrl(`/api/chat-stream/${encodeURIComponent(userId)}`)
-          );
-          eventSource.onmessage = (evt) => {
-            try {
-              const payload = JSON.parse(evt.data);
-              if (payload?.userStatus && typeof payload.userStatus.userId === 'string') {
-                latestSrvProfile = mapDocToChatUserProfile(userId, payload.userStatus);
-                publishMergedProfile();
-              }
-            } catch {
-              // ignore malformed SSE event
-            }
-          };
-          eventSource.onerror = () => {
-            if (eventSource && eventSource.readyState === EventSource.CLOSED && !isDisposed) {
-              if (reconnectTimer === null) {
-                reconnectTimer = window.setTimeout(() => {
-                  reconnectTimer = null;
-                  connectStatusSse();
-                }, 3000);
-              }
-            }
-          };
-        } catch {
-          eventSource = null;
-        }
-      };
-
-      connectStatusSse();
-
       const unsubFs = onSnapshot(
         doc(db, 'chat_users', userId),
         (snapshot) => {
+          hasFsEmission = true;
           if (snapshot.exists()) {
-            latestFsProfile = mapDocToChatUserProfile(
+            const fsProfile = mapDocToChatUserProfile(
               userId,
               snapshot.data() as Partial<ChatUserProfile>
             );
+            knownChatUsersCache.set(userId, fsProfile);
+            void writeChatUsersToIDB(fsProfile);
+            emitData(fsProfile);
+          } else {
+            emitData(knownChatUsersCache.get(userId) || null);
           }
-          publishMergedProfile();
         },
         (err) => {
           handleFirestoreError(err, OperationType.GET, path);
-          void pullServerStatus();
+          emitError(err);
         }
       );
 
-      const handleWakeup = () => {
-        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-          return;
-        }
-        void pullServerStatus();
-      };
-
-      if (typeof window !== 'undefined') {
-        window.addEventListener('focus', handleWakeup);
-        window.addEventListener('online', handleWakeup);
-        document.addEventListener('visibilitychange', handleWakeup);
-      }
-
-      const pollTimer = window.setInterval(() => {
-        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-          return;
-        }
-        void pullServerStatus();
-      }, 4000);
-
       return () => {
-        isDisposed = true;
-        window.clearInterval(pollTimer);
-        if (reconnectTimer !== null) {
-          window.clearTimeout(reconnectTimer);
-        }
-        if (typeof window !== 'undefined') {
-          window.removeEventListener('focus', handleWakeup);
-          window.removeEventListener('online', handleWakeup);
-          document.removeEventListener('visibilitychange', handleWakeup);
-        }
-        if (eventSource) {
-          eventSource.close();
-        }
         unsubFs();
       };
     },
@@ -1647,10 +1404,10 @@ function broadcastChatMessagesToSubscribers(chatId: string, msgs: ChatMessage[])
 }
 
 /**
- * Automatically flushes any queued messages stored in the IndexedDB outbox to Server & Firestore
+ * Automatically flushes any queued messages stored in the IndexedDB outbox to Cloud Firestore.
  */
 export async function flushPendingChatOutbox(): Promise<void> {
-  if (isFlushingOutbox) return;
+  if (isFlushingOutbox || isFirestoreWriteQuotaExhausted()) return;
   isFlushingOutbox = true;
   try {
     const pending = await readAllChatOutboxIDB();
@@ -1659,40 +1416,21 @@ export async function flushPendingChatOutbox(): Promise<void> {
         await removeChatOutboxIDB(item.id);
         continue;
       }
-      const srvPromise = apiFetch(
-        `/api/chat-messages/${encodeURIComponent(item.chatId)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            message: item.message,
-            userFallbackProfile: item.userFallbackProfile,
-          }),
-        }
-      )
-        .then((res) => {
-          const ct = (res.headers.get('content-type') || '').toLowerCase();
-          return res.ok && ct.includes('application/json');
-        })
-        .catch(() => false);
-
-      let fsOk = false;
-      if (!isFirestoreWriteQuotaExhausted()) {
-        fsOk = await safeFirestoreWrite(
-          () =>
-            setDoc(
-              doc(db, 'chats', item.chatId, 'messages', item.message.id),
-              item.message
-            ),
-          `chats/${item.chatId}/messages/${item.message.id}`,
-          OperationType.CREATE,
-          10_000
-        );
+      if (isFirestoreWriteQuotaExhausted()) {
+        break;
       }
 
-      await srvPromise;
+      const fsOk = await safeFirestoreWrite(
+        () =>
+          setDoc(
+            doc(db, 'chats', item.chatId, 'messages', item.message.id),
+            item.message
+          ),
+        `chats/${item.chatId}/messages/${item.message.id}`,
+        OperationType.CREATE,
+        10_000
+      );
 
-      // Remove from outbox ONLY after Firebase Firestore actually persists it
       if (fsOk) {
         await removeChatOutboxIDB(item.id);
       }
@@ -1709,9 +1447,8 @@ if (typeof window !== 'undefined') {
 }
 
 /**
- * Real-time subscription to 1-on-1 messages for a specific chatId (= user's userId)
- * Powered by IndexedDB (`readChatMessagesFromIDB`) + Express SSE (`/api/chat-stream/:chatId`) + Live Firestore `onSnapshot`
- * Works identically on Vercel (`*.vercel.app`), Cloud Run (`*.run.app`), and custom domains!
+ * Real-time subscription to 1-on-1 messages for a specific authorized Admin room (`admin_<userId>`).
+ * 100% Firebase Cloud Firestore `onSnapshot` (limitToLast 100 to minimize read tokens) + instant IndexedDB hydration.
  */
 export function subscribeToChatMessages(
   chatId: string,
@@ -1737,22 +1474,21 @@ export function subscribeToChatMessages(
     (emitData, emitError) => {
       let idbMsgs: ChatMessage[] = [];
       let fsMsgs: ChatMessage[] = [];
-      let srvMsgs: ChatMessage[] = [];
+      let hasLiveServerSnapshot = false;
 
       const publishMerged = () => {
         const prevMem = chatMessagesMemoryCache.get(chatId) || [];
         const step1 = mergeMessageListsById(prevMem, idbMsgs);
-        const step2 = mergeMessageListsById(step1, fsMsgs);
-        const merged = mergeMessageListsById(step2, srvMsgs);
+        const merged = mergeMessageListsById(step1, fsMsgs);
         chatMessagesLoadedSet.add(chatId);
         persistChatMessagesToStorage(chatId, merged);
         emitData(merged);
       };
 
-      // 1. Instant <3ms IndexedDB thread hydration (up to 1,000 messages + inline previews)
+      // 1. Instant <3ms IndexedDB thread hydration (up to 1,000 messages)
       readChatMessagesFromIDB(chatId)
         .then((stored) => {
-          if (stored.length > 0) {
+          if (stored.length > 0 && !hasLiveServerSnapshot) {
             idbMsgs = stored;
             publishMerged();
           } else {
@@ -1764,170 +1500,61 @@ export function subscribeToChatMessages(
       // 2. Flush any pending outbox messages queued in IndexedDB
       void flushPendingChatOutbox();
 
-      const updateUserCacheFromServer = (rawUser: any) => {
-        if (!rawUser || typeof rawUser.userId !== 'string') return;
-        const prevUser = knownChatUsersCache.get(chatId);
-        const srvUser = mapDocToChatUserProfile(chatId, rawUser);
-        const mergedUser = prevUser
-          ? mergeChatUserLists([prevUser], [srvUser])[0] || srvUser
-          : srvUser;
-        knownChatUsersCache.set(chatId, mergedUser);
-        void writeChatUsersToIDB(mergedUser);
-      };
-
-      const pullServerMessages = async () => {
-        try {
-          const res = await apiFetch(
-            `/api/chat-messages/${encodeURIComponent(chatId)}`,
-            { cache: 'no-store' }
-          );
-          if (!res.ok) return;
-          const ct = (res.headers.get('content-type') || '').toLowerCase();
-          if (!ct.includes('application/json')) return;
-          const data = await res.json();
-          if (Array.isArray(data?.messages)) {
-            srvMsgs = data.messages as ChatMessage[];
-            publishMerged();
-          }
-          if (data?.userStatus) {
-            updateUserCacheFromServer(data.userStatus);
-          }
-        } catch {
-          // ignore network error
-        }
-      };
-
-      void pullServerMessages();
-
-      // 3. Connect to real-time SSE stream (`/api/chat-stream/:chatId`) for <10ms push delivery with auto-reconnect
-      let eventSource: EventSource | null = null;
-      let reconnectTimer: number | null = null;
-      let isDisposed = false;
-
-      const connectChatSse = () => {
-        if (isDisposed || typeof window === 'undefined' || typeof EventSource === 'undefined') {
-          return;
-        }
-        try {
-          if (eventSource) {
-            eventSource.close();
-          }
-          eventSource = new EventSource(
-            apiUrl(`/api/chat-stream/${encodeURIComponent(chatId)}`)
-          );
-          eventSource.onmessage = (evt) => {
-            try {
-              const payload = JSON.parse(evt.data);
-              if (!payload) return;
-              if (payload.type === 'snapshot' && Array.isArray(payload.messages)) {
-                srvMsgs = payload.messages as ChatMessage[];
-                if (payload.userStatus) {
-                  updateUserCacheFromServer(payload.userStatus);
-                }
-                publishMerged();
-              } else if (payload.type === 'message' && payload.message?.id) {
-                srvMsgs = mergeMessageListsById(srvMsgs, [
-                  payload.message as ChatMessage,
-                ]);
-                if (payload.userStatus) {
-                  updateUserCacheFromServer(payload.userStatus);
-                }
-                publishMerged();
-              } else if (payload.type === 'cleared') {
-                idbMsgs = [];
-                fsMsgs = [];
-                srvMsgs = [];
-                chatMessagesMemoryCache.set(chatId, []);
-                void deleteChatMessagesFromIDB(chatId);
-                if (payload.userStatus) {
-                  updateUserCacheFromServer(payload.userStatus);
-                }
-                emitData([]);
-              } else if (payload.type === 'status' && payload.userStatus) {
-                updateUserCacheFromServer(payload.userStatus);
-              }
-            } catch {
-              // ignore malformed SSE event
-            }
-          };
-          eventSource.onerror = () => {
-            if (eventSource && eventSource.readyState === EventSource.CLOSED && !isDisposed) {
-              if (reconnectTimer === null) {
-                reconnectTimer = window.setTimeout(() => {
-                  reconnectTimer = null;
-                  connectChatSse();
-                }, 2500);
-              }
-            }
-          };
-        } catch {
-          eventSource = null;
-        }
-      };
-
-      connectChatSse();
-
-      // 4. Real-time Firestore Watch stream (`chats/{chatId}/messages`) up to 500 messages
-      //    Guarantees instant 2-way delivery when Firestore quota is available
+      // 3. Real-time Firestore Watch stream (`chats/{chatId}/messages`) capped to latest 100 messages for token efficiency
       const msgsQuery = query(
         collection(db, 'chats', chatId, 'messages'),
         orderBy('createdAt', 'asc'),
-        limitToLast(500)
+        limitToLast(100)
       );
       const unsubFs = onSnapshot(
         msgsQuery,
-        (snapshot) => {
+        async (snapshot) => {
+          if (!snapshot.metadata.fromCache) {
+            hasLiveServerSnapshot = true;
+          }
           const list: ChatMessage[] = [];
           snapshot.forEach((docSnap) => {
             const data = docSnap.data() as ChatMessage;
-            if (data && data.id && (data.text || data.mediaId)) {
+            if (data && data.id && (data.text || data.mediaId || data.mediaUrl)) {
               list.push(data);
             }
           });
+
+          // If authoritative server confirmed 0 messages AND outbox is empty, clear deleted stale local thread
+          if (!snapshot.metadata.fromCache && list.length === 0) {
+            let pendingCountForChat = 0;
+            try {
+              const outbox = await readAllChatOutboxIDB();
+              pendingCountForChat = outbox.filter((o) => o.chatId === chatId).length;
+            } catch {
+              pendingCountForChat = 0;
+            }
+            if (pendingCountForChat === 0) {
+              idbMsgs = [];
+              fsMsgs = [];
+              chatMessagesLoadedSet.add(chatId);
+              chatMessagesMemoryCache.set(chatId, []);
+              void deleteChatMessagesFromIDB(chatId);
+              try {
+                localStorage.removeItem(`${CHAT_MSGS_STORAGE_PREFIX}${chatId}`);
+              } catch {
+                // ignore
+              }
+              emitData([]);
+              return;
+            }
+          }
+
           fsMsgs = list;
           publishMerged();
         },
         (err) => {
           handleFirestoreError(err, OperationType.LIST, path);
-          void pullServerMessages();
+          emitError(err);
         }
       );
 
-      const handleWakeup = () => {
-        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-          return;
-        }
-        void pullServerMessages();
-      };
-
-      if (typeof window !== 'undefined') {
-        window.addEventListener('focus', handleWakeup);
-        window.addEventListener('online', handleWakeup);
-        document.addEventListener('visibilitychange', handleWakeup);
-      }
-
-      // Fast 2s backup poll while chat is visible in case reverse proxy buffers SSE
-      const pollTimer = window.setInterval(() => {
-        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-          return;
-        }
-        void pullServerMessages();
-      }, 2000);
-
       return () => {
-        isDisposed = true;
-        window.clearInterval(pollTimer);
-        if (reconnectTimer !== null) {
-          window.clearTimeout(reconnectTimer);
-        }
-        if (typeof window !== 'undefined') {
-          window.removeEventListener('focus', handleWakeup);
-          window.removeEventListener('online', handleWakeup);
-          document.removeEventListener('visibilitychange', handleWakeup);
-        }
-        if (eventSource) {
-          eventSource.close();
-        }
         unsubFs();
       };
     },
@@ -1937,9 +1564,8 @@ export function subscribeToChatMessages(
 }
 
 /**
- * Sends a real-time message (up to 10,000 characters + up to 50MB Image/PDF/Video/Audio attachment)
- * using IndexedDB (`chat_threads` + `chat_outbox`) + Express Server (`/api/chat-messages/:chatId`) + Cloud Firestore (`chats/{chatId}/messages`).
- * Guarantees 100% delivery between Visitor and Owner across both Vercel and Cloud Run!
+ * Sends a real-time message (up to 10,000 chars + Image/Document up to 8 MB)
+ * using 100% Cloud Firestore (`chats/{chatId}/messages` + `chat_users/{chatId}`) and IndexedDB outbox resilience.
  */
 export async function sendDirectChatMessage(params: {
   chatId: string;
@@ -1974,7 +1600,7 @@ export async function sendDirectChatMessage(params: {
   const now = Date.now();
   const messageId = `m_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
   const safeSenderName = (
-    params.senderName || (params.senderRole === 'admin' ? 'Owner' : 'Student')
+    params.senderName || (params.senderRole === 'admin' ? 'Owner' : 'Admin')
   )
     .trim()
     .slice(0, 60);
@@ -2073,82 +1699,51 @@ export async function sendDirectChatMessage(params: {
   knownChatUsersCache.set(params.chatId, updatedUserProfile);
   void writeChatUsersToIDB(updatedUserProfile);
 
-  // 3. Deliver to BOTH Express Server (`/api/chat-messages/:chatId`) AND Cloud Firestore (`chats/{chatId}/messages`)
-  //    Await BOTH so Firestore sync completes cleanly across devices before clearing IndexedDB outbox!
-  const serverDeliveryPromise = (async (): Promise<boolean> => {
-    try {
-      const res = await apiFetch(
-        `/api/chat-messages/${encodeURIComponent(params.chatId)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            message: msgPayload,
-            userFallbackProfile: params.userFallbackProfile,
-          }),
-        }
-      );
-      const ct = (res.headers.get('content-type') || '').toLowerCase();
-      return res.ok && ct.includes('application/json');
-    } catch {
-      return false;
-    }
-  })();
-
-  const firestoreDeliveryPromise = (async (): Promise<boolean> => {
-    if (isFirestoreWriteQuotaExhausted()) return false;
-    const msgRef = doc(db, 'chats', params.chatId, 'messages', messageId);
-    const userRef = doc(db, 'chat_users', params.chatId);
-
-    const userDocPayload: Record<string, any> = {
-      userId: params.chatId,
-      name: resolvedUserNameSafe,
-      avatarUrl: resolvedAvatar,
-      hasSetName: true,
-      createdAt: resolvedCreatedAt,
-      updatedAt: now,
-      lastMessageText: previewSummary,
-      lastMessageAt: now,
-      lastMessageSenderRole: params.senderRole,
-      unreadByAdmin: nextUnreadAdmin,
-      unreadByUser: nextUnreadUser,
-      ...(params.senderRole === 'admin'
-        ? { adminLastReadAt: now }
-        : { userLastReadAt: now }),
-    };
-
-    const [msgOk] = await Promise.all([
-      safeFirestoreWrite(
-        () => setDoc(msgRef, msgPayload),
-        `chats/${params.chatId}/messages/${messageId}`,
-        OperationType.CREATE,
-        10_000
-      ),
-      safeFirestoreWrite(
-        () => setDoc(userRef, userDocPayload, { merge: true }),
-        `chat_users/${params.chatId}`,
-        OperationType.WRITE,
-        10_000
-      ),
-    ]);
-
-    return msgOk;
-  })();
-
-  const [srvOk, fsOk] = await Promise.all([
-    serverDeliveryPromise,
-    firestoreDeliveryPromise,
-  ]);
-
-  if (fsOk) {
-    await removeChatOutboxIDB(messageId);
+  // 3. Deliver exclusively via Cloud Firestore (`chats/{chatId}/messages` + `chat_users/{chatId}`)
+  if (isFirestoreWriteQuotaExhausted()) {
+    return false;
   }
 
-  if (fsOk || srvOk) {
+  const msgRef = doc(db, 'chats', params.chatId, 'messages', messageId);
+  const userRef = doc(db, 'chat_users', params.chatId);
+
+  const userDocPayload: Record<string, any> = {
+    userId: params.chatId,
+    name: resolvedUserNameSafe,
+    avatarUrl: resolvedAvatar,
+    hasSetName: true,
+    createdAt: resolvedCreatedAt,
+    updatedAt: now,
+    lastMessageText: previewSummary,
+    lastMessageAt: now,
+    lastMessageSenderRole: params.senderRole,
+    unreadByAdmin: nextUnreadAdmin,
+    unreadByUser: nextUnreadUser,
+    ...(params.senderRole === 'admin'
+      ? { adminLastReadAt: now }
+      : { userLastReadAt: now }),
+  };
+
+  const [msgOk] = await Promise.all([
+    safeFirestoreWrite(
+      () => setDoc(msgRef, msgPayload),
+      `chats/${params.chatId}/messages/${messageId}`,
+      OperationType.CREATE,
+      10_000
+    ),
+    safeFirestoreWrite(
+      () => setDoc(userRef, userDocPayload, { merge: true }),
+      `chat_users/${params.chatId}`,
+      OperationType.WRITE,
+      10_000
+    ),
+  ]);
+
+  if (msgOk) {
+    await removeChatOutboxIDB(messageId);
     return true;
   }
 
-  // Keep queued in IndexedDB outbox if device is offline so it auto-flushes on reconnect
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return true;
   }
@@ -2156,8 +1751,10 @@ export async function sendDirectChatMessage(params: {
   return false;
 }
 
+const lastReadWriteAtByChat = new Map<string, number>();
+
 /**
- * Resets unread count & advances peer read watermark in IndexedDB + Express Server + Firestore
+ * Resets unread count & advances peer read watermark in IndexedDB + Cloud Firestore (with 3s write debounce).
  */
 export async function markDirectChatAsRead(
   chatId: string,
@@ -2166,20 +1763,25 @@ export async function markDirectChatAsRead(
 ): Promise<void> {
   if (!isAuthorizedDirectChatUser(chatId)) return;
   const cached = knownChatUsersCache.get(chatId);
-  const watermark = Math.max(Date.now(), latestPeerMessageAt || 0);
+  const now = Date.now();
+  const watermark = Math.max(now, latestPeerMessageAt || 0);
+  const debounceKey = `${chatId}:${readerRole}`;
 
   if (readerRole === 'admin') {
     const prevRead = cached?.adminLastReadAt || 0;
     const unread = cached?.unreadByAdmin || 0;
-    const needsUpdate =
-      unread > 0 ||
-      (typeof latestPeerMessageAt === 'number' &&
-        latestPeerMessageAt > 0 &&
-        prevRead < latestPeerMessageAt);
-    if (!needsUpdate) return;
+    const hasNewPeerMsg =
+      typeof latestPeerMessageAt === 'number' &&
+      latestPeerMessageAt > 0 &&
+      prevRead < latestPeerMessageAt;
+    if (unread <= 0 && !hasNewPeerMsg) return;
+
+    const lastWriteAt = lastReadWriteAtByChat.get(debounceKey) || 0;
+    if (unread <= 0 && now - lastWriteAt < 3000) return;
 
     const nextRead = Math.max(prevRead, watermark);
-    const now = Date.now();
+    lastReadWriteAtByChat.set(debounceKey, now);
+
     if (cached) {
       const updated = {
         ...cached,
@@ -2190,16 +1792,6 @@ export async function markDirectChatAsRead(
       knownChatUsersCache.set(chatId, updated);
       void writeChatUsersToIDB(updated);
     }
-
-    void apiFetch('/api/chat-users/read', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chatId,
-        readerRole: 'admin',
-        latestPeerMessageAt: nextRead,
-      }),
-    }).catch(() => {});
 
     if (cached && !isFirestoreWriteQuotaExhausted()) {
       const safeName =
@@ -2228,15 +1820,18 @@ export async function markDirectChatAsRead(
   } else {
     const prevRead = cached?.userLastReadAt || 0;
     const unread = cached?.unreadByUser || 0;
-    const needsUpdate =
-      unread > 0 ||
-      (typeof latestPeerMessageAt === 'number' &&
-        latestPeerMessageAt > 0 &&
-        prevRead < latestPeerMessageAt);
-    if (!needsUpdate) return;
+    const hasNewPeerMsg =
+      typeof latestPeerMessageAt === 'number' &&
+      latestPeerMessageAt > 0 &&
+      prevRead < latestPeerMessageAt;
+    if (unread <= 0 && !hasNewPeerMsg) return;
+
+    const lastWriteAt = lastReadWriteAtByChat.get(debounceKey) || 0;
+    if (unread <= 0 && now - lastWriteAt < 3000) return;
 
     const nextRead = Math.max(prevRead, watermark);
-    const now = Date.now();
+    lastReadWriteAtByChat.set(debounceKey, now);
+
     if (cached) {
       const updated = {
         ...cached,
@@ -2247,16 +1842,6 @@ export async function markDirectChatAsRead(
       knownChatUsersCache.set(chatId, updated);
       void writeChatUsersToIDB(updated);
     }
-
-    void apiFetch('/api/chat-users/read', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chatId,
-        readerRole: 'user',
-        latestPeerMessageAt: nextRead,
-      }),
-    }).catch(() => {});
 
     if (cached && !isFirestoreWriteQuotaExhausted()) {
       const safeName =
@@ -2271,10 +1856,10 @@ export async function markDirectChatAsRead(
               userId: chatId,
               name: safeName,
               avatarUrl: sanitizeAvatarForChat(cached.avatarUrl),
-              createdAt: cached.createdAt || Date.now(),
+              createdAt: cached.createdAt || now,
               unreadByUser: 0,
               userLastReadAt: nextRead,
-              updatedAt: Date.now(),
+              updatedAt: now,
             },
             { merge: true }
           ),
@@ -2286,7 +1871,7 @@ export async function markDirectChatAsRead(
 }
 
 /**
- * Owner/Admin: Pin or Unpin a chat to keep it at the top of the inbox (IndexedDB + Server + Firebase User sync)
+ * Owner/Admin: Pin or Unpin a chat to keep it at the top of the inbox (IndexedDB + Firestore)
  */
 export async function togglePinChatUser(
   chatId: string,
@@ -2314,15 +1899,7 @@ export async function togglePinChatUser(
     void writeChatUsersToIDB(updated);
   }
 
-  const srvPromise = apiFetch('/api/chat-users/meta', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chatId, pinnedByAdmin: pinned }),
-  })
-    .then((r) => r.ok)
-    .catch(() => false);
-
-  const fsOk = await safeFirestoreWrite(
+  return safeFirestoreWrite(
     () =>
       setDoc(
         doc(db, 'chat_users', chatId),
@@ -2340,12 +1917,10 @@ export async function togglePinChatUser(
     path,
     OperationType.UPDATE
   );
-  const srvOk = await srvPromise;
-  return fsOk || srvOk;
 }
 
 /**
- * Owner/Admin: Set or clear a custom chat wallpaper for a specific user thread (IndexedDB + Server + Firebase User sync)
+ * Owner/Admin: Set or clear a custom chat wallpaper for a specific admin thread (IndexedDB + Firestore)
  */
 export async function updateChatUserWallpaper(
   chatId: string,
@@ -2358,22 +1933,8 @@ export async function updateChatUserWallpaper(
   const path = `chat_users/${cleanId}`;
   const now = Date.now();
 
-  const srvPromise = apiFetch('/api/chat-users/meta', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      chatId: cleanId,
-      wallpaperUrl: cleanWall,
-      fallbackName: fallbackProfile?.name,
-      avatarUrl: fallbackProfile?.avatarUrl,
-    }),
-  })
-    .then((r) => r.ok)
-    .catch(() => false);
-
   const userRef = doc(db, 'chat_users', cleanId);
   const existing = knownChatUsersCache.get(cleanId);
-  let fsOk = false;
 
   if (!existing) {
     const fallbackName = (fallbackProfile?.name || `Account ${cleanId.slice(-5)}`)
@@ -2393,81 +1954,69 @@ export async function updateChatUserWallpaper(
     const mapped = mapDocToChatUserProfile(cleanId, payload);
     knownChatUsersCache.set(cleanId, mapped);
     void writeChatUsersToIDB(mapped);
-    fsOk = await safeFirestoreWrite(
+    return safeFirestoreWrite(
       () => setDoc(userRef, payload, { merge: true }),
-      path,
-      OperationType.UPDATE
-    );
-  } else {
-    const safeName =
-      existing.name && existing.name.trim().length >= 2
-        ? existing.name.trim().slice(0, 60)
-        : `Account ${cleanId.slice(-5)}`;
-    const updated = {
-      ...existing,
-      wallpaperUrl: cleanWall,
-      updatedAt: now,
-    };
-    knownChatUsersCache.set(cleanId, updated);
-    void writeChatUsersToIDB(updated);
-    fsOk = await safeFirestoreWrite(
-      () =>
-        setDoc(
-          userRef,
-          {
-            userId: cleanId,
-            name: safeName,
-            avatarUrl: sanitizeAvatarForChat(existing.avatarUrl),
-            createdAt: existing.createdAt || now,
-            wallpaperUrl: cleanWall,
-            updatedAt: now,
-          },
-          { merge: true }
-        ),
       path,
       OperationType.UPDATE
     );
   }
 
-  const srvOk = await srvPromise;
-  return fsOk || srvOk;
+  const safeName =
+    existing.name && existing.name.trim().length >= 2
+      ? existing.name.trim().slice(0, 60)
+      : `Account ${cleanId.slice(-5)}`;
+  const updated = {
+    ...existing,
+    wallpaperUrl: cleanWall,
+    updatedAt: now,
+  };
+  knownChatUsersCache.set(cleanId, updated);
+  void writeChatUsersToIDB(updated);
+  return safeFirestoreWrite(
+    () =>
+      setDoc(
+        userRef,
+        {
+          userId: cleanId,
+          name: safeName,
+          avatarUrl: sanitizeAvatarForChat(existing.avatarUrl),
+          createdAt: existing.createdAt || now,
+          wallpaperUrl: cleanWall,
+          updatedAt: now,
+        },
+        { merge: true }
+      ),
+    path,
+    OperationType.UPDATE
+  );
 }
 
 /**
- * Deletes a chat thread's messages from IndexedDB, Express Server, and Firestore storage:
- * - 'sender_clear': Clears all messages for the sender while preserving their user profile
- * - 'admin_delete': Deletes all messages + removes the chat thread from Firestore & server registry
+ * Deletes a chat thread's messages AND chunked attachments from IndexedDB + Cloud Firestore storage
+ * to keep Spark 1 GiB storage clean:
+ * - 'sender_clear': Clears messages + media_chunks while preserving profile
+ * - 'admin_delete': Deletes messages + media_chunks + chat_users document
  */
 export async function deleteChatHistory(params: {
   chatId: string;
   mode: 'sender_clear' | 'admin_delete';
   ownerToken?: string;
 }): Promise<boolean> {
-  const { chatId, mode, ownerToken } = params;
+  const { chatId, mode } = params;
   if (!isAuthorizedDirectChatUser(chatId)) return false;
   const userPath = `chat_users/${chatId}`;
 
-  const srvDeletePromise = apiFetch(
-    `/api/chat-messages/${encodeURIComponent(chatId)}?mode=${encodeURIComponent(mode)}`,
-    { method: 'DELETE' }
-  )
-    .then((r) => r.ok)
-    .catch(() => false);
-
-  if (mode === 'admin_delete' && ownerToken) {
-    void apiFetch(`/api/chat-users/${encodeURIComponent(chatId)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${ownerToken}` },
-    }).catch(() => {});
-  }
-
   if (!isFirestoreWriteQuotaExhausted()) {
     try {
-      const msgsSnap = await getDocs(
-        query(collection(db, 'chats', chatId, 'messages'), limit(500))
-      );
+      const [msgsSnap, chunksSnap] = await Promise.all([
+        getDocs(query(collection(db, 'chats', chatId, 'messages'), limit(500))),
+        getDocs(query(collection(db, 'chats', chatId, 'media_chunks'), limit(500))),
+      ]);
       const delPromises: Promise<unknown>[] = [];
       msgsSnap.forEach((d) => {
+        delPromises.push(deleteDoc(d.ref).catch(() => {}));
+      });
+      chunksSnap.forEach((d) => {
         delPromises.push(deleteDoc(d.ref).catch(() => {}));
       });
       await Promise.all(delPromises);
@@ -2503,13 +2052,9 @@ export async function deleteChatHistory(params: {
   }
 
   await Promise.all([
-    srvDeletePromise,
     deleteChatMessagesFromIDB(chatId),
     clearChatOutboxForThreadIDB(chatId),
     deleteChatMediaFromIndexedDB(chatId),
-    apiFetch(`/api/chat-media/by-chat/${encodeURIComponent(chatId)}`, {
-      method: 'DELETE',
-    }).catch(() => {}),
   ]);
 
   broadcastChatMessagesToSubscribers(chatId, []);
@@ -2521,40 +2066,4 @@ export async function deleteChatHistory(params: {
   }
 
   return true;
-}
-
-/**
- * Cleans up legacy unnamed visitors on Express backup only (Firestore is strictly locked to u_mwezhuoi_khdot8).
- */
-export async function purgeUnnamedBotVisitors(params?: {
-  ownerToken?: string;
-  includeZeroMessageLinux?: boolean;
-  force?: boolean;
-}): Promise<number> {
-  let deletedCount = 0;
-
-  if (params?.ownerToken) {
-    try {
-      const res = await apiFetch('/api/chat-users/purge-unnamed', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${params.ownerToken}`,
-        },
-        body: JSON.stringify({
-          includeZeroMessageLinux: Boolean(params?.includeZeroMessageLinux),
-        }),
-      });
-      if (res.ok) {
-        const body = await res.json();
-        if (typeof body?.removedCount === 'number') {
-          deletedCount = Math.max(deletedCount, body.removedCount);
-        }
-      }
-    } catch {
-      // ignore offline backup cleanup error
-    }
-  }
-
-  return deletedCount;
 }

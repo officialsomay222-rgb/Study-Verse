@@ -1,14 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Download,
   Eye,
   FileText,
-  Film,
   Image as ImageIcon,
   Loader2,
   Maximize2,
-  Music,
+  RotateCw,
   X,
 } from 'lucide-react';
 import { ChatMessage } from '../types';
@@ -18,8 +17,8 @@ import {
   fetchAndVerifyMediaBlob,
   formatFileSize,
   getCachedMediaSync,
-  getChatMediaServerFileUrl,
   getFileExtensionBadge,
+  isValidImageSrc,
   resolveMediaFromIndexedDB,
   StoredChatMedia,
 } from '../utils/chatMediaStorage';
@@ -44,21 +43,12 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
   );
   const [displaySrc, setDisplaySrc] = useState<string>(() => {
     const cached = getCachedMediaSync(msg.mediaId);
-    if (cached?.previewDataUrl || cached?.dataUrl || msg.mediaUrl) {
-      return cached?.previewDataUrl || cached?.dataUrl || msg.mediaUrl || '';
-    }
-    if (
-      msg.mediaId &&
-      (msg.mediaType === 'video' || msg.mediaType === 'audio')
-    ) {
-      return getChatMediaServerFileUrl(
-        msg.mediaId,
-        msg.mediaName || 'media',
-        false
-      );
-    }
-    return '';
+    const candidate = cached?.previewDataUrl || cached?.dataUrl || msg.mediaUrl || '';
+    return isValidImageSrc(candidate) ? candidate : '';
   });
+  const [recoveredSrc, setRecoveredSrc] = useState<string>('');
+  const [imageBroken, setImageBroken] = useState<boolean>(false);
+  const [isRecovering, setIsRecovering] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(
     Boolean((msg.mediaId || msg.mediaUrl) && !getCachedMediaSync(msg.mediaId))
   );
@@ -67,6 +57,30 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
   const [isPreparingPreview, setIsPreparingPreview] = useState(false);
   const [isLightboxOpen, setIsLightboxOpen] = useState(false);
   const [pdfPreviewBlobUrl, setPdfPreviewBlobUrl] = useState<string | null>(null);
+
+  const recoveryAttemptedRef = useRef<boolean>(false);
+  const recoveredObjectUrlRef = useRef<string | null>(null);
+
+  // Reset recovery state whenever message attachment changes
+  useEffect(() => {
+    recoveryAttemptedRef.current = false;
+    setImageBroken(false);
+    setIsRecovering(false);
+    if (recoveredObjectUrlRef.current) {
+      URL.revokeObjectURL(recoveredObjectUrlRef.current);
+      recoveredObjectUrlRef.current = null;
+    }
+    setRecoveredSrc('');
+  }, [msg.id, msg.mediaId, msg.mediaUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (recoveredObjectUrlRef.current) {
+        URL.revokeObjectURL(recoveredObjectUrlRef.current);
+        recoveredObjectUrlRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -122,34 +136,42 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
     onMediaLoaded,
   ]);
 
-  // Create lightweight object/stream URL only when needed
+  // Create validated object URL when Blob exists or when inline image needs decoding
   useEffect(() => {
     let cancelled = false;
     let createdObjectUrl: string | null = null;
-    const type = resolved?.mediaType || msg.mediaType || 'image';
+    const rawType = resolved?.mediaType || msg.mediaType || 'image';
+    const type = rawType === 'video' || rawType === 'audio' ? 'file' : rawType;
 
     if (type === 'file') {
       setDisplaySrc('');
       return;
     }
 
-    const hasInlineThumb = Boolean(msg.mediaUrl || resolved?.previewDataUrl);
-    if (type === 'image' && hasInlineThumb && !isLightboxOpen) {
-      setDisplaySrc(resolved?.previewDataUrl || msg.mediaUrl || '');
+    const inlineCandidate =
+      (isValidImageSrc(resolved?.previewDataUrl) && resolved?.previewDataUrl) ||
+      (isValidImageSrc(msg.mediaUrl) && msg.mediaUrl) ||
+      '';
+
+    if (inlineCandidate && !resolved?.blob && !isLightboxOpen) {
+      setDisplaySrc(inlineCandidate);
+      setImageBroken(false);
       return;
     }
 
-    void createObjectUrlForMediaRecord(resolved, msg.mediaUrl).then((res) => {
+    void createObjectUrlForMediaRecord(resolved, inlineCandidate).then((res) => {
       if (cancelled) {
         if (res?.isObjectUrl && res.url) {
           URL.revokeObjectURL(res.url);
         }
         return;
       }
-      if (res?.isObjectUrl) {
+      if (res?.isObjectUrl && res.url) {
         createdObjectUrl = res.url;
       }
-      setDisplaySrc(res?.url || resolved?.previewDataUrl || msg.mediaUrl || '');
+      const nextUrl = res?.url || inlineCandidate || '';
+      setDisplaySrc(nextUrl);
+      if (nextUrl) setImageBroken(false);
     });
 
     return () => {
@@ -170,23 +192,20 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
 
   if (!msg.mediaId && !msg.mediaUrl) return null;
 
-  const effectiveType = resolved?.mediaType || msg.mediaType || 'image';
-  const fallbackServerStreamUrl =
-    msg.mediaId && (effectiveType === 'video' || effectiveType === 'audio')
-      ? getChatMediaServerFileUrl(
-          msg.mediaId,
-          resolved?.fileName || msg.mediaName || 'media',
-          false
-        )
-      : '';
-  const effectiveSrc =
-    displaySrc ||
-    resolved?.previewDataUrl ||
-    msg.mediaUrl ||
-    resolved?.serverFileUrl ||
-    fallbackServerStreamUrl ||
+  const rawType = resolved?.mediaType || msg.mediaType || 'image';
+  const effectiveType = rawType === 'video' || rawType === 'audio' ? 'file' : rawType;
+
+  const validatedInline =
+    (isValidImageSrc(resolved?.previewDataUrl) && resolved?.previewDataUrl) ||
+    (isValidImageSrc(msg.mediaUrl) && msg.mediaUrl) ||
     '';
-  const bubbleThumbSrc = resolved?.previewDataUrl || msg.mediaUrl || effectiveSrc;
+
+  const effectiveSrc =
+    recoveredSrc ||
+    (isValidImageSrc(displaySrc) ? displaySrc : '') ||
+    validatedInline ||
+    '';
+
   const effectiveName = resolved?.fileName || msg.mediaName || 'attachment';
   const effectiveMime =
     resolved?.mimeType || msg.mediaMimeType || 'application/octet-stream';
@@ -198,7 +217,6 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
     effectiveName.toLowerCase().endsWith('.pdf');
   const hasDownloadableSource = Boolean(
     resolved?.blob ||
-      resolved?.serverFileUrl ||
       resolved?.dataUrl ||
       msg.mediaId ||
       msg.mediaUrl
@@ -250,35 +268,59 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
           setResolved({ ...resolved, blob: verifiedPdfBlob, isPreviewOnly: false });
         }
         setPdfPreviewBlobUrl(URL.createObjectURL(verifiedPdfBlob));
-        return;
-      }
-      if (resolved?.serverFileUrl) {
-        setPdfPreviewBlobUrl(resolved.serverFileUrl);
-      } else if (msg.mediaId) {
-        setPdfPreviewBlobUrl(
-          getChatMediaServerFileUrl(msg.mediaId, effectiveName, false)
-        );
       }
     } finally {
       setIsPreparingPreview(false);
     }
   };
 
-  const handleRecoverMediaStream = async () => {
-    if (!msg.mediaId) return;
-    const blob = await fetchAndVerifyMediaBlob({
-      mediaId: msg.mediaId,
-      chatId,
-      blob: resolved?.blob,
-      dataUrl: resolved?.dataUrl || msg.mediaUrl,
-      fileName: effectiveName,
-      mimeType: effectiveMime,
-    });
-    if (blob) {
-      setResolved((prev) =>
-        prev ? { ...prev, blob, isPreviewOnly: false } : prev
-      );
-      setDisplaySrc(URL.createObjectURL(blob));
+  const handleRecoverMediaStream = async (forceManual = false) => {
+    if (!forceManual && recoveryAttemptedRef.current) {
+      setImageBroken(true);
+      return;
+    }
+    recoveryAttemptedRef.current = true;
+    setIsRecovering(true);
+    try {
+      const blob = await fetchAndVerifyMediaBlob({
+        mediaId: msg.mediaId,
+        chatId,
+        blob: resolved?.blob,
+        dataUrl: resolved?.dataUrl || msg.mediaUrl,
+        fileName: effectiveName,
+        mimeType: effectiveMime,
+      });
+      if (blob && blob.size > 0) {
+        if (recoveredObjectUrlRef.current) {
+          URL.revokeObjectURL(recoveredObjectUrlRef.current);
+        }
+        const objUrl = URL.createObjectURL(blob);
+        recoveredObjectUrlRef.current = objUrl;
+        setResolved((prev) =>
+          prev
+            ? { ...prev, blob, isPreviewOnly: false }
+            : {
+                mediaId: msg.mediaId || `rec_${msg.createdAt}`,
+                chatId,
+                mediaType: 'image',
+                mimeType: blob.type || effectiveMime,
+                fileName: effectiveName,
+                fileSize: blob.size,
+                blob,
+                dataUrl: '',
+                createdAt: msg.createdAt,
+              }
+        );
+        setRecoveredSrc(objUrl);
+        setDisplaySrc(objUrl);
+        setImageBroken(false);
+      } else {
+        setImageBroken(true);
+      }
+    } catch {
+      setImageBroken(true);
+    } finally {
+      setIsRecovering(false);
     }
   };
 
@@ -301,19 +343,22 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
 
   return (
     <div className={isDefaultCaption ? '' : 'mb-2'}>
-      {effectiveType === 'image' && bubbleThumbSrc && (
+      {effectiveType === 'image' && effectiveSrc && !imageBroken && (
         <div className="relative group overflow-hidden rounded-2xl border border-white/15 bg-black/20">
           <img
-            src={bubbleThumbSrc}
+            src={effectiveSrc}
             alt={effectiveName}
             loading="lazy"
             decoding="async"
-            onLoad={() => onMediaLoaded?.()}
+            onLoad={() => {
+              setImageBroken(false);
+              onMediaLoaded?.();
+            }}
             onError={() => {
-              void handleRecoverMediaStream();
+              void handleRecoverMediaStream(false);
             }}
             onClick={() => setIsLightboxOpen(true)}
-            className="max-h-[240px] w-full object-cover cursor-pointer"
+            className="max-h-[240px] min-h-[72px] w-full object-cover cursor-pointer bg-black/15"
           />
           <div className="absolute bottom-2 right-2 flex items-center gap-1.5">
             <button
@@ -324,93 +369,92 @@ export const ChatMediaAttachment: React.FC<ChatMediaAttachmentProps> = ({
             >
               <Maximize2 size={12} />
             </button>
+            <button
+              type="button"
+              onClick={(e) => void handleTriggerDownload(e)}
+              disabled={isDownloading}
+              title="Download image"
+              className="w-7 h-7 rounded-full bg-black/75 hover:bg-black/90 text-white flex items-center justify-center cursor-pointer disabled:opacity-60"
+            >
+              {isDownloading ? (
+                <Loader2 size={12} className="animate-spin" />
+              ) : downloadDone ? (
+                <Check size={12} className="text-emerald-400" />
+              ) : (
+                <Download size={12} />
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {effectiveType === 'image' && (!effectiveSrc || imageBroken) && !isLoading && (
+        <div
+          className={`w-full rounded-2xl px-3 py-2.5 flex items-center justify-between gap-2.5 border ${
+            isMine
+              ? 'bg-black/25 border-white/15 text-white'
+              : isDark
+              ? 'bg-white/[0.06] border-white/10 text-gray-100'
+              : 'bg-gray-100 border-gray-200 text-gray-900'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <div className="w-8 h-8 rounded-xl bg-indigo-500/20 text-indigo-300 border border-indigo-400/30 flex items-center justify-center shrink-0">
+              {isRecovering ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <ImageIcon size={14} />
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-bold truncate leading-tight">{effectiveName}</p>
+              <p className="text-[10px] opacity-75 truncate mt-0.5 tabular-nums">
+                {isRecovering
+                  ? 'Loading image...'
+                  : effectiveSize > 0
+                  ? `Image · ${formatFileSize(effectiveSize)}`
+                  : 'Tap Retry to reload image'}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleRecoverMediaStream(true)}
+              disabled={isRecovering}
+              className={`h-7 px-2.5 rounded-full text-[10.5px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                isMine
+                  ? 'bg-white/15 hover:bg-white/25 text-white'
+                  : isDark
+                  ? 'bg-white/10 hover:bg-white/20 text-indigo-300'
+                  : 'bg-white hover:bg-gray-200 text-indigo-700 border border-gray-200'
+              }`}
+            >
+              <RotateCw size={11} className={isRecovering ? 'animate-spin' : ''} />
+              <span>Retry</span>
+            </button>
+            {hasDownloadableSource && (
               <button
                 type="button"
                 onClick={(e) => void handleTriggerDownload(e)}
                 disabled={isDownloading}
-                title="Download image"
-                className="w-7 h-7 rounded-full bg-black/75 hover:bg-black/90 text-white flex items-center justify-center cursor-pointer disabled:opacity-60"
+                className={`h-7 px-2.5 rounded-full text-[10.5px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                  downloadDone
+                    ? 'bg-emerald-500/25 text-emerald-300'
+                    : isMine
+                    ? 'bg-white/20 hover:bg-white/30 text-white'
+                    : 'bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-400'
+                }`}
               >
-                {isDownloading ? (
-                  <Loader2 size={12} className="animate-spin" />
-                ) : downloadDone ? (
-                  <Check size={12} className="text-emerald-400" />
-                ) : (
-                  <Download size={12} />
-                )}
+                {isDownloading ? <Loader2 size={11} className="animate-spin" /> : <Download size={11} />}
+                <span>Save</span>
               </button>
-            </div>
-          </div>
-        )}
-
-      {effectiveType === 'video' && effectiveSrc && (
-        <div className="overflow-hidden rounded-2xl border border-white/15 bg-black/40 space-y-1.5 p-1.5">
-          <video
-            src={effectiveSrc}
-            controls
-            playsInline
-            preload="none"
-            onLoadedMetadata={() => onMediaLoaded?.()}
-            onError={() => {
-              void handleRecoverMediaStream();
-            }}
-            className="max-h-[230px] w-full rounded-xl bg-black"
-          />
-          <div className="flex items-center justify-between gap-2 px-1.5 py-0.5 text-[11px]">
-            <span className="truncate font-semibold flex items-center gap-1 opacity-90">
-              <Film size={12} className="shrink-0" />
-              <span className="truncate">{effectiveName}</span>
-            </span>
-            <button
-              type="button"
-              onClick={(e) => void handleTriggerDownload(e)}
-              disabled={isDownloading}
-              className="inline-flex items-center gap-1 font-bold underline shrink-0 cursor-pointer disabled:opacity-60"
-            >
-              {isDownloading ? <Loader2 size={11} className="animate-spin" /> : <Download size={11} />}
-              <span>{effectiveSize > 0 ? formatFileSize(effectiveSize) : 'Save'}</span>
-            </button>
+            )}
           </div>
         </div>
       )}
 
-      {effectiveType === 'audio' && effectiveSrc && (
-        <div
-          className={`rounded-2xl p-2.5 space-y-2 border ${
-            isMine
-              ? 'bg-black/20 border-white/15 text-white'
-              : isDark
-              ? 'bg-white/[0.05] border-white/10 text-gray-100'
-              : 'bg-gray-100 border-gray-200 text-gray-900'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="font-bold truncate flex items-center gap-1.5">
-              <Music size={13} className="shrink-0 text-indigo-300" />
-              <span className="truncate">{effectiveName}</span>
-            </span>
-            <button
-              type="button"
-              onClick={(e) => void handleTriggerDownload(e)}
-              disabled={isDownloading}
-              className="text-[10px] opacity-85 hover:opacity-100 shrink-0 tabular-nums inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
-            >
-              {isDownloading ? <Loader2 size={10} className="animate-spin" /> : <Download size={10} />}
-              <span>{effectiveSize > 0 ? formatFileSize(effectiveSize) : 'Audio'}</span>
-            </button>
-          </div>
-          <audio
-            src={effectiveSrc}
-            controls
-            onError={() => {
-              void handleRecoverMediaStream();
-            }}
-            className="w-full h-9"
-          />
-        </div>
-      )}
-
-      {(effectiveType === 'file' || (!effectiveSrc && !isLoading)) && (
+      {effectiveType === 'file' && (
         <div
           className={`w-full rounded-full px-3 py-2 flex items-center justify-between gap-2.5 border transition-colors ${
             isMine

@@ -1,10 +1,11 @@
 import {
   getOrCreateDeviceUserId,
   hasCompletedFinalSyncEpoch,
+  isAuthorizedDirectChatUser,
   isValidRealDisplayName,
+  syncVisitorTelemetryToFirestore,
 } from '../firebase';
 import { UserConfig } from '../types';
-import { apiUrl, apiFetch } from './apiEndpoint';
 
 const STATS_STORAGE_KEY = 'studyverse_visitor_stats_v1';
 
@@ -47,8 +48,7 @@ function writeLocalStats(stats: LocalVisitStats): void {
 }
 
 /**
- * Detects automated headless browsers, search crawlers, uptime bots, and link-preview fetchers
- * so they never pollute Direct Chat or Visitor Telemetry.
+ * Detects automated headless browsers, search crawlers, uptime bots, and link-preview fetchers.
  */
 export function isAutomatedVisitor(): boolean {
   if (typeof navigator === 'undefined' || typeof window === 'undefined') {
@@ -116,7 +116,6 @@ export function collectDeviceSnapshot(): {
   } else if (/Mac OS X|Macintosh/i.test(ua) || platformHint === 'macOS') {
     os = isTouchDevice ? 'iPadOS' : 'macOS';
   } else if (/Linux/i.test(ua) || platformHint === 'Linux') {
-    // Android browsers in "Desktop site" mode send "X11; Linux x86_64"
     os = isTouchDevice ? 'Android (Desktop Mode)' : 'Linux';
   }
 
@@ -145,50 +144,26 @@ export function collectDeviceSnapshot(): {
   };
 }
 
-function postBeaconTelemetry(payload: Record<string, any>, isLeaving: boolean): void {
-  const url = apiUrl('/api/chat-users/telemetry');
-  const body = JSON.stringify(payload);
-
-  if (isLeaving && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
-    try {
-      const blob = new Blob([body], { type: 'application/json' });
-      if (navigator.sendBeacon(url, blob)) {
-        return;
-      }
-    } catch {
-      // fall through to keepalive fetch
-    }
-  }
-
-  try {
-    apiFetch('/api/chat-users/telemetry', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      keepalive: true,
-      body,
-    }).catch(() => {});
-  } catch {
-    // ignore
-  }
-}
-
 export function trackVisitorEvent(
   event: 'enter' | 'leave' | 'action',
   user: UserConfig,
   lastActionLabel?: string
 ): void {
-  // Never track automated bots or visitors who have not submitted their name yet
-  if (isAutomatedVisitor() || !hasCompletedNameGate(user)) {
+  const uid = getOrCreateDeviceUserId(user.userId);
+  // 100% Firebase quota protection: only track authorized Listed Admin rooms
+  if (!isAuthorizedDirectChatUser(uid) || isAutomatedVisitor() || user.isFirstTime) {
+    return;
+  }
+  const cleanName = (user.name || '').trim();
+  if (cleanName.length < 2) {
     return;
   }
 
   const now = Date.now();
-  const uid = getOrCreateDeviceUserId(user.userId);
   const stats = readLocalStats();
   let sessionDurationSec = 0;
 
   if (event === 'enter') {
-    // Prevent counting rapid duplicate enter events within 15s
     if (activeSegmentStartedAt !== null && now - activeSegmentStartedAt < 15_000) {
       return;
     }
@@ -214,26 +189,25 @@ export function trackVisitorEvent(
 
   lastTrackedEventAt = now;
   const device = collectDeviceSnapshot();
-  const cleanName = (user.name || '').trim();
   const actionText =
     lastActionLabel ||
     (event === 'enter' ? 'Entered Site' : event === 'leave' ? 'Left Site' : 'Browsing');
 
-  const serverPayload = {
+  void syncVisitorTelemetryToFirestore({
     userId: uid,
-    name: cleanName,
+    fallbackName: cleanName,
     avatarUrl: user.avatarUrl || '',
     hasSetName: true,
-    event,
-    sessionDurationSec,
-    totalTimeSpentSec: stats.totalTimeSpentSec,
+    isOnline: event !== 'leave',
+    lastSeenAt: now,
+    ...(event === 'leave' ? { lastLeftAt: now } : {}),
     visitCount: Math.max(1, stats.visitCount),
-    lastAction: actionText,
+    totalTimeSpentSec: stats.totalTimeSpentSec,
+    ...(sessionDurationSec > 0 ? { lastSessionDurationSec: sessionDurationSec } : {}),
     deviceLabel: device.deviceLabel,
     timezone: device.timezone,
     screenSize: device.screenSize,
+    lastAction: actionText,
     createdAt: user.createdAt || now,
-  };
-
-  postBeaconTelemetry(serverPayload, event === 'leave');
+  });
 }

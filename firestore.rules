@@ -16,7 +16,7 @@ service cloud.firestore {
     }
 
     function isAuthorizedChatUserId(id) {
-      return id == 'u_mwezhuoi_khdot8' || id.matches('^admin_[a-z0-9_-]{1,64}$');
+      return id is string && id.matches('^admin_[a-z0-9_-]{1,64}$');
     }
 
     function incoming() {
@@ -117,7 +117,7 @@ service cloud.firestore {
     }
 
     // ===============================================================
-    // Authorized Direct Chat Member Profile (Owner <-> u_mwezhuoi_khdot8 & Listed Admins)
+    // Authorized Direct Chat Member Profile (Owner <-> Listed Admins)
     // ===============================================================
     match /chat_users/{userId} {
       allow list: if isAuthorizedChatUserId(resource.data.userId);
@@ -134,7 +134,7 @@ service cloud.firestore {
     }
 
     // ===============================================================
-    // Private 1-on-1 Messages (Owner <-> u_mwezhuoi_khdot8)
+    // Private 1-on-1 Messages (Owner <-> Listed Admins)
     // ===============================================================
     match /chats/{chatId}/messages/{messageId} {
       allow list: if isValidId(chatId) && isAuthorizedChatUserId(chatId);
@@ -147,7 +147,7 @@ service cloud.firestore {
     }
 
     // ===============================================================
-    // Chunked Image & Document Sync (Owner <-> u_mwezhuoi_khdot8)
+    // Chunked Image & Document Sync (Owner <-> Listed Admins)
     // ===============================================================
     match /chats/{chatId}/media_chunks/{chunkId} {
       allow list, get: if isValidId(chatId) && isAuthorizedChatUserId(chatId);

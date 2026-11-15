@@ -62,9 +62,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   // Guaranteed GPU Layer release on unmount to prevent VRAM memory leaks on low-end devices
   useParallaxGpuCleanup('.parallax-float-hero, .parallax-float-card, .parallax-float-badge', !isUltraLite);
 
-  const visibleModules = canUseDirectChat
-    ? modules
-    : modules.filter((m) => !isChatModuleItem(m));
+  const visibleModules = modules;
 
   const [selectedModuleId, setSelectedModuleId] = useState<number | null>(null);
   const selectedModule = selectedModuleId !== null
@@ -199,7 +197,12 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                     <span className={`px-2.5 py-0.5 rounded-lg text-[9px] font-extrabold tracking-wider text-white shadow-[0_4px_10px_rgba(0,0,0,0.25),inset_0_1px_1px_rgba(255,255,255,0.45)] liquid-specular-rim parallax-float-badge ${mod.tagBg || 'bg-indigo-600'}`}>
                       {mod.tag}
                     </span>
-                    {isChatModule && unreadChatCount > 0 && (
+                    {isChatModule && !canUseDirectChat && (
+                      <span className="px-2 py-0.5 rounded-full text-[8.5px] font-black tracking-wider bg-amber-500/20 text-amber-300 border border-amber-400/35">
+                        ADMINS ONLY
+                      </span>
+                    )}
+                    {isChatModule && canUseDirectChat && unreadChatCount > 0 && (
                       <span className="px-2 py-0.5 rounded-full text-[9px] font-black bg-rose-500 text-white shadow-[0_4px_12px_rgba(244,63,94,0.45)] animate-pulse">
                         {unreadChatCount > 99 ? '99+' : unreadChatCount} NEW
                       </span>

@@ -15,6 +15,7 @@ import {
   ShieldAlert,
   Crown,
   Users,
+  RotateCw,
 } from 'lucide-react';
 import {
   OwnerConfig,
@@ -85,6 +86,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
   const [adminError, setAdminError] = useState('');
   const [isVerifyingAdmin, setIsVerifyingAdmin] = useState(false);
   const [adminLockSeconds, setAdminLockSeconds] = useState(0);
+  const [isSwitchingAdmin, setIsSwitchingAdmin] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -100,6 +102,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
       setAdminError('');
       setAdminPassword('');
       setIsVerifyingAdmin(false);
+      setIsSwitchingAdmin(false);
       return;
     }
     const checkLock = () => {
@@ -323,7 +326,9 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
     };
 
     onActivateTeamChat?.(nextAccess);
+    setIsSwitchingAdmin(false);
     setAdminPassword('');
+    setAdminLoginId('');
     if (typeof navigator !== 'undefined' && navigator.vibrate) {
       try {
         navigator.vibrate([12, 24]);
@@ -459,7 +464,7 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
                     Device Verified ({superProfile?.username || ownerConfig.ownerId || 'owner'})
                   </p>
                   <p className="opacity-85">
-                    You will not be asked for username &amp; password again on this device. Private 1-on-1 Firestore chat with <span className="font-mono font-bold">u_mwezhuoi_khdot8</span> and all active listed Admins is ready.
+                    You will not be asked for username &amp; password again on this device. Private 1-on-1 Firestore chat with all active listed Admins is ready.
                   </p>
                 </div>
               </div>
@@ -601,8 +606,8 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
               </div>
             </form>
           )
-        ) : isTeamChatActive && teamChatAccess ? (
-          <div className="space-y-4">
+        ) : isTeamChatActive && teamChatAccess && !isSwitchingAdmin ? (
+          <div className="space-y-3.5">
             <div
               className={`p-4 rounded-2xl border flex items-start gap-3 ${
                 isDark
@@ -635,6 +640,24 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
             >
               <MessageCircle size={18} />
               Open Direct Chat with Owner
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setAdminError('');
+                setAdminLoginId('');
+                setAdminPassword('');
+                setIsSwitchingAdmin(true);
+              }}
+              className={`w-full py-3 px-4 rounded-2xl text-xs font-bold flex items-center justify-center gap-2 border transition-colors cursor-pointer ${
+                isDark
+                  ? 'bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border-indigo-400/30'
+                  : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
+              }`}
+            >
+              <RotateCw size={15} />
+              Switch to Another Listed Admin
             </button>
 
             {onDeactivateTeamChat && (
@@ -745,21 +768,28 @@ export const SuperProfileModal: React.FC<SuperProfileModalProps> = ({
             <div className="flex items-center gap-3 pt-1">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={() => {
+                  if (isSwitchingAdmin) {
+                    setIsSwitchingAdmin(false);
+                    setAdminError('');
+                  } else {
+                    onClose();
+                  }
+                }}
                 className={`flex-1 py-3 px-4 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
                   isDark
                     ? 'bg-white/[0.06] hover:bg-white/[0.1] border-white/10 text-gray-300'
                     : 'bg-gray-100 hover:bg-gray-200 border-gray-200 text-gray-700'
                 }`}
               >
-                Cancel
+                {isSwitchingAdmin ? 'Back' : 'Cancel'}
               </button>
               <button
                 type="submit"
                 disabled={adminLockSeconds > 0 || isVerifyingAdmin}
                 className="flex-1 py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 disabled:opacity-50 text-white font-bold text-xs shadow-lg shadow-indigo-500/25 active:scale-[0.98] transition-all cursor-pointer"
               >
-                {isVerifyingAdmin ? 'Verifying...' : 'Verify Once & Unlock'}
+                {isVerifyingAdmin ? 'Verifying...' : isSwitchingAdmin ? 'Switch Admin' : 'Verify Once & Unlock'}
               </button>
             </div>
           </form>

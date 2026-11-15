@@ -481,7 +481,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                     </div>
                     <span className="text-xs text-gray-400 block truncate">
                       {isSuperActive
-                        ? 'Private 1-on-1 chat unlocked (Member & Admins)'
+                        ? 'Private 1-on-1 Firestore chat unlocked (Listed Admins)'
                         : 'Verify Owner ID & Password once on this device'}
                     </span>
                   </div>

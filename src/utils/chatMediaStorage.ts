@@ -10,11 +10,8 @@ import {
   dataUrlToBlob,
   downloadBlobForAndroidAndWeb,
   mediaSourceToBlob,
-  triggerDirectServerDownload,
-  isServerUrlReachable,
 } from './downloadHelper';
 import { compressImageFileLightweight } from './imageProcessor';
-import { apiUrl, apiFetch } from './apiEndpoint';
 
 export type ChatMediaType = 'image' | 'video' | 'audio' | 'file';
 
@@ -42,18 +39,16 @@ export interface ChatStorageQuotaInfo {
   deviceUsageBytes: number;
 }
 
-export const SPECIAL_MEDIA_USER_ID = 'u_mwezhuoi_khdot8';
 const TEAM_ADMIN_MEDIA_ROOM_REGEX = /^admin_[a-z0-9_-]{1,64}$/;
-export const MAX_CHAT_MEDIA_BYTES = 8 * 1024 * 1024; // 8MB max per image/document for reliable Firebase Firestore cross-device sync
+export const MAX_CHAT_MEDIA_BYTES = 8 * 1024 * 1024; // 8MB max per image/document for Firebase Firestore sync
 const SMALL_INLINE_BINARY_BYTES = 420_000; // <= ~420KB embeds directly inside single Firestore msg doc
 const FIRESTORE_CHUNK_MAX_BINARY_BYTES = 8 * 1024 * 1024; // <= 8MB syncs via Firestore media_chunks
-const CHUNK_CHAR_SIZE = 640_000; // ~640KB per Firestore chunk document (safely under 1MiB limit)
 const MAX_FIRESTORE_CHUNKS = 22;
-const MAX_IN_MEMORY_CACHE_BYTES = 1_200_000; // Never pin multi-MB files in JS RAM Map
+const MAX_IN_MEMORY_CACHE_BYTES = 1_200_000;
 
 export function isAuthorizedMediaChatId(id?: string | null): boolean {
   const clean = (id || '').trim();
-  return clean === SPECIAL_MEDIA_USER_ID || TEAM_ADMIN_MEDIA_ROOM_REGEX.test(clean);
+  return TEAM_ADMIN_MEDIA_ROOM_REGEX.test(clean);
 }
 
 export function isMediaEnabledForUser(params: {
@@ -66,19 +61,25 @@ export function isMediaEnabledForUser(params: {
   );
 }
 
+export function isValidImageSrc(value?: string | null): boolean {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed === 'data:,') return false;
+  if (trimmed.startsWith('blob:')) return true;
+  if (/^https?:\/\//i.test(trimmed)) return true;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif|bmp|avif|svg\+xml);base64,[A-Za-z0-9+/=\s]{16,}$/i.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
 export function getChatMediaServerFileUrl(
-  mediaId: string,
-  fileName?: string,
-  asDownload = false
+  _mediaId: string,
+  _fileName?: string,
+  _asDownload = false
 ): string {
-  const cleanId = (mediaId || '').trim();
-  const cleanName = (fileName || 'attachment').trim() || 'attachment';
-  if (!cleanId) return '';
-  return apiUrl(
-    `/api/chat-media/file/${encodeURIComponent(cleanId)}/${encodeURIComponent(cleanName)}${
-      asDownload ? '?download=1' : ''
-    }`
-  );
+  // Pure Firebase mode: server relay disabled
+  return '';
 }
 
 const DB_NAME = 'studyverse_chat_media_db';
@@ -502,14 +503,13 @@ export async function createObjectUrlForMediaRecord(
   if (record?.blob instanceof Blob && record.blob.size > 0) {
     return { url: URL.createObjectURL(record.blob), isObjectUrl: true };
   }
-  if (record?.serverFileUrl) {
-    return { url: record.serverFileUrl, isObjectUrl: false };
+  const sourceUrl = record?.dataUrl || record?.previewDataUrl || fallbackUrl || '';
+  if (!sourceUrl || !isValidImageSrc(sourceUrl)) {
+    if (!sourceUrl || !sourceUrl.startsWith('data:')) return null;
   }
-  const sourceUrl = record?.dataUrl || fallbackUrl || '';
-  if (!sourceUrl) return null;
-  if (sourceUrl.startsWith('data:') && sourceUrl.length > 500_000) {
+  if (sourceUrl.startsWith('data:')) {
     const decoded = await mediaSourceToBlob(sourceUrl, record?.mimeType);
-    if (decoded) {
+    if (decoded && decoded.size > 0) {
       return { url: URL.createObjectURL(decoded), isObjectUrl: true };
     }
   }
@@ -537,15 +537,15 @@ export async function isValidMediaBlob(
   const mime = (mimeType || blob.type || '').toLowerCase();
   const name = (fileName || '').toLowerCase();
   const isPdf = mime.includes('pdf') || name.endsWith('.pdf');
+  const isImage = mime.startsWith('image/');
 
   try {
     const inspectLen = Math.min(blob.size, 1024);
     const ab = await blob.slice(0, inspectLen).arrayBuffer();
     const bytes = new Uint8Array(ab);
+    if (bytes.length === 0) return false;
 
     if (isPdf) {
-      // A valid PDF must contain "%PDF-" (0x25 0x50 0x44 0x46 0x2D) within the first 1024 bytes
-      let foundPdfMagic = false;
       for (let i = 0; i <= bytes.length - 5; i++) {
         if (
           bytes[i] === 0x25 &&
@@ -554,20 +554,33 @@ export async function isValidMediaBlob(
           bytes[i + 3] === 0x46 &&
           bytes[i + 4] === 0x2d
         ) {
-          foundPdfMagic = true;
-          break;
+          return true;
         }
       }
-      return foundPdfMagic;
+      return false;
     }
 
-    // Reject accidental JSON error responses saved as binary attachments (unless file is .json)
-    if (!name.endsWith('.json') && !mime.includes('json') && bytes.length >= 9) {
-      const prefix = String.fromCharCode(...bytes.slice(0, 16)).trim();
-      if (prefix.startsWith('{"error":') || prefix.startsWith('<!DOCTYPE html')) {
+    // Reject accidental HTML / JSON error pages saved into IndexedDB
+    if (!name.endsWith('.json') && !mime.includes('json') && bytes.length >= 6) {
+      const prefix = String.fromCharCode(...bytes.slice(0, Math.min(32, bytes.length)))
+        .trim()
+        .toLowerCase();
+      if (
+        prefix.startsWith('{"error":') ||
+        prefix.startsWith('<!doctype') ||
+        prefix.startsWith('<html')
+      ) {
         return false;
       }
     }
+
+    if (isImage && !mime.includes('svg')) {
+      const probed = await probeMimeFromMagicBytes(blob);
+      if (!probed.startsWith('image/')) {
+        return false;
+      }
+    }
+
     return true;
   } catch {
     return blob.size > 0;
@@ -606,7 +619,7 @@ export async function fetchAndVerifyMediaBlob(opts: {
     }
   }
 
-  // 3. Check inline dataUrl (e.g. <=360KB PDF or compressed image)
+  // 3. Check inline dataUrl (e.g. compressed image or <=420KB doc)
   if (opts.dataUrl && opts.dataUrl.startsWith('data:')) {
     const rawBytes = base64SliceToUint8Array(opts.dataUrl);
     if (rawBytes && rawBytes.byteLength > 0) {
@@ -632,42 +645,7 @@ export async function fetchAndVerifyMediaBlob(opts: {
     }
   }
 
-  // 4. Fetch from server binary stream (/api/chat-media/file/:mediaId/:fileName) FIRST (<100ms, 0 quota cost)
-  if (opts.mediaId && navigator.onLine !== false) {
-    try {
-      const streamUrl = getChatMediaServerFileUrl(opts.mediaId, safeName, false);
-      const res = await fetch(streamUrl);
-      const ct = (res.headers.get('content-type') || '').toLowerCase();
-      if (res.ok && !ct.includes('application/json')) {
-        const srvBlob = await res.blob();
-        if (await isValidMediaBlob(srvBlob, safeMime, safeName)) {
-          const cleanSrvBlob =
-            srvBlob.type === safeMime
-              ? srvBlob
-              : new Blob([srvBlob], { type: safeMime });
-          if (opts.chatId) {
-            void saveMediaToIndexedDB({
-              mediaId: opts.mediaId,
-              chatId: opts.chatId,
-              mediaType: detectChatMediaType(safeMime, safeName),
-              mimeType: safeMime,
-              fileName: safeName,
-              fileSize: cleanSrvBlob.size,
-              blob: cleanSrvBlob,
-              dataUrl: '',
-              serverFileUrl: streamUrl,
-              createdAt: Date.now(),
-            });
-          }
-          return cleanSrvBlob;
-        }
-      }
-    } catch {
-      // Fall back to Firestore media_chunks
-    }
-  }
-
-  // 5. Fetch from Firestore media_chunks (cross-instance fallback if server cache recycled)
+  // 4. Fetch from Firestore media_chunks (pure Firebase delivery, zero Express relay)
   if (opts.mediaId && opts.chatId) {
     const chunkBlob = await downloadFirestoreMediaChunksAsBlob(
       opts.chatId,
@@ -729,18 +707,7 @@ export async function downloadChatMedia(
       : safeName.toLowerCase().endsWith('.pdf')
       ? 'application/pdf'
       : opts.mimeType || 'application/octet-stream';
-  const directServerUrl = opts.mediaId
-    ? getChatMediaServerFileUrl(opts.mediaId, safeName, true)
-    : undefined;
 
-  // 1. Fast path: if the verified binary file is already live on `/api/chat-media/file/:mediaId/:fileName?download=1`,
-  //    trigger the direct HTTP Content-Disposition attachment download immediately (0 MB JS RAM, 1.0x network, works on all Android WebViews & browsers!).
-  if (directServerUrl && navigator.onLine !== false) {
-    const triggered = await triggerDirectServerDownload(directServerUrl, safeName);
-    if (triggered) return;
-  }
-
-  // 2. Reconstruct & verify the intact binary Blob (checks IDB -> inline dataUrl -> Firestore media_chunks -> server stream)
   const verifiedBlob = await fetchAndVerifyMediaBlob({
     mediaId: opts.mediaId,
     chatId: opts.chatId,
@@ -751,44 +718,18 @@ export async function downloadChatMedia(
   });
 
   if (verifiedBlob) {
-    // Re-seed `/api/chat-media/binary` if `mediaId` is present so `directServerUrl` is immediately live for this & future downloads
-    if (opts.mediaId && opts.chatId && navigator.onLine !== false) {
-      await uploadBinaryToServer(
-        {
-          mediaId: opts.mediaId,
-          chatId: opts.chatId,
-          mediaType: detectChatMediaType(safeMime, safeName),
-          mimeType: safeMime,
-          fileName: safeName,
-          fileSize: verifiedBlob.size,
-          blob: verifiedBlob,
-          dataUrl: '',
-          createdAt: Date.now(),
-        },
-        verifiedBlob
-      ).catch(() => false);
-    }
-
-    await downloadBlobForAndroidAndWeb(verifiedBlob, safeName, {
-      directServerUrl,
-    });
-    return;
-  }
-
-  // 3. Final fallback for server-streamed files
-  if (directServerUrl && navigator.onLine !== false) {
-    await triggerDirectServerDownload(directServerUrl, safeName);
+    await downloadBlobForAndroidAndWeb(verifiedBlob, safeName);
   }
 }
 
 async function createCompressedImagePreviewFromFile(
-  file: File,
-  maxDim = 1120
+  file: Blob,
+  maxDim = 1080
 ): Promise<string> {
   return compressImageFileLightweight(file, {
     maxDimension: maxDim,
-    quality: 0.74,
-    maxBytes: 220_000,
+    quality: 0.72,
+    maxBytes: 180_000,
   });
 }
 
@@ -1066,52 +1007,6 @@ async function stabilizePickedBlob(file: Blob, mimeType: string): Promise<Blob> 
 
 const pendingBinaryUploads = new Map<string, Promise<boolean>>();
 
-async function uploadBinaryToServer(
-  record: StoredChatMedia,
-  blob: Blob
-): Promise<boolean> {
-  // Prefer direct zero-copy octet-stream socket upload first (0 FormData cloning, 0 server Buffer RAM)
-  try {
-    const qs = new URLSearchParams({
-      mediaId: record.mediaId,
-      chatId: record.chatId,
-      mediaType: record.mediaType,
-      fileName: record.fileName,
-      mimeType: record.mimeType,
-      createdAt: String(record.createdAt),
-    });
-    const rawRes = await apiFetch(`/api/chat-media/binary?${qs.toString()}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: blob,
-    });
-    const ct = (rawRes.headers.get('content-type') || '').toLowerCase();
-    if (rawRes.ok && ct.includes('application/json')) return true;
-  } catch {
-    // Fallback to FormData below
-  }
-
-  try {
-    const formData = new FormData();
-    formData.append('mediaId', record.mediaId);
-    formData.append('chatId', record.chatId);
-    formData.append('mediaType', record.mediaType);
-    formData.append('fileName', record.fileName);
-    formData.append('mimeType', record.mimeType);
-    formData.append('createdAt', String(record.createdAt));
-    formData.append('file', blob, record.fileName);
-
-    const res = await apiFetch('/api/chat-media/binary', {
-      method: 'POST',
-      body: formData,
-    });
-    const ct = (res.headers.get('content-type') || '').toLowerCase();
-    return res.ok && ct.includes('application/json');
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Waits before sending the Firestore message so the media payload
  * is 100% available to recipients immediately upon arrival.
@@ -1141,11 +1036,11 @@ export async function waitForMediaUploadReady(
 }
 
 /**
- * Prepares a selected Image or Document file for Firebase Firestore + IndexedDB Direct Chat:
- * - Restricts attachments strictly to Images & Documents (PDF, Word, Excel, ZIP, TXT, etc.) up to 8MB.
- * - Images are compressed cleanly (`<= 220KB`) and embedded inline inside the single Firestore message doc (0 extra chunk writes!).
- * - Documents `<= 420KB` embed inline inside the single Firestore message doc (0 extra chunk writes!).
- * - Larger Documents (`420KB < size <= 8MB`) await sequential Firestore `media_chunks` commit so receivers get 100% intact downloads across Vercel & all devices.
+ * Prepares a selected Image or Document file strictly for Firebase Firestore + IndexedDB Direct Chat:
+ * - Images & Documents up to 8 MB allowed (videos/audio blocked).
+ * - Images compress cleanly <= 180 KB and inline directly inside the Firestore message doc (0 extra chunk writes/reads!).
+ * - Documents <= 420 KB inline directly inside the Firestore message doc (0 extra chunk writes/reads!).
+ * - Larger files (<= 8 MB) upload cleanly via Firestore `chats/{chatId}/media_chunks`.
  */
 export async function prepareAndStoreChatMedia(
   file: File,
@@ -1153,7 +1048,7 @@ export async function prepareAndStoreChatMedia(
   options?: { preferredMediaType?: ChatMediaType }
 ): Promise<StoredChatMedia> {
   if (!isAuthorizedMediaChatId(chatId)) {
-    throw new Error('Attachments are restricted to authorized Direct Chat only.');
+    throw new Error('Attachments are restricted to authorized Admin Direct Chat only.');
   }
   if (!file || file.size <= 0) {
     throw new Error('Selected file is empty or unreadable.');
@@ -1202,29 +1097,29 @@ export async function prepareAndStoreChatMedia(
 
   if (mediaType === 'image') {
     const compressedPreview = await createCompressedImagePreviewFromFile(
-      stableBlob as File,
-      1120
+      stableBlob,
+      1080
     );
-    if (compressedPreview && compressedPreview.length <= 620_000) {
+    if (isValidImageSrc(compressedPreview) && compressedPreview.length <= 620_000) {
       previewDataUrl = compressedPreview;
       smallDataUrl = compressedPreview;
       const compressedBlob = dataUrlToBlob(compressedPreview, 'image/jpeg');
       if (compressedBlob && compressedBlob.size > 0) {
         stableBlob = compressedBlob;
-        cleanMime = 'image/jpeg';
+        cleanMime = compressedBlob.type || 'image/jpeg';
       }
     } else if (stableBlob.size <= SMALL_INLINE_BINARY_BYTES) {
       try {
-        smallDataUrl = await blobToDataUrl(stableBlob);
-        if (smallDataUrl && smallDataUrl.length <= 680_000) {
-          previewDataUrl = smallDataUrl;
+        const rawUrl = await blobToDataUrl(stableBlob);
+        if (isValidImageSrc(rawUrl) && rawUrl.length <= 680_000) {
+          smallDataUrl = rawUrl;
+          previewDataUrl = rawUrl;
         }
       } catch {
         smallDataUrl = '';
       }
     }
-  } else if (stableBlob.size <= 420_000) {
-    // Inline <=420KB PDFs/docs directly in the message doc (0 extra chunk writes!)
+  } else if (stableBlob.size <= SMALL_INLINE_BINARY_BYTES) {
     try {
       const rawDataUrl = await blobToDataUrl(stableBlob);
       if (rawDataUrl && rawDataUrl.length <= 620_000) {
@@ -1240,8 +1135,6 @@ export async function prepareAndStoreChatMedia(
     }
   }
 
-  const serverFileUrl = getChatMediaServerFileUrl(mediaId, cleanName, false);
-
   const record: StoredChatMedia = {
     mediaId,
     chatId,
@@ -1252,11 +1145,9 @@ export async function prepareAndStoreChatMedia(
     blob: stableBlob,
     dataUrl: smallDataUrl,
     previewDataUrl,
-    serverFileUrl,
     createdAt: now,
   };
 
-  // 1. Persist locally in IndexedDB
   try {
     const saved = await saveMediaToIndexedDB(record);
     if (!saved && stableBlob === file && file.size <= FIRESTORE_CHUNK_MAX_BINARY_BYTES) {
@@ -1276,59 +1167,48 @@ export async function prepareAndStoreChatMedia(
     }
   }
 
-  // 2. Upload non-inlined Documents (>420KB up to 8MB) to Firebase Firestore `media_chunks`
-  //    AND await completion before sending the message so cross-device / Vercel receivers never miss chunks!
   const isFullyInlined =
-    (mediaType === 'image' && Boolean(previewDataUrl)) ||
-    Boolean(smallDataUrl && stableBlob.size <= 420_000);
+    (mediaType === 'image' && isValidImageSrc(previewDataUrl)) ||
+    Boolean(smallDataUrl && stableBlob.size <= SMALL_INLINE_BINARY_BYTES);
 
   const payloadBlob = record.blob || stableBlob;
-  if (payloadBlob && payloadBlob.size > 0) {
-    if (isFullyInlined) {
-      // Compressed photos & <=420KB docs embed directly in the Firestore message doc; warm server cache optionally
-      void uploadBinaryToServer(record, payloadBlob).catch(() => false);
-    } else {
-      const uploadPromise = (async () => {
-        const [chunks] = await Promise.all([
-          payloadBlob.size <= FIRESTORE_CHUNK_MAX_BINARY_BYTES
-            ? uploadFirestoreMediaChunks(
-                chatId,
-                mediaId,
-                payloadBlob,
-                cleanMime,
-                now
-              ).catch(() => 0)
-            : Promise.resolve(0),
-          uploadBinaryToServer(record, payloadBlob).catch(() => false),
-        ]);
-
-        if (chunks > 0) {
-          record.totalChunks = chunks;
-          return true;
-        }
+  if (!isFullyInlined && payloadBlob && payloadBlob.size > 0) {
+    const uploadPromise = (async () => {
+      if (payloadBlob.size > FIRESTORE_CHUNK_MAX_BINARY_BYTES) {
         return false;
-      })()
-        .catch(() => false)
-        .finally(() => {
-          window.setTimeout(() => {
-            if (pendingBinaryUploads.get(mediaId) === uploadPromise) {
-              pendingBinaryUploads.delete(mediaId);
-            }
-          }, 30_000);
-        });
+      }
+      const chunks = await uploadFirestoreMediaChunks(
+        chatId,
+        mediaId,
+        payloadBlob,
+        cleanMime,
+        now
+      ).catch(() => 0);
 
-      pendingBinaryUploads.set(mediaId, uploadPromise);
-    }
+      if (chunks > 0) {
+        record.totalChunks = chunks;
+        return true;
+      }
+      return false;
+    })()
+      .catch(() => false)
+      .finally(() => {
+        window.setTimeout(() => {
+          if (pendingBinaryUploads.get(mediaId) === uploadPromise) {
+            pendingBinaryUploads.delete(mediaId);
+          }
+        }, 30_000);
+      });
+
+    pendingBinaryUploads.set(mediaId, uploadPromise);
   }
 
   return record;
 }
 
 /**
- * Resolves a message's media/document attachment with zero unnecessary network usage:
- * - For `file` (PDF/DOC/ZIP), `video`, and `audio`: NEVER auto-downloads multi-MB binaries while scrolling!
- *   Instead points directly to `serverFileUrl` so bytes are transferred ONLY when the user taps View/Download/Play.
- * - For `image`: Uses inline compressed `mediaUrl` immediately if present, or fetches image from local IDB / server.
+ * Resolves a message's media/document attachment strictly from local IndexedDB + Cloud Firestore
+ * (zero Express HTTP/HTML pollution, zero unnecessary Firestore reads while scrolling).
  */
 export async function resolveMediaFromIndexedDB(params: {
   mediaId?: string;
@@ -1359,34 +1239,48 @@ export async function resolveMediaFromIndexedDB(params: {
       : fallbackName.toLowerCase().endsWith('.pdf')
       ? 'application/pdf'
       : mediaMimeType || 'application/octet-stream';
+  const validInlineMediaUrl =
+    mediaType === 'image'
+      ? isValidImageSrc(mediaUrl)
+        ? mediaUrl
+        : ''
+      : typeof mediaUrl === 'string' && mediaUrl.startsWith('data:')
+      ? mediaUrl
+      : '';
 
   if (mediaId) {
-    // 1. Check local IndexedDB first (0 network bytes)
+    // 1. Check local IndexedDB first (validate blob so corrupted cache never blocks recovery)
     const local = await getMediaFromIndexedDB(mediaId);
-    if (local && !local.isPreviewOnly && (local.blob || local.dataUrl)) {
-      return {
-        ...local,
-        mimeType:
-          local.mimeType && local.mimeType !== 'application/octet-stream'
-            ? local.mimeType
-            : fallbackMime,
-        serverFileUrl:
-          local.serverFileUrl ||
-          getChatMediaServerFileUrl(mediaId, local.fileName || fallbackName, false),
-      };
+    if (local && !local.isPreviewOnly && local.blob instanceof Blob && local.blob.size > 0) {
+      const blobOk = await isValidMediaBlob(local.blob, fallbackMime, fallbackName);
+      if (blobOk) {
+        return {
+          ...local,
+          mimeType:
+            local.mimeType && local.mimeType !== 'application/octet-stream'
+              ? local.mimeType
+              : fallbackMime,
+          previewDataUrl: isValidImageSrc(local.previewDataUrl)
+            ? local.previewDataUrl
+            : validInlineMediaUrl || undefined,
+        };
+      }
+    } else if (local && local.dataUrl && !local.isPreviewOnly) {
+      const urlOk =
+        mediaType !== 'image' || isValidImageSrc(local.dataUrl);
+      if (urlOk) {
+        return {
+          ...local,
+          mimeType:
+            local.mimeType && local.mimeType !== 'application/octet-stream'
+              ? local.mimeType
+              : fallbackMime,
+        };
+      }
     }
 
-    const streamUrl = getChatMediaServerFileUrl(mediaId, fallbackName, false);
-
-    // 2. For PDF/documents, video, and audio, or images that already have an inline preview:
-    //    DO NOT auto-download the full binary during chat render! Just attach `serverFileUrl`
-    //    so 0 extra network bytes are spent until the user explicitly opens/downloads it.
-    if (
-      mediaType === 'file' ||
-      mediaType === 'video' ||
-      mediaType === 'audio' ||
-      (mediaType === 'image' && Boolean(mediaUrl))
-    ) {
+    // 2. If document OR image already carries valid inline data, return immediately (0 Firestore reads!)
+    if (mediaType === 'file' || (mediaType === 'image' && Boolean(validInlineMediaUrl))) {
       return {
         mediaId,
         chatId,
@@ -1394,104 +1288,30 @@ export async function resolveMediaFromIndexedDB(params: {
         mimeType: fallbackMime,
         fileName: fallbackName,
         fileSize: Number(mediaSize || 0),
-        dataUrl: mediaType === 'file' && mediaUrl ? mediaUrl : '',
-        previewDataUrl: mediaUrl,
-        serverFileUrl: streamUrl,
+        dataUrl: mediaType === 'file' && validInlineMediaUrl ? validInlineMediaUrl : '',
+        previewDataUrl: validInlineMediaUrl || undefined,
         isPreviewOnly: true,
         createdAt: createdAt || Date.now(),
       };
     }
 
-    // 3. Only if an image has NO inline preview at all, fetch it once from server or chunks
-    if (navigator.onLine !== false) {
-      try {
-        const binRes = await fetch(streamUrl);
-        if (binRes.ok) {
-          const fetchedBlob = await binRes.blob();
-          const fetchedRecord: StoredChatMedia = {
-            mediaId,
-            chatId,
-            mediaType,
-            mimeType: fetchedBlob.type || fallbackMime,
-            fileName: fallbackName,
-            fileSize: Number(mediaSize || fetchedBlob.size || 0),
-            blob: fetchedBlob,
-            dataUrl: '',
-            previewDataUrl: mediaUrl,
-            serverFileUrl: streamUrl,
-            createdAt: createdAt || Date.now(),
-          };
-          await saveMediaToIndexedDB(fetchedRecord);
-          return fetchedRecord;
-        }
-      } catch {
-        // Fall through to legacy / chunks
-      }
-    }
-
-    // 4. Legacy `/api/chat-media/:mediaId` relay fallback
-    try {
-      const res = await apiFetch(`/api/chat-media/${encodeURIComponent(mediaId)}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.media?.binaryUrl) {
-          return {
-            mediaId,
-            chatId: data.media.chatId || chatId,
-            mediaType: data.media.mediaType || mediaType,
-            mimeType: data.media.mimeType || fallbackMime,
-            fileName: data.media.fileName || fallbackName,
-            fileSize: data.media.fileSize || mediaSize || 0,
-            dataUrl: '',
-            previewDataUrl: mediaUrl,
-            serverFileUrl: apiUrl(data.media.binaryUrl),
-            createdAt: data.media.createdAt || createdAt || Date.now(),
-          };
-        }
-        if (data?.media && typeof data.media.dataUrl === 'string') {
-          const decodedBlob = await mediaSourceToBlob(
-            data.media.dataUrl,
-            data.media.mimeType || fallbackMime
-          );
-          const fetchedRecord: StoredChatMedia = {
-            mediaId,
-            chatId: data.media.chatId || chatId,
-            mediaType: data.media.mediaType || mediaType,
-            mimeType: data.media.mimeType || fallbackMime,
-            fileName: data.media.fileName || fallbackName,
-            fileSize: data.media.fileSize || mediaSize || decodedBlob?.size || 0,
-            blob: decodedBlob || undefined,
-            dataUrl: decodedBlob ? '' : data.media.dataUrl,
-            previewDataUrl: mediaUrl,
-            serverFileUrl: streamUrl,
-            createdAt: data.media.createdAt || createdAt || Date.now(),
-          };
-          await saveMediaToIndexedDB(fetchedRecord);
-          return fetchedRecord;
-        }
-      }
-    } catch {
-      // Continue to Firestore chunks
-    }
-
-    // 5. Reassemble from Firestore media_chunks directly into binary Blob (corruption-free!)
+    // 3. Reassemble missing image / chunked attachment strictly from Firestore media_chunks
     const chunkBlob = await downloadFirestoreMediaChunksAsBlob(
       chatId,
       mediaId,
       fallbackMime
     );
-    if (chunkBlob && chunkBlob.size > 0) {
+    if (await isValidMediaBlob(chunkBlob, fallbackMime, fallbackName)) {
       const chunkRecord: StoredChatMedia = {
         mediaId,
         chatId,
         mediaType,
-        mimeType: chunkBlob.type || fallbackMime,
+        mimeType: chunkBlob!.type || fallbackMime,
         fileName: fallbackName,
-        fileSize: mediaSize || chunkBlob.size,
-        blob: chunkBlob,
+        fileSize: mediaSize || chunkBlob!.size,
+        blob: chunkBlob!,
         dataUrl: '',
-        previewDataUrl: mediaUrl,
-        serverFileUrl: streamUrl,
+        previewDataUrl: validInlineMediaUrl || undefined,
         createdAt: createdAt || Date.now(),
       };
       await saveMediaToIndexedDB(chunkRecord);
@@ -1499,8 +1319,8 @@ export async function resolveMediaFromIndexedDB(params: {
     }
   }
 
-  // 6. Direct inline mediaUrl fallback
-  if (mediaUrl) {
+  // 4. Direct valid inline mediaUrl fallback
+  if (validInlineMediaUrl) {
     const fallbackRecord: StoredChatMedia = {
       mediaId: mediaId || `inline_${createdAt || Date.now()}`,
       chatId,
@@ -1508,8 +1328,8 @@ export async function resolveMediaFromIndexedDB(params: {
       mimeType: fallbackMime,
       fileName: fallbackName,
       fileSize: mediaSize || 0,
-      dataUrl: mediaUrl,
-      previewDataUrl: mediaUrl,
+      dataUrl: validInlineMediaUrl,
+      previewDataUrl: validInlineMediaUrl,
       createdAt: createdAt || Date.now(),
     };
     if (mediaId) {

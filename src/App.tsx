@@ -39,7 +39,6 @@ import {
   subscribeToAllChatUsers,
   subscribeToUserChatStatus,
   testFirestoreConnection,
-  fetchChatUsersFromServerApi,
   mergeChatUserLists,
 } from './firebase';
 import { releaseGpuLayers, activateGpuLayers } from './utils/gpuLayerManager';
@@ -53,7 +52,7 @@ import {
   normalizeSecureOwnerConfig,
   sanitizeOwnerConfigForPublicSync,
 } from './utils/security';
-import { apiUrl, apiFetch } from './utils/apiEndpoint';
+import { apiFetch } from './utils/apiEndpoint';
 
 const getAdminAuthHeaders = (): Record<string, string> => {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -159,14 +158,9 @@ export default function App() {
   const [isSuperProfileModalOpen, setIsSuperProfileModalOpen] = useState<boolean>(false);
   const [superProfileModalMode, setSuperProfileModalMode] = useState<'owner' | 'team_chat'>('owner');
   const [firestoreChatUsers, setFirestoreChatUsers] = useState<ChatUserProfile[]>([]);
-  const [serverChatUsers, setServerChatUsers] = useState<ChatUserProfile[]>([]);
-  const [serverInboxAuthExpired, setServerInboxAuthExpired] = useState<boolean>(false);
   const [myChatStatus, setMyChatStatus] = useState<ChatUserProfile | null>(null);
 
-  const chatUsers = useMemo(
-    () => mergeChatUserLists(firestoreChatUsers, serverChatUsers),
-    [firestoreChatUsers, serverChatUsers]
-  );
+  const chatUsers = firestoreChatUsers;
 
   // Glass & 120 FPS Performance state (120 FPS toggle always ON by default for ultra-fast smooth performance)
   const [glassSettings, setGlassSettings] = useState<GlassSettings>(() => {
@@ -616,7 +610,7 @@ export default function App() {
     [teamChatAccess?.activated, teamChatAccess?.chatId, user.userId]
   );
 
-  // Sync profile + arrival/leave for authorized chat participants (u_mwezhuoi_khdot8 or verified Listed Admin)
+  // Sync profile for verified Listed Admin direct chat participants
   useEffect(() => {
     if (!teamChatAccess?.activated || !teamChatAccess.chatId) return;
     syncChatUserProfile({
@@ -673,106 +667,18 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAdminView, effectiveChatUserId, user.userId, user.isFirstTime, user.name, user.profileSyncVersion, teamChatAccess?.activated, teamChatAccess?.name]);
 
-  // Real-time chat subscription: Super Profile sees u_mwezhuoi_khdot8 + Listed Admins; Verified participants watch their own status
+  // Real-time 100% Firestore chat subscription: Owner sees Listed Admins; Verified Admins watch their own room status
   useEffect(() => {
     if (superProfile?.activated) {
-      const unsub = subscribeToAllChatUsers(setFirestoreChatUsers, undefined, authorizedAdminChatIds);
       setMyChatStatus(null);
-
-      const syncFromServer = () => {
-        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-        if (!superProfile.token) {
-          setServerInboxAuthExpired(true);
-          return;
-        }
-        fetchChatUsersFromServerApi(superProfile.token).then(({ users: srvUsers, authExpired }) => {
-          setServerInboxAuthExpired(authExpired);
-          if (!authExpired) {
-            setServerChatUsers(srvUsers);
-          }
-        });
-      };
-
-      syncFromServer();
-      const pollTimer = setInterval(syncFromServer, 5000);
-
-      let inboxEventSource: EventSource | null = null;
-      let reconnectTimer: number | null = null;
-      let isDisposed = false;
-
-      const connectInboxSse = () => {
-        if (isDisposed || typeof window === 'undefined' || typeof EventSource === 'undefined') {
-          return;
-        }
-        try {
-          if (inboxEventSource) {
-            inboxEventSource.close();
-          }
-          inboxEventSource = new EventSource(apiUrl('/api/chat-inbox-stream'));
-          inboxEventSource.onmessage = (evt) => {
-            try {
-              const payload = JSON.parse(evt.data);
-              if (
-                payload?.userStatus &&
-                typeof payload.userStatus.userId === 'string' &&
-                isAuthorizedDirectChatUser(payload.userStatus.userId)
-              ) {
-                const incomingUser = payload.userStatus as ChatUserProfile;
-                setServerChatUsers((prev) => mergeChatUserLists([incomingUser], prev));
-              }
-            } catch {
-              // ignore malformed SSE event
-            }
-            syncFromServer();
-          };
-          inboxEventSource.onerror = () => {
-            if (
-              inboxEventSource &&
-              inboxEventSource.readyState === EventSource.CLOSED &&
-              !isDisposed
-            ) {
-              if (reconnectTimer === null) {
-                reconnectTimer = window.setTimeout(() => {
-                  reconnectTimer = null;
-                  connectInboxSse();
-                }, 3000);
-              }
-            }
-          };
-        } catch {
-          inboxEventSource = null;
-        }
-      };
-
-      connectInboxSse();
-
-      const handleWakeup = () => {
-        if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-          syncFromServer();
-        }
-      };
-      window.addEventListener('focus', handleWakeup);
-      window.addEventListener('online', handleWakeup);
-      document.addEventListener('visibilitychange', handleWakeup);
-
-      return () => {
-        isDisposed = true;
-        clearInterval(pollTimer);
-        if (reconnectTimer !== null) {
-          window.clearTimeout(reconnectTimer);
-        }
-        window.removeEventListener('focus', handleWakeup);
-        window.removeEventListener('online', handleWakeup);
-        document.removeEventListener('visibilitychange', handleWakeup);
-        if (inboxEventSource) {
-          inboxEventSource.close();
-        }
-        unsub();
-      };
+      const unsub = subscribeToAllChatUsers(
+        setFirestoreChatUsers,
+        undefined,
+        authorizedAdminChatIds
+      );
+      return () => unsub();
     }
     setFirestoreChatUsers([]);
-    setServerChatUsers([]);
-    setServerInboxAuthExpired(false);
     const uid = effectiveChatUserId;
     if (!isAuthorizedDirectChatUser(uid)) {
       setMyChatStatus(null);
@@ -780,7 +686,7 @@ export default function App() {
     }
     const unsub = subscribeToUserChatStatus(uid, setMyChatStatus);
     return () => unsub();
-  }, [superProfile?.activated, superProfile?.token, effectiveChatUserId, authorizedAdminChatIds]);
+  }, [superProfile?.activated, effectiveChatUserId, authorizedAdminChatIds]);
 
   const canAccessDirectChat = useMemo(() => {
     return (
@@ -1131,25 +1037,18 @@ export default function App() {
           isSuperProfile={Boolean(superProfile?.activated)}
           superProfileToken={superProfile?.token}
           teamChatAccess={teamChatAccess}
-          serverAuthExpired={serverInboxAuthExpired}
           chatUsers={chatUsers}
           myChatStatus={myChatStatus}
           glassSettings={glassSettings}
-          onUsersSynced={(syncedFirestore, syncedServer, isFullSync) => {
+          onUsersSynced={(syncedFirestore, _syncedServer, isFullSync) => {
             if (syncedFirestore) {
               setFirestoreChatUsers((prev) =>
                 isFullSync ? syncedFirestore : mergeChatUserLists(syncedFirestore, prev)
               );
             }
-            if (syncedServer) {
-              setServerChatUsers((prev) =>
-                isFullSync ? syncedServer : mergeChatUserLists(syncedServer, prev)
-              );
-            }
           }}
           onUserDeleted={(deletedId) => {
             setFirestoreChatUsers((prev) => prev.filter((u) => u.userId !== deletedId));
-            setServerChatUsers((prev) => prev.filter((u) => u.userId !== deletedId));
           }}
           isDark={isDark}
           onClose={() => setActiveChatModule(null)}
@@ -1275,7 +1174,6 @@ export default function App() {
               glassSettings={glassSettings}
               canUseDirectChat={canAccessDirectChat}
               onOpenDirectChat={(mod) => {
-                if (!canAccessDirectChat) return;
                 releaseGpuLayers();
                 setActiveChatModule(mod);
               }}
