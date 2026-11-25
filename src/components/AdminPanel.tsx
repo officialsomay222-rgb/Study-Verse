@@ -1,10 +1,13 @@
 import React, { useState, useRef, useMemo, useEffect } from 'react';
 import {
+  AccountStatus,
   AppModule,
   ChatMessage,
   ChatUserProfile,
   GlassSettings,
+  ManagedUserRole,
   OwnerConfig,
+  RegisteredUserAccount,
   SubSectionItem,
   TeamMemberAccount,
   AdminRole,
@@ -62,11 +65,15 @@ import {
   Pin,
   PinOff,
   Send,
+  Star,
+  ShieldCheck,
+  HardDrive,
 } from 'lucide-react';
 import { ImageWithFallback } from './ImageWithFallback';
 import {
   deleteChatHistory,
   fetchAllChatUsersFromServer,
+  fetchAllRegisteredUsers,
   fetchGlobalOwnerConfigFromFirestore,
   getLastGlobalConfigWriteError,
   getTeamAdminChatId,
@@ -76,8 +83,10 @@ import {
   saveGlobalConfigToFirestore,
   sendDirectChatMessage,
   subscribeToAllChatUsers,
+  subscribeToAllRegisteredUsers,
   subscribeToChatMessages,
   togglePinChatUser,
+  updateUserRoleAndStatus,
 } from '../firebase';
 import {
   useSafeAreaOffsets,
@@ -101,9 +110,15 @@ interface AdminPanelProps {
   modules: AppModule[];
   ownerConfig: OwnerConfig;
   glassSettings?: GlassSettings;
+  preAuthenticatedSession?: {
+    role: AdminRole;
+    userId: string;
+    displayName: string;
+  } | null;
   onSaveModules: (modules: AppModule[]) => Promise<boolean | void> | void;
   onSaveOwnerConfig: (config: OwnerConfig) => Promise<boolean | void> | void;
   onResetDefaults: () => void;
+  onOpenUserAdmin?: () => void;
   onClose: () => void;
   isDark: boolean;
 }
@@ -236,17 +251,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   modules,
   ownerConfig,
   glassSettings,
+  preAuthenticatedSession = null,
   onSaveModules,
   onSaveOwnerConfig,
   onResetDefaults,
+  onOpenUserAdmin,
   onClose,
   isDark,
 }) => {
   const { topSafePadding, bottomSafeOffset } = useSafeAreaOffsets(
     glassSettings?.navBarMode || 'auto'
   );
+  const manuallyLoggedOutRef = useRef(false);
   // Authentication & Role Session State
   const [session, setSession] = useState<AdminSession | null>(() => {
+    if (preAuthenticatedSession) {
+      return {
+        authenticated: true,
+        role: preAuthenticatedSession.role,
+        userId: preAuthenticatedSession.userId,
+        displayName: preAuthenticatedSession.displayName,
+      };
+    }
     try {
       const saved = sessionStorage.getItem(SESSION_STORAGE_KEY);
       if (saved) {
@@ -260,6 +286,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
     return null;
   });
+
+  useEffect(() => {
+    if (preAuthenticatedSession && !session && !manuallyLoggedOutRef.current) {
+      setSession({
+        authenticated: true,
+        role: preAuthenticatedSession.role,
+        userId: preAuthenticatedSession.userId,
+        displayName: preAuthenticatedSession.displayName,
+      });
+    }
+  }, [preAuthenticatedSession, session]);
   const {
     isKeyboardOpen: isLoginKeyboardOpen,
     keyboardInsetBottom: loginKeyboardInset,
@@ -284,14 +321,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return () => clearInterval(timer);
   }, []);
 
-  // Active Workspace Tab (Team members are strictly locked to 'modules')
-  const [activeSubTab, setActiveSubTab] = useState<'modules' | 'chats' | 'team' | 'owner' | 'settings'>('modules');
+  // Active Workspace Tab (Team members / Promoted Admins are strictly locked to 'modules')
+  const [activeSubTab, setActiveSubTab] = useState<'modules' | 'users' | 'chats' | 'team' | 'owner' | 'settings'>('modules');
   const currentRole: AdminRole = session?.role || 'team';
   const effectiveTab = currentRole === 'owner' ? activeSubTab : 'modules';
 
+  // Owner-Only Registered Users & Roles Management State
+  const [registeredUsers, setRegisteredUsers] = useState<RegisteredUserAccount[]>([]);
+  const [isLoadingUsers, setIsLoadingUsers] = useState(false);
+  const [userSearch, setUserSearch] = useState('');
+  const [userRoleFilter, setUserRoleFilter] = useState<'all' | 'user' | 'vip' | 'admin' | 'disabled'>('all');
+  const [updatingUserUid, setUpdatingUserUid] = useState<string | null>(null);
+
   // Search & filter for modules
   const [moduleSearch, setModuleSearch] = useState('');
-  const [moduleFilter, setModuleFilter] = useState<'all' | 'sub' | 'direct' | 'chat'>('all');
+  const [moduleFilter, setModuleFilter] = useState<'all' | 'normal' | 'sub' | 'direct' | 'chat'>('all');
 
   // Owner Profile & Credentials State
   const [ownerName, setOwnerName] = useState(ownerConfig.name);
@@ -370,6 +414,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     iconBg: string;
     url: string;
     imageUrl: string;
+    normalUserVisible: boolean;
   }>({
     name: '',
     desc: '',
@@ -379,6 +424,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     iconBg: 'bg-[#1A1D27] text-white',
     url: '',
     imageUrl: '',
+    normalUserVisible: false,
   });
 
   // Sub-Sections Modal State
@@ -394,6 +440,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     iconBg: string;
     url: string;
     imageUrl: string;
+    normalUserVisible: boolean;
   }>({
     name: '',
     desc: '',
@@ -403,6 +450,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     iconBg: 'bg-indigo-600 text-white',
     url: '',
     imageUrl: '',
+    normalUserVisible: false,
   });
 
   // Status & Sync State
@@ -452,6 +500,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         m.iconName === 'MessageCircle' ||
         m.name.toLowerCase().includes('direct chat');
 
+      if (moduleFilter === 'normal' && (!m.normalUserVisible || isChatMod)) return false;
       if (moduleFilter === 'sub' && subCount === 0) return false;
       if (moduleFilter === 'direct' && (subCount > 0 || !m.url)) return false;
       if (moduleFilter === 'chat' && !isChatMod) return false;
@@ -465,6 +514,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     });
   }, [modules, moduleSearch, moduleFilter]);
 
+  const normalVisibleModuleCount = useMemo(
+    () =>
+      modules.filter(
+        (m) =>
+          m.normalUserVisible === true &&
+          !(
+            m.id === 1 ||
+            m.iconName === 'MessageCircle' ||
+            m.name.toLowerCase().includes('direct chat')
+          )
+      ).length,
+    [modules]
+  );
+
   const totalSubSections = useMemo(
     () => modules.reduce((acc, m) => acc + (Array.isArray(m.subSections) ? m.subSections.length : 0), 0),
     [modules]
@@ -474,6 +537,150 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     () => teamMembers.filter((m) => m.active).length,
     [teamMembers]
   );
+
+  // Live subscription to Registered Users (Owner only, active on Users & Chats tabs)
+  useEffect(() => {
+    if (
+      !session?.authenticated ||
+      currentRole !== 'owner' ||
+      (effectiveTab !== 'users' && effectiveTab !== 'chats')
+    ) {
+      return;
+    }
+    let cancelled = false;
+    setIsLoadingUsers(true);
+    const unsub = subscribeToAllRegisteredUsers(
+      (users) => {
+        if (!cancelled) {
+          setRegisteredUsers(users);
+          setIsLoadingUsers(false);
+        }
+      },
+      () => {
+        if (!cancelled) {
+          setIsLoadingUsers(false);
+        }
+      }
+    );
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [session?.authenticated, currentRole, effectiveTab]);
+
+  const getEffectiveUserRole = (u: RegisteredUserAccount): ManagedUserRole => {
+    const ov = ownerConfig.userRoles?.[u.uid];
+    if (ov && (ov.role === 'user' || ov.role === 'vip' || ov.role === 'admin')) {
+      return ov.role;
+    }
+    return u.role || 'user';
+  };
+
+  const getEffectiveUserStatus = (u: RegisteredUserAccount): AccountStatus => {
+    const ov = ownerConfig.userRoles?.[u.uid];
+    if (ov && (ov.status === 'active' || ov.status === 'disabled')) {
+      return ov.status;
+    }
+    return u.status || 'active';
+  };
+
+  const userRoleCounts = useMemo(() => {
+    const counts = { all: registeredUsers.length, user: 0, vip: 0, admin: 0, disabled: 0 };
+    registeredUsers.forEach((u) => {
+      const role = getEffectiveUserRole(u);
+      const status = getEffectiveUserStatus(u);
+      counts[role] += 1;
+      if (status === 'disabled') counts.disabled += 1;
+    });
+    return counts;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [registeredUsers, ownerConfig.userRoles]);
+
+  const filteredRegisteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase().replace(/^@/, '');
+    return registeredUsers.filter((u) => {
+      const role = getEffectiveUserRole(u);
+      const status = getEffectiveUserStatus(u);
+      if (userRoleFilter === 'disabled' && status !== 'disabled') return false;
+      if (
+        userRoleFilter !== 'all' &&
+        userRoleFilter !== 'disabled' &&
+        role !== userRoleFilter
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        u.username.toLowerCase().includes(q) ||
+        u.displayName.toLowerCase().includes(q) ||
+        u.email.toLowerCase().includes(q)
+      );
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [registeredUsers, ownerConfig.userRoles, userSearch, userRoleFilter]);
+
+  const handleRefreshRegisteredUsers = async () => {
+    if (currentRole !== 'owner') return;
+    setIsLoadingUsers(true);
+    try {
+      const list = await fetchAllRegisteredUsers();
+      setRegisteredUsers(list);
+      showToast(`Synced ${list.length} registered account${list.length === 1 ? '' : 's'}.`);
+    } catch {
+      showToast('Failed to refresh user accounts.');
+    } finally {
+      setIsLoadingUsers(false);
+    }
+  };
+
+  const handleChangeUserRole = async (
+    targetUser: RegisteredUserAccount,
+    nextRole: ManagedUserRole
+  ) => {
+    if (currentRole !== 'owner' || updatingUserUid === targetUser.uid) return;
+    const currentStatus = getEffectiveUserStatus(targetUser);
+    setUpdatingUserUid(targetUser.uid);
+    const ok = await updateUserRoleAndStatus({
+      uid: targetUser.uid,
+      role: nextRole,
+      status: currentStatus,
+      ownerConfig,
+      onSaveOwnerConfig,
+    });
+    setUpdatingUserUid(null);
+    if (ok) {
+      const roleLabel =
+        nextRole === 'vip' ? 'VIP User' : nextRole === 'admin' ? 'Admin' : 'Normal User';
+      showToast(`Updated @${targetUser.username} to ${roleLabel}!`);
+    } else {
+      showToast(getLastGlobalConfigWriteError() || 'Could not update user role.');
+    }
+  };
+
+  const handleToggleUserStatus = async (targetUser: RegisteredUserAccount) => {
+    if (currentRole !== 'owner' || updatingUserUid === targetUser.uid) return;
+    const currentRoleVal = getEffectiveUserRole(targetUser);
+    const currentStatus = getEffectiveUserStatus(targetUser);
+    const nextStatus: AccountStatus = currentStatus === 'active' ? 'disabled' : 'active';
+    setUpdatingUserUid(targetUser.uid);
+    const ok = await updateUserRoleAndStatus({
+      uid: targetUser.uid,
+      role: currentRoleVal,
+      status: nextStatus,
+      ownerConfig,
+      onSaveOwnerConfig,
+    });
+    setUpdatingUserUid(null);
+    if (ok) {
+      showToast(
+        nextStatus === 'disabled'
+          ? `Paused @${targetUser.username}'s account.`
+          : `Re-enabled @${targetUser.username}'s account.`
+      );
+    } else {
+      showToast(getLastGlobalConfigWriteError() || 'Could not update account status.');
+    }
+  };
 
   // Handle Login (Strict ID + 4-Digit+ Password with Brute-Force Protection via Cloud Firestore)
   const handleLoginSubmit = async (e: React.FormEvent) => {
@@ -577,6 +784,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleLogout = () => {
+    manuallyLoggedOutRef.current = true;
     sessionStorage.removeItem(SESSION_STORAGE_KEY);
     sessionStorage.removeItem('admin_authenticated');
     setSession(null);
@@ -848,12 +1056,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     [ownerConfig.teamMembers]
   );
 
+  const promotedAdminUsersForChat = useMemo(
+    () =>
+      registeredUsers.filter(
+        (u) =>
+          getEffectiveUserRole(u) === 'admin' &&
+          getEffectiveUserStatus(u) === 'active' &&
+          Boolean(getTeamAdminChatId(u.username))
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [registeredUsers, ownerConfig.userRoles]
+  );
+
   const adminChatRoomIds = useMemo(
     () =>
-      activeTeamMembersForChat
-        .map((m) => getTeamAdminChatId(m.userId))
-        .filter(Boolean),
-    [activeTeamMembersForChat]
+      Array.from(
+        new Set([
+          ...activeTeamMembersForChat.map((m) => getTeamAdminChatId(m.userId)),
+          ...promotedAdminUsersForChat.map((u) => getTeamAdminChatId(u.username)),
+        ].filter(Boolean))
+      ),
+    [activeTeamMembersForChat, promotedAdminUsersForChat]
   );
 
   // Owner-Only Chats Subscription (doomloaded: only active when Owner opens 'chats' tab)
@@ -947,6 +1170,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
     });
 
+    promotedAdminUsersForChat.forEach((u) => {
+      const chatId = getTeamAdminChatId(u.username);
+      if (!chatId) return;
+      if (!byId.has(chatId)) {
+        byId.set(chatId, {
+          userId: chatId,
+          name: u.displayName || u.username,
+          avatarUrl: u.avatarUrl || '',
+          hasSetName: true,
+          createdAt: u.createdAt || 1,
+          updatedAt: u.updatedAt || 1,
+        });
+      }
+    });
+
     return Array.from(byId.values()).sort((a, b) => {
       if (Boolean(a.pinnedByAdmin) !== Boolean(b.pinnedByAdmin)) {
         return a.pinnedByAdmin ? -1 : 1;
@@ -962,7 +1200,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         Math.max(a.lastMessageAt || 0, a.updatedAt || 0)
       );
     });
-  }, [adminChatUsersFirestore, activeTeamMembersForChat]);
+  }, [adminChatUsersFirestore, activeTeamMembersForChat, promotedAdminUsersForChat]);
 
   const activeAdminChatUser = useMemo(
     () =>
@@ -1103,6 +1341,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             iconBg: moduleForm.iconBg || m.iconBg || 'bg-[#1A1D27] text-white',
             url: hasSubSections ? '' : safeModuleUrl,
             imageUrl: moduleForm.imageUrl.trim(),
+            normalUserVisible: Boolean(moduleForm.normalUserVisible),
           };
         }
         return m;
@@ -1118,6 +1357,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         iconBg: moduleForm.iconBg || 'bg-[#1A1D27] text-white',
         url: safeModuleUrl,
         imageUrl: moduleForm.imageUrl.trim(),
+        normalUserVisible: Boolean(moduleForm.normalUserVisible),
         subSections: [],
       };
       updatedModules = [...modules, newModule];
@@ -1133,12 +1373,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       iconBg: 'bg-[#1A1D27] text-white',
       url: '',
       imageUrl: '',
+      normalUserVisible: false,
     });
     setIsAddingModule(false);
     setEditingModuleId(null);
     void syncModulesWithFeedback(
       updatedModules,
       wasEditing ? 'Module updated & synced live!' : 'New module added & synced live!'
+    );
+  };
+
+  const handleToggleModuleNormalVisibility = (mod: AppModule) => {
+    const nextVisible = !Boolean(mod.normalUserVisible);
+    const updated = modules.map((m) =>
+      m.id === mod.id ? { ...m, normalUserVisible: nextVisible } : m
+    );
+    void syncModulesWithFeedback(
+      updated,
+      nextVisible
+        ? `"${mod.name.replace(/\n/g, ' ')}" is now visible to Normal Users.`
+        : `"${mod.name.replace(/\n/g, ' ')}" is now VIP & Admin only.`
     );
   };
 
@@ -1194,6 +1448,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       iconBg: mod.iconBg || 'bg-[#1A1D27] text-white',
       url: mod.url || '',
       imageUrl: mod.imageUrl || '',
+      normalUserVisible: Boolean(mod.normalUserVisible),
     });
     setIsAddingModule(true);
   };
@@ -1228,6 +1483,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             iconBg: subSectionForm.iconBg || sub.iconBg || managingModule.iconBg || 'bg-indigo-600 text-white',
             url: safeSubUrl,
             imageUrl: subSectionForm.imageUrl.trim(),
+            normalUserVisible: Boolean(subSectionForm.normalUserVisible),
           };
         }
         return sub;
@@ -1243,6 +1499,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         iconBg: subSectionForm.iconBg || managingModule.iconBg || 'bg-indigo-600 text-white',
         url: safeSubUrl,
         imageUrl: subSectionForm.imageUrl.trim(),
+        normalUserVisible: Boolean(subSectionForm.normalUserVisible),
       };
       updatedSubs = [...currentSubs, newSub];
     }
@@ -1259,10 +1516,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       iconBg: managingModule.iconBg || 'bg-indigo-600 text-white',
       url: '',
       imageUrl: '',
+      normalUserVisible: false,
     });
     setIsAddingSubSection(false);
     setEditingSubSectionId(null);
     void syncModulesWithFeedback(updatedModules, 'Sub-section saved & synced live!');
+  };
+
+  const handleToggleSubSectionNormalVisibility = (sub: SubSectionItem) => {
+    if (!managingModule) return;
+    const nextVisible = !Boolean(sub.normalUserVisible);
+    const currentSubs = Array.isArray(managingModule.subSections) ? managingModule.subSections : [];
+    const updatedSubs = currentSubs.map((item) =>
+      item.id === sub.id ? { ...item, normalUserVisible: nextVisible } : item
+    );
+    const updatedModules = modules.map((m) =>
+      m.id === managingModule.id ? { ...m, subSections: updatedSubs } : m
+    );
+    void syncModulesWithFeedback(
+      updatedModules,
+      nextVisible
+        ? `"${sub.name.replace(/\n/g, ' ')}" unlocked for Normal Users.`
+        : `"${sub.name.replace(/\n/g, ' ')}" set to VIP & Admin only.`
+    );
   };
 
   const handleDuplicateSubSection = (sub: SubSectionItem) => {
@@ -1319,6 +1595,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       iconBg: sub.iconBg || managingModule?.iconBg || 'bg-indigo-600 text-white',
       url: sub.url || '',
       imageUrl: sub.imageUrl || '',
+      normalUserVisible: Boolean(sub.normalUserVisible),
     });
     setIsAddingSubSection(true);
   };
@@ -1701,6 +1978,22 @@ export const DEFAULT_USER: UserConfig = {
               </button>
 
               <button
+                onClick={() => setActiveSubTab('users')}
+                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  effectiveTab === 'users'
+                    ? 'bg-indigo-600 text-white'
+                    : isDark
+                    ? 'text-slate-400 hover:text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <ShieldCheck size={14} />
+                <span>
+                  Users &amp; Roles{registeredUsers.length > 0 ? ` (${registeredUsers.length})` : ''}
+                </span>
+              </button>
+
+              <button
                 onClick={() => setActiveSubTab('chats')}
                 className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   effectiveTab === 'chats'
@@ -1811,7 +2104,7 @@ export const DEFAULT_USER: UserConfig = {
               <div>
                 <h2 className="text-base font-bold tracking-tight">Home Page Modules</h2>
                 <p className={`text-xs tabular-nums ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                  {modules.length} Modules · {totalSubSections} Sub-Sections · Showing {filteredModules.length}
+                  {modules.length} Modules · {normalVisibleModuleCount} Normal-Visible · {totalSubSections} Sub-Sections
                 </p>
               </div>
 
@@ -1856,6 +2149,7 @@ export const DEFAULT_USER: UserConfig = {
                       iconBg: 'bg-[#1A1D27] text-white',
                       url: '',
                       imageUrl: '',
+                      normalUserVisible: false,
                     });
                     setIsAddingModule(true);
                   }}
@@ -1871,6 +2165,7 @@ export const DEFAULT_USER: UserConfig = {
               {(
                 [
                   ['all', 'All Modules'],
+                  ['normal', `Normal-Visible (${normalVisibleModuleCount})`],
                   ['sub', 'With Sub-Sections'],
                   ['direct', 'Direct Links'],
                   ['chat', 'Direct Chat'],
@@ -2045,23 +2340,53 @@ export const DEFAULT_USER: UserConfig = {
                           isDark ? 'border-slate-800/80' : 'border-slate-100'
                         }`}
                       >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setManagingSubSectionsModuleId(mod.id);
-                            setIsAddingSubSection(false);
-                            setEditingSubSectionId(null);
-                            setConfirmDeleteSubId(null);
-                          }}
-                          className={`min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-                            isDark
-                              ? 'bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-300 border-indigo-500/25'
-                              : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
-                          }`}
-                        >
-                          <Layers size={13} />
-                          <span className="tabular-nums">Sub-Sections ({subCount})</span>
-                        </button>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setManagingSubSectionsModuleId(mod.id);
+                              setIsAddingSubSection(false);
+                              setEditingSubSectionId(null);
+                              setConfirmDeleteSubId(null);
+                            }}
+                            className={`min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                              isDark
+                                ? 'bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-300 border-indigo-500/25'
+                                : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
+                            }`}
+                          >
+                            <Layers size={13} />
+                            <span className="tabular-nums">Sub-Sections ({subCount})</span>
+                          </button>
+
+                          {!(
+                            mod.id === 1 ||
+                            mod.iconName === 'MessageCircle' ||
+                            mod.name.toLowerCase().includes('direct chat')
+                          ) && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleModuleNormalVisibility(mod)}
+                              title={
+                                mod.normalUserVisible
+                                  ? 'Visible to Normal Users + VIP/Admins (tap to restrict to VIP Only)'
+                                  : 'VIP & Admins Only (tap to unlock for Normal Users)'
+                              }
+                              className={`min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-colors cursor-pointer ${
+                                mod.normalUserVisible
+                                  ? isDark
+                                    ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/30'
+                                    : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
+                                  : isDark
+                                  ? 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border-amber-500/25'
+                                  : 'bg-amber-50 hover:bg-amber-100 text-amber-700 border-amber-200'
+                              }`}
+                            >
+                              {mod.normalUserVisible ? <Eye size={12} /> : <Star size={12} />}
+                              <span>{mod.normalUserVisible ? 'Normal + VIP' : 'VIP Only'}</span>
+                            </button>
+                          )}
+                        </div>
 
                         <div className="flex items-center gap-1.5">
                           <button
@@ -2116,6 +2441,282 @@ export const DEFAULT_USER: UserConfig = {
                             </button>
                           )}
                         </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ===================================================================
+            TAB 1A: REGISTERED USERS & 4-TIER ROLE MANAGEMENT (OWNER ONLY)
+           =================================================================== */}
+        {effectiveTab === 'users' && currentRole === 'owner' && (
+          <div className="space-y-5">
+            {/* Header & Sync Action */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold tracking-tight flex items-center gap-2">
+                  <ShieldCheck size={17} className="text-indigo-400" />
+                  <span>Registered Users &amp; Roles</span>
+                </h2>
+                <p className={`text-xs tabular-nums ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  {userRoleCounts.all} Total · {userRoleCounts.user} Normal · {userRoleCounts.vip} VIP · {userRoleCounts.admin} Admins
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1 sm:w-64">
+                  <Search
+                    size={14}
+                    className={`absolute left-3 top-1/2 -translate-y-1/2 ${isDark ? 'text-slate-500' : 'text-slate-400'}`}
+                  />
+                  <input
+                    type="text"
+                    placeholder="Search @username, name, email..."
+                    value={userSearch}
+                    onChange={(e) => setUserSearch(e.target.value)}
+                    className={`w-full border rounded-xl pl-8 pr-8 py-2 text-xs transition-colors focus:outline-none ${
+                      isDark
+                        ? 'bg-[#0F172A] border-slate-800 text-white placeholder:text-slate-500 focus:border-indigo-500'
+                        : 'bg-white border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-indigo-600'
+                    }`}
+                  />
+                  {userSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setUserSearch('')}
+                      aria-label="Clear user search"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleRefreshRegisteredUsers}
+                  disabled={isLoadingUsers}
+                  className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                    isDark
+                      ? 'bg-[#0F172A] border-slate-800 text-slate-200 hover:border-slate-700'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <RotateCcw size={13} className={isLoadingUsers ? 'animate-spin' : ''} />
+                  <span>{isLoadingUsers ? 'Syncing...' : 'Refresh'}</span>
+                </button>
+
+                {onOpenUserAdmin && (
+                  <button
+                    type="button"
+                    onClick={onOpenUserAdmin}
+                    className="min-h-[38px] px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                  >
+                    <Users size={13} />
+                    <span>Open /user</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Compact Firebase Capacity & Role Guide Banner */}
+            <div
+              className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs ${
+                isDark
+                  ? 'bg-[#0F172A] border-slate-800 text-slate-300'
+                  : 'bg-white border-slate-200 text-slate-700'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                <HardDrive size={16} className="text-cyan-400 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-bold">Firebase Free Plan Capacity: </span>
+                  <span className={isDark ? 'text-slate-400' : 'text-slate-600'}>
+                    50,000 monthly active Auth users · 1 GiB Firestore (~20,000+ accounts with gallery photos, or 300,000+ with built-in avatars).
+                  </span>
+                </div>
+              </div>
+              <span className="text-[11px] font-semibold text-indigo-400 shrink-0">
+                VIP = All Modules · Normal = Selected Only
+              </span>
+            </div>
+
+            {/* Role Filter Tabs */}
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+              {(
+                [
+                  ['all', `All (${userRoleCounts.all})`],
+                  ['user', `Normal (${userRoleCounts.user})`],
+                  ['vip', `VIP (${userRoleCounts.vip})`],
+                  ['admin', `Admins (${userRoleCounts.admin})`],
+                  ['disabled', `Paused (${userRoleCounts.disabled})`],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setUserRoleFilter(key)}
+                  className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-semibold border whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    userRoleFilter === key
+                      ? 'bg-indigo-600 border-indigo-500 text-white'
+                      : isDark
+                      ? 'bg-[#0F172A] border-slate-800 text-slate-400 hover:text-white'
+                      : 'bg-white border-slate-200 text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {/* Users List */}
+            {isLoadingUsers && registeredUsers.length === 0 ? (
+              <div
+                className={`p-10 rounded-2xl border text-center space-y-2 ${
+                  isDark ? 'bg-[#0F172A] border-slate-800' : 'bg-white border-slate-200'
+                }`}
+              >
+                <div className="w-7 h-7 mx-auto rounded-full border-2 border-indigo-400/30 border-t-indigo-500 animate-spin" />
+                <p className="text-xs font-semibold text-slate-400">Loading registered accounts...</p>
+              </div>
+            ) : filteredRegisteredUsers.length === 0 ? (
+              <div
+                className={`p-10 rounded-2xl border text-center space-y-2 ${
+                  isDark ? 'bg-[#0F172A] border-slate-800' : 'bg-white border-slate-200'
+                }`}
+              >
+                <p className="text-sm font-semibold">
+                  {registeredUsers.length === 0
+                    ? 'No Registered Users Yet'
+                    : 'No users match your search or filter'}
+                </p>
+                <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  {registeredUsers.length === 0
+                    ? 'When users sign up with a unique @username and email, they appear here automatically as Normal Users ready for VIP or Admin upgrades.'
+                    : 'Try clearing your search query or switching the role filter.'}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredRegisteredUsers.map((u) => {
+                  const effRole = getEffectiveUserRole(u);
+                  const effStatus = getEffectiveUserStatus(u);
+                  const isBusy = updatingUserUid === u.uid;
+
+                  return (
+                    <div
+                      key={u.uid}
+                      className={`p-4 rounded-2xl border flex flex-col md:flex-row md:items-center justify-between gap-4 transition-colors ${
+                        effStatus === 'disabled'
+                          ? isDark
+                            ? 'bg-rose-950/20 border-rose-500/30'
+                            : 'bg-rose-50/70 border-rose-200'
+                          : isDark
+                          ? 'bg-[#0F172A] border-slate-800 hover:border-slate-700'
+                          : 'bg-white border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3.5 min-w-0">
+                        <ImageWithFallback
+                          src={u.avatarUrl}
+                          alt={u.displayName}
+                          fallbackText={u.displayName}
+                          className="w-12 h-12 rounded-full object-cover border border-indigo-500/35 shrink-0"
+                          containerClassName="w-12 h-12 rounded-full shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-sm truncate">{u.displayName}</span>
+                            <span
+                              className={`text-[10px] font-black px-2 py-0.5 rounded-full uppercase tracking-wider ${
+                                effRole === 'admin'
+                                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/35'
+                                  : effRole === 'vip'
+                                  ? 'bg-purple-500/20 text-purple-300 border border-purple-400/35'
+                                  : isDark
+                                  ? 'bg-slate-800 text-slate-300 border border-slate-700'
+                                  : 'bg-slate-100 text-slate-700 border border-slate-200'
+                              }`}
+                            >
+                              {effRole === 'vip' ? 'VIP USER' : effRole === 'admin' ? 'ADMIN' : 'NORMAL'}
+                            </span>
+                            {effStatus === 'disabled' && (
+                              <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/35">
+                                PAUSED
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 flex-wrap mt-0.5 text-xs">
+                            <span className={`font-mono font-semibold ${isDark ? 'text-indigo-300' : 'text-indigo-600'}`}>
+                              @{u.username}
+                            </span>
+                            <span className="opacity-40">·</span>
+                            <span className={`truncate ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                              {u.email}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Role Upgrade Controls + Account Status */}
+                      <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                        <div
+                          className={`inline-flex items-center p-1 rounded-xl border ${
+                            isDark ? 'bg-[#090D16] border-slate-800' : 'bg-slate-100 border-slate-200'
+                          }`}
+                        >
+                          {(
+                            [
+                              ['user', 'Normal'],
+                              ['vip', 'VIP'],
+                              ['admin', 'Admin'],
+                            ] as const
+                          ).map(([roleKey, roleLabel]) => {
+                            const active = effRole === roleKey;
+                            return (
+                              <button
+                                key={roleKey}
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  if (!active) void handleChangeUserRole(u, roleKey);
+                                }}
+                                className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                                  active
+                                    ? roleKey === 'admin'
+                                      ? 'bg-cyan-600 text-white'
+                                      : roleKey === 'vip'
+                                      ? 'bg-purple-600 text-white'
+                                      : 'bg-indigo-600 text-white'
+                                    : isDark
+                                    ? 'text-slate-400 hover:text-white'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                {roleLabel}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleToggleUserStatus(u)}
+                          className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                            effStatus === 'active'
+                              ? 'bg-amber-500/10 border-amber-500/25 text-amber-300 hover:bg-amber-500/20'
+                              : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25'
+                          }`}
+                          title={effStatus === 'active' ? 'Pause User Access' : 'Re-enable User Access'}
+                        >
+                          {effStatus === 'active' ? <UserX size={13} /> : <UserCheck size={13} />}
+                          <span>{effStatus === 'active' ? 'Pause' : 'Restore'}</span>
+                        </button>
                       </div>
                     </div>
                   );
@@ -3469,6 +4070,49 @@ export const DEFAULT_USER: UserConfig = {
                   </div>
                 </div>
               </div>
+
+              <div className="sm:col-span-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setModuleForm((prev) => ({
+                      ...prev,
+                      normalUserVisible: !prev.normalUserVisible,
+                    }))
+                  }
+                  className={`w-full p-3.5 rounded-xl border flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                    moduleForm.normalUserVisible
+                      ? isDark
+                        ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : isDark
+                      ? 'bg-[#090D16] border-slate-800 text-slate-300'
+                      : 'bg-slate-50 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <span className="text-xs font-bold block">
+                      Show to Normal Users
+                    </span>
+                    <span className="text-[11px] opacity-75 block">
+                      {moduleForm.normalUserVisible
+                        ? 'Visible to Normal Users, VIP Users, Admins & Owner'
+                        : 'Hidden from Normal Users (VIP Users, Admins & Owner only)'}
+                    </span>
+                  </div>
+                  <div
+                    className={`w-11 h-6 rounded-full transition-colors relative flex items-center p-0.5 shrink-0 ${
+                      moduleForm.normalUserVisible ? 'bg-emerald-500' : 'bg-slate-600'
+                    }`}
+                  >
+                    <div
+                      className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                        moduleForm.normalUserVisible ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </div>
+                </button>
+              </div>
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-800/60">
@@ -3548,6 +4192,7 @@ export const DEFAULT_USER: UserConfig = {
                         iconBg: managingModule.iconBg || 'bg-indigo-600 text-white',
                         url: '',
                         imageUrl: '',
+                        normalUserVisible: false,
                       });
                       setIsAddingSubSection(true);
                     }}
@@ -3798,6 +4443,49 @@ export const DEFAULT_USER: UserConfig = {
                       </div>
                     </div>
                   </div>
+
+                  <div className="sm:col-span-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSubSectionForm((prev) => ({
+                          ...prev,
+                          normalUserVisible: !prev.normalUserVisible,
+                        }))
+                      }
+                      className={`w-full p-3 rounded-xl border flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                        subSectionForm.normalUserVisible
+                          ? isDark
+                            ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                          : isDark
+                          ? 'bg-[#0F172A] border-slate-800 text-slate-300'
+                          : 'bg-white border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <span className="text-xs font-bold block">
+                          Show Sub-Section to Normal Users
+                        </span>
+                        <span className="text-[11px] opacity-75 block">
+                          {subSectionForm.normalUserVisible
+                            ? 'Unlocked for Normal Users (when parent module is also enabled)'
+                            : 'VIP Users, Admins & Owner only'}
+                        </span>
+                      </div>
+                      <div
+                        className={`w-10 h-5.5 rounded-full transition-colors relative flex items-center p-0.5 shrink-0 ${
+                          subSectionForm.normalUserVisible ? 'bg-emerald-500' : 'bg-slate-600'
+                        }`}
+                      >
+                        <div
+                          className={`w-4.5 h-4.5 rounded-full bg-white transition-transform ${
+                            subSectionForm.normalUserVisible ? 'translate-x-4.5' : 'translate-x-0'
+                          }`}
+                        />
+                      </div>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex justify-end gap-2 pt-2">
@@ -3908,7 +4596,28 @@ export const DEFAULT_USER: UserConfig = {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleSubSectionNormalVisibility(sub)}
+                          title={
+                            sub.normalUserVisible
+                              ? 'Visible to Normal Users + VIP (tap to make VIP Only)'
+                              : 'VIP Only (tap to unlock for Normal Users)'
+                          }
+                          className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[10.5px] font-bold border inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                            sub.normalUserVisible
+                              ? isDark
+                                ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/30'
+                                : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
+                              : isDark
+                              ? 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border-amber-500/25'
+                              : 'bg-amber-50 hover:bg-amber-100 text-amber-700 border-amber-200'
+                          }`}
+                        >
+                          {sub.normalUserVisible ? <Eye size={11} /> : <Star size={11} />}
+                          <span>{sub.normalUserVisible ? 'Normal + VIP' : 'VIP Only'}</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleDuplicateSubSection(sub)}

@@ -13,7 +13,7 @@ interface OwnerTabProps {
   onExploreModules?: () => void;
 }
 
-export const OwnerTab: React.FC<OwnerTabProps> = ({
+export const OwnerTab: React.FC<OwnerTabProps> = React.memo(({
   ownerConfig,
   isDark,
   themeId,
@@ -123,4 +123,7 @@ export const OwnerTab: React.FC<OwnerTabProps> = ({
       </div>
     </main>
   );
-};
+});
+
+OwnerTab.displayName = 'OwnerTab';
+

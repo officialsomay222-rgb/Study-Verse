@@ -1,10 +1,10 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Sparkles, Zap, Bot, Book, PlaySquare, GraduationCap,
   Globe, Video, Film, Tv, Tag, Music, MessageCircle,
-  HelpCircle
+  HelpCircle, Lock
 } from 'lucide-react';
-import { AppModule, GlassSettings, OwnerConfig, ThemeId } from '../types';
+import { AppModule, AppRole, GlassSettings, OwnerConfig, ThemeId } from '../types';
 import { ImageWithFallback } from './ImageWithFallback';
 import { ModuleSubSectionsModal } from './ModuleSubSectionsModal';
 import { useParallaxGpuCleanup } from '../utils/gpuLayerManager';
@@ -17,6 +17,7 @@ interface HomeTabProps {
   themeId?: ThemeId;
   isUltraLite?: boolean;
   glassSettings?: GlassSettings;
+  userRole?: AppRole;
   canUseDirectChat?: boolean;
   onOpenDirectChat?: (module: AppModule) => void;
   onTrackAction?: (label: string) => void;
@@ -47,13 +48,14 @@ const getIconComponent = (iconName?: string) => {
   }
 };
 
-export const HomeTab: React.FC<HomeTabProps> = ({
+export const HomeTab: React.FC<HomeTabProps> = React.memo(({
   modules,
   ownerConfig,
   isDark,
   themeId,
   isUltraLite = false,
   glassSettings,
+  userRole = 'user',
   canUseDirectChat = false,
   onOpenDirectChat,
   onTrackAction,
@@ -62,9 +64,15 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   // Guaranteed GPU Layer release on unmount to prevent VRAM memory leaks on low-end devices
   useParallaxGpuCleanup('.parallax-float-hero, .parallax-float-card, .parallax-float-badge', !isUltraLite);
 
-  const visibleModules = canUseDirectChat
-    ? modules
-    : modules.filter((m) => !isChatModuleItem(m));
+  const visibleModules = useMemo(
+    () =>
+      userRole === 'user'
+        ? modules.filter((m) => !isChatModuleItem(m) && m.normalUserVisible === true)
+        : canUseDirectChat
+        ? modules
+        : modules.filter((m) => !isChatModuleItem(m)),
+    [modules, userRole, canUseDirectChat]
+  );
 
   const [selectedModuleId, setSelectedModuleId] = useState<number | null>(null);
   const selectedModule = selectedModuleId !== null
@@ -129,7 +137,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
       <div>
         <div className="flex items-center justify-between mb-4 px-1">
           <h2 className="text-xs font-extrabold tracking-[0.16em] uppercase text-gray-400 dark:text-gray-300/80">
-            All Modules
+            {userRole === 'user' ? 'Available Modules' : 'All Modules'}
           </h2>
           <span className={`text-xs font-bold flex items-center gap-1 px-3 py-1 rounded-full liquid-glass-surface ${
             isDark 
@@ -140,6 +148,29 @@ export const HomeTab: React.FC<HomeTabProps> = ({
           </span>
         </div>
 
+        {visibleModules.length === 0 ? (
+          <div className={`rounded-[2rem] p-8 text-center border border-dashed liquid-glass-surface ${
+            isDark
+              ? 'bg-[#121A30]/70 border-white/15 text-gray-300'
+              : 'bg-white/85 border-gray-200 text-gray-600'
+          }`}>
+            <div className={`w-14 h-14 rounded-2xl mx-auto mb-3.5 flex items-center justify-center ${
+              isDark
+                ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-400/25'
+                : 'bg-indigo-50 text-indigo-600 border border-indigo-100'
+            }`}>
+              <Lock size={24} />
+            </div>
+            <h3 className={`text-sm font-extrabold mb-1.5 ${isDark ? 'text-white' : 'text-gray-900'}`}>
+              No Modules Assigned Yet
+            </h3>
+            <p className="text-xs opacity-80 max-w-xs mx-auto leading-relaxed">
+              {userRole === 'user'
+                ? 'Normal User accounts only see modules enabled by the Owner. Ask the Owner to unlock modules or upgrade your account to VIP.'
+                : 'No active modules have been added yet.'}
+            </p>
+          </div>
+        ) : (
         <div className="grid grid-cols-2 gap-3.5">
           {visibleModules.map((mod, index) => {
             const IconComp = getIconComponent(mod.iconName);
@@ -236,7 +267,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
               </>
             );
 
-            const cardClassName = `w-full text-left group block p-4 rounded-[1.75rem] relative overflow-hidden hover:-translate-y-1 spring-interactive animate-card-spring liquid-glass-surface liquid-specular-rim ${parallaxClass} ${
+            const cardClassName = `perf-card w-full text-left group block p-4 rounded-[1.75rem] relative overflow-hidden hover:-translate-y-1 spring-interactive animate-card-spring liquid-glass-surface liquid-specular-rim ${parallaxClass} ${
               isFullOfGlass
                 ? 'bg-gradient-to-br from-white/[0.14] via-white/[0.07] to-cyan-300/[0.04] border border-white/40 hover:border-cyan-300/70 hover:bg-white/[0.18] shadow-[0_14px_34px_rgba(0,0,0,0.38),inset_0_1.5px_2.5px_rgba(255,255,255,0.5)] hover:shadow-[0_22px_48px_rgba(6,182,212,0.26),inset_0_2px_3px_rgba(255,255,255,0.65)]'
                 : isDark
@@ -303,6 +334,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
             );
           })}
         </div>
+        )}
       </div>
 
       {/* Doomloaded Full-Screen Module Sub-Sections View (Unmounted with 0 RAM/DOM overhead until a module is clicked) */}
@@ -312,6 +344,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
           onClose={() => setSelectedModuleId(null)}
           onOpenDirectChat={onOpenDirectChat}
           canUseDirectChat={canUseDirectChat}
+          userRole={userRole}
           isDark={isDark}
           themeId={themeId}
           glassSettings={glassSettings}
@@ -319,4 +352,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
       )}
     </main>
   );
-};
+});
+
+HomeTab.displayName = 'HomeTab';
+

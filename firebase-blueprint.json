@@ -223,12 +223,109 @@
         }
       },
       "required": ["mediaId", "chatId", "chunkIndex", "totalChunks", "data", "createdAt"]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated user account with unique username, email, role tier, and profile metadata",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "description": "Firebase Auth UID matching the document ID"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]+$",
+          "description": "Globally unique lowercase username"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 160,
+          "description": "Registered email address"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 60,
+          "description": "User display name"
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 350000,
+          "description": "User profile photo data URI, SVG bot URI, or HTTPS image URL"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "vip", "admin"],
+          "description": "Account access role (defaults strictly to user; Owner upgrades via Admin Panel)"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "disabled"],
+          "description": "Whether the account is active or suspended by Owner"
+        },
+        "createdAt": {
+          "type": "number",
+          "description": "Epoch creation timestamp in milliseconds"
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Epoch update timestamp in milliseconds"
+        }
+      },
+      "required": ["uid", "username", "email", "displayName", "avatarUrl", "role", "status", "createdAt", "updatedAt"]
+    },
+    "UsernameReservation": {
+      "title": "UsernameReservation",
+      "description": "Atomic unique username registry mapping lowercase usernames to Firebase Auth UIDs and login emails",
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]+$",
+          "description": "Normalized lowercase unique username"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "description": "Firebase Auth UID that owns this username"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 160,
+          "description": "Login email address resolved for username sign-in"
+        },
+        "createdAt": {
+          "type": "number",
+          "description": "Epoch timestamp in milliseconds"
+        }
+      },
+      "required": ["username", "uid", "email", "createdAt"]
     }
   },
   "firestore": {
     "/config/{configId}": {
       "schema": "GlobalConfig",
       "description": "Global configuration document"
+    },
+    "/users/{uid}": {
+      "schema": "UserAccount",
+      "description": "Registered authenticated user accounts with role tier (user, vip, admin)"
+    },
+    "/usernames/{username}": {
+      "schema": "UsernameReservation",
+      "description": "Unique lowercase username reservation index preventing duplicate usernames"
     },
     "/chat_users/{userId}": {
       "schema": "ChatUser",

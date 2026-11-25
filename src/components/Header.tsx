@@ -16,7 +16,7 @@ interface HeaderProps {
   onOpenGlassSettings?: () => void;
 }
 
-export const Header: React.FC<HeaderProps> = ({
+export const Header: React.FC<HeaderProps> = React.memo(({
   user,
   isDark,
   themeId,
@@ -60,7 +60,7 @@ export const Header: React.FC<HeaderProps> = ({
                 ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' 
                 : 'bg-emerald-50 text-emerald-600 border border-emerald-200/60'
             }`}>
-              <span className="w-1.5 h-1.5 rounded-full bg-[#00E676] animate-pulse"></span>
+              <span className="w-1.5 h-1.5 rounded-full bg-[#00E676]"></span>
               ONLINE
             </span>
           </div>
@@ -105,9 +105,12 @@ export const Header: React.FC<HeaderProps> = ({
           }`}
         >
           <Bell size={19} />
-          <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-indigo-500 shadow-[0_0_8px_rgba(99,102,241,0.9)] animate-pulse" />
+          <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-indigo-500" />
         </button>
       </div>
     </header>
   );
-};
+});
+
+Header.displayName = 'Header';
+

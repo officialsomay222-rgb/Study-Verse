@@ -1,4 +1,4 @@
-import { OwnerConfig, TeamMemberAccount } from '../types';
+import { OwnerConfig, TeamMemberAccount, UserRoleOverride } from '../types';
 
 export const DEFAULT_OWNER_ID = 'owner';
 export const CREDENTIAL_SALT = 'studyverse-owner-sec-v2';
@@ -218,6 +218,26 @@ export async function verifyTeamCredentialsLocal(
   return null;
 }
 
+export function sanitizeUserRolesMap(
+  raw: unknown
+): Record<string, UserRoleOverride> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const clean: Record<string, UserRoleOverride> = {};
+  let count = 0;
+  for (const [uid, entry] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= 2500) break;
+    if (!/^[a-zA-Z0-9_-]{3,128}$/.test(uid)) continue;
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const role = obj.role === 'admin' || obj.role === 'vip' || obj.role === 'user' ? obj.role : 'user';
+    const status = obj.status === 'disabled' ? 'disabled' : 'active';
+    const updatedAt = typeof obj.updatedAt === 'number' && obj.updatedAt > 0 ? obj.updatedAt : Date.now();
+    clean[uid] = { role, status, updatedAt };
+    count++;
+  }
+  return Object.keys(clean).length > 0 ? clean : undefined;
+}
+
 /**
  * Strips plaintext passwords/PINs before saving to Firestore or exposing in client state.
  */
@@ -246,6 +266,7 @@ export function sanitizeOwnerConfigForPublicSync(config: OwnerConfig): OwnerConf
       : DEFAULT_OWNER_PASSWORD_HASH;
   const cleanHash =
     candidateHash === LEGACY_DEFAULT_OWNER_PASSWORD_HASH ? DEFAULT_OWNER_PASSWORD_HASH : candidateHash;
+  const cleanUserRoles = sanitizeUserRolesMap(config.userRoles);
 
   return {
     name: cleanName,
@@ -257,6 +278,7 @@ export function sanitizeOwnerConfigForPublicSync(config: OwnerConfig): OwnerConf
     ownerId: cleanOwnerId,
     ownerPasswordHash: cleanHash,
     teamMembers: cleanTeam,
+    ...(cleanUserRoles ? { userRoles: cleanUserRoles } : {}),
     ...(typeof config.defaultChatWallpaperUrl === 'string' &&
     config.defaultChatWallpaperUrl.length <= 340_000
       ? { defaultChatWallpaperUrl: config.defaultChatWallpaperUrl }
@@ -288,6 +310,7 @@ export function normalizeSecureOwnerConfig(raw?: Partial<OwnerConfig> | null): O
         ...(m.password ? { password: m.password } : {}),
       }))
     : [];
+  const cleanUserRoles = sanitizeUserRolesMap(base.userRoles);
 
   return {
     name: base.name || 'Owner_Official',
@@ -299,6 +322,7 @@ export function normalizeSecureOwnerConfig(raw?: Partial<OwnerConfig> | null): O
     ownerId,
     ownerPasswordHash: resolvedHash,
     teamMembers: cleanTeam,
+    ...(cleanUserRoles ? { userRoles: cleanUserRoles } : {}),
     ...(typeof base.defaultChatWallpaperUrl === 'string' &&
     base.defaultChatWallpaperUrl.length <= 340_000
       ? { defaultChatWallpaperUrl: base.defaultChatWallpaperUrl }
@@ -316,7 +340,7 @@ interface LockoutRecord {
 
 const LOCKOUT_PREFIX = 'studyverse_auth_lock_v1_';
 
-export type AuthLockoutScope = 'admin' | 'super_profile' | 'team_chat_access';
+export type AuthLockoutScope = 'admin' | 'super_profile' | 'team_chat_access' | 'user_login';
 
 export function getLockoutRemainingMs(scope: AuthLockoutScope): number {
   try {
@@ -400,4 +424,62 @@ export function sanitizeDisplayText(text: string, maxLen: number = 2000): string
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
     .trim()
     .slice(0, maxLen);
+}
+
+const RESERVED_USERNAMES = new Set([
+  'owner',
+  'admin',
+  'administrator',
+  'superadmin',
+  'root',
+  'system',
+  'support',
+  'official',
+  'moderator',
+  'mod',
+  'staff',
+  'studyverse',
+  'null',
+  'undefined',
+]);
+
+export function normalizeUsername(raw?: string): string {
+  return (raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, '')
+    .replace(/[^a-z0-9_]/g, '')
+    .slice(0, 24);
+}
+
+export function validateUsernameFormat(raw?: string): {
+  valid: boolean;
+  normalized: string;
+  reason?: string;
+} {
+  const trimmed = (raw || '').trim().toLowerCase().replace(/^@+/, '');
+  if (!trimmed) {
+    return { valid: false, normalized: '', reason: 'Username is required.' };
+  }
+  if (!/^[a-z0-9_]{3,24}$/.test(trimmed)) {
+    return {
+      valid: false,
+      normalized: normalizeUsername(trimmed),
+      reason: 'Use 3-24 lowercase letters, numbers, or underscores (_) only.',
+    };
+  }
+  if (RESERVED_USERNAMES.has(trimmed)) {
+    return {
+      valid: false,
+      normalized: trimmed,
+      reason: `@${trimmed} is reserved. Please pick a unique personal username.`,
+    };
+  }
+  return { valid: true, normalized: trimmed };
+}
+
+export function isValidEmailAddress(raw?: string): boolean {
+  const trimmed = (raw || '').trim().toLowerCase();
+  if (trimmed.length < 5 || trimmed.length > 160) return false;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed);
 }

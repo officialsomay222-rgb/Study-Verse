@@ -1,3 +1,25 @@
+export type AppRole = 'owner' | 'admin' | 'vip' | 'user';
+export type ManagedUserRole = 'user' | 'vip' | 'admin';
+export type AccountStatus = 'active' | 'disabled';
+
+export interface UserRoleOverride {
+  role: ManagedUserRole;
+  status?: AccountStatus;
+  updatedAt?: number;
+}
+
+export interface RegisteredUserAccount {
+  uid: string;
+  username: string;
+  email: string;
+  displayName: string;
+  avatarUrl: string;
+  role: ManagedUserRole;
+  status: AccountStatus;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface SubSectionItem {
   id: number;
   name: string;
@@ -8,6 +30,7 @@ export interface SubSectionItem {
   iconBg?: string;
   url?: string;
   imageUrl?: string;
+  normalUserVisible?: boolean;
 }
 
 export interface AppModule {
@@ -21,10 +44,15 @@ export interface AppModule {
   url?: string;
   imageUrl?: string;
   subSections?: SubSectionItem[];
+  normalUserVisible?: boolean;
 }
 
 export interface UserConfig {
   userId?: string;
+  authUid?: string;
+  username?: string;
+  email?: string;
+  role?: AppRole;
   name: string;
   avatarUrl: string;
   isFirstTime: boolean;
@@ -140,6 +168,7 @@ export interface OwnerConfig {
   ownerPassword?: string;
   ownerPasswordHash?: string;
   teamMembers?: TeamMemberAccount[];
+  userRoles?: Record<string, UserRoleOverride>;
   defaultChatWallpaperUrl?: string;
 }
 

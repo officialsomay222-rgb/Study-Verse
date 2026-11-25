@@ -34,7 +34,7 @@ const toSvgDataUri = (svg: string): string => {
   return `data:image/svg+xml;utf8,${encodeURIComponent(compact)}`;
 };
 
-const PRESET_BOT_ITEMS = [
+export const PRESET_BOT_ITEMS = [
   {
     label: 'Cyber',
     url: toSvgDataUri(`

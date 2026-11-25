@@ -135,6 +135,24 @@ function sanitizeWallpaperValueForServer(raw: unknown): string {
   return "";
 }
 
+function sanitizeUserRolesForServer(raw: unknown) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const clean: Record<string, { role: "user" | "vip" | "admin"; status: "active" | "disabled"; updatedAt: number }> = {};
+  let count = 0;
+  for (const [uid, entry] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= 2500) break;
+    if (!/^[a-zA-Z0-9_-]{3,128}$/.test(uid)) continue;
+    if (!entry || typeof entry !== "object") continue;
+    const obj = entry as Record<string, unknown>;
+    const role = obj.role === "admin" || obj.role === "vip" || obj.role === "user" ? obj.role : "user";
+    const status = obj.status === "disabled" ? "disabled" : "active";
+    const updatedAt = typeof obj.updatedAt === "number" && obj.updatedAt > 0 ? obj.updatedAt : Date.now();
+    clean[uid] = { role, status, updatedAt };
+    count++;
+  }
+  return Object.keys(clean).length > 0 ? clean : undefined;
+}
+
 function sanitizeOwnerConfigForPublic(cfg: any) {
   const src = cfg || {};
   const cleanTeam = Array.isArray(src.teamMembers)
@@ -149,6 +167,7 @@ function sanitizeOwnerConfigForPublic(cfg: any) {
     : [];
 
   const defaultWall = sanitizeWallpaperValueForServer(src.defaultChatWallpaperUrl);
+  const cleanUserRoles = sanitizeUserRolesForServer(src.userRoles);
 
   return {
     name: src.name || "Owner_Official",
@@ -160,6 +179,7 @@ function sanitizeOwnerConfigForPublic(cfg: any) {
     ownerId: (src.ownerId || DEFAULT_OWNER_ID).trim().toLowerCase(),
     ownerPasswordHash: src.ownerPasswordHash || DEFAULT_OWNER_PASSWORD_HASH,
     teamMembers: cleanTeam,
+    ...(cleanUserRoles ? { userRoles: cleanUserRoles } : {}),
     ...(defaultWall ? { defaultChatWallpaperUrl: defaultWall } : {}),
   };
 }

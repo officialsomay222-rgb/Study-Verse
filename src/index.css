@@ -460,3 +460,36 @@ html[data-low-perf="true"]:not(.dark) .liquid-glass-surface {
   padding: 0;
   border-radius: 0;
 }
+
+/* Crisp typography pairing */
+body {
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  text-rendering: optimizeLegibility;
+}
+
+.font-mono {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* Smooth long-list & card containment for locked 60/120fps scrolling */
+.perf-list-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 88px;
+}
+
+.perf-card {
+  contain: layout style;
+}
+
+/* Respect OS reduced-motion preference */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+

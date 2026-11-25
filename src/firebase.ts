@@ -1,5 +1,16 @@
 import { initializeApp, getApps } from 'firebase/app';
 import {
+  getAuth,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut,
+  updateProfile,
+  sendPasswordResetEmail,
+  deleteUser,
+  onAuthStateChanged,
+  type User as FirebaseAuthUser,
+} from 'firebase/auth';
+import {
   initializeFirestore,
   getFirestore,
   persistentLocalCache,
@@ -13,20 +24,37 @@ import {
   limitToLast,
   onSnapshot,
   setDoc,
+  updateDoc,
   deleteDoc,
   getDoc,
   getDocFromCache,
+  getDocFromServer,
   getDocs,
+  runTransaction,
   DocumentReference,
   DocumentSnapshot,
   DocumentData,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
-import { ChatMessage, ChatUserProfile, UserConfig } from './types';
 import {
+  AccountStatus,
+  AppRole,
+  ChatMessage,
+  ChatUserProfile,
+  ManagedUserRole,
+  OwnerConfig,
+  RegisteredUserAccount,
+  SuperProfileState,
+  TeamChatAccessState,
+  UserConfig,
+} from './types';
+import {
+  isValidEmailAddress,
   normalizeSecureOwnerConfig,
   sanitizeDisplayText,
   sanitizeOwnerConfigForPublicSync,
+  sanitizeUserRolesMap,
+  validateUsernameFormat,
 } from './utils/security';
 import { deleteChatMediaFromIndexedDB } from './utils/chatMediaStorage';
 import {
@@ -76,6 +104,7 @@ function createFirestoreDb() {
 }
 
 export const db = createFirestoreDb();
+export const auth = getAuth(app);
 
 // Silence internal @firebase/firestore SDK console spam (such as free-tier write quota backoff loops)
 try {
@@ -99,6 +128,12 @@ export interface FirestoreErrorInfo {
   error: string;
   operationType: OperationType;
   path: string | null;
+  authInfo?: {
+    userId: string | undefined;
+    email: string | null | undefined;
+    emailVerified: boolean | undefined;
+    isAnonymous: boolean | undefined;
+  };
 }
 
 const FS_WRITE_QUOTA_KEY = 'studyverse_fs_write_quota_until_v1';
@@ -208,10 +243,19 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): FirestoreErrorInfo {
+  const currentUser = auth?.currentUser;
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     operationType,
     path,
+    authInfo: currentUser
+      ? {
+          userId: currentUser.uid,
+          email: currentUser.email,
+          emailVerified: currentUser.emailVerified,
+          isAnonymous: currentUser.isAnonymous,
+        }
+      : undefined,
   };
   if (isQuotaExhaustedError(error)) {
     markFirestoreWriteQuotaExhausted();
@@ -396,15 +440,17 @@ export async function testFirestoreConnection(): Promise<boolean> {
   }
 
   activeBootConnectionCheck = (async () => {
-    // If `subscribeToGlobalConfig` already has an active listener on `config/global`, do not open a competing `getDocFromServer` target
     const existingGlobalChannel = sharedChannels.get('doc:config/global');
     if (existingGlobalChannel?.hasValue) {
       return true;
     }
     try {
-      await getDoc(doc(db, 'config', 'global'));
+      await getDocFromServer(doc(db, 'test', 'connection'));
       return true;
     } catch (error) {
+      if (isTransientOfflineError(error)) {
+        console.error('Please check your Firebase configuration.');
+      }
       if (isTransientOfflineError(error) || isTargetIdExistsError(error)) {
         return false;
       }
@@ -2267,3 +2313,473 @@ export async function deleteChatHistory(params: {
 
   return true;
 }
+
+// =========================================================================
+// FIREBASE AUTHENTICATION & 4-TIER RBAC USER DIRECTORY
+// =========================================================================
+
+export { onAuthStateChanged, type FirebaseAuthUser };
+
+export function mapFirebaseAuthError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const rawMsg = err instanceof Error ? err.message : String(err || '');
+
+  if (code === 'auth/operation-not-allowed') {
+    return 'Email/Password sign-in is disabled in Firebase Console. Enable Authentication -> Sign-in method -> Email/Password.';
+  }
+  if (code === 'auth/email-already-in-use') {
+    return 'An account with this Email ID already exists. Sign in instead.';
+  }
+  if (code === 'auth/invalid-email') {
+    return 'Please enter a valid Email ID (e.g. name@gmail.com).';
+  }
+  if (code === 'auth/weak-password') {
+    return 'Password is too weak. Use at least 6 characters.';
+  }
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found'
+  ) {
+    return 'Incorrect username/email or password.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Too many login attempts. Please wait a minute and try again.';
+  }
+  if (code === 'auth/network-request-failed' || isTransientOfflineError(err)) {
+    return 'Network unavailable. Check your internet connection and retry.';
+  }
+  if (rawMsg === 'USERNAME_TAKEN') {
+    return 'That @username is already taken. Try another unique username.';
+  }
+  if (rawMsg === 'ACCOUNT_DISABLED') {
+    return 'Your account has been paused by the Owner. Contact the Owner for access.';
+  }
+  if (rawMsg) {
+    return rawMsg;
+  }
+  return 'Authentication failed. Please try again.';
+}
+
+function mapDocToRegisteredUserAccount(
+  uid: string,
+  data: Record<string, any>
+): RegisteredUserAccount {
+  const role: ManagedUserRole =
+    data.role === 'admin' || data.role === 'vip' || data.role === 'user'
+      ? data.role
+      : 'user';
+  const status: AccountStatus = data.status === 'disabled' ? 'disabled' : 'active';
+  return {
+    uid: String(data.uid || uid),
+    username: String(data.username || '').toLowerCase(),
+    email: String(data.email || '').toLowerCase(),
+    displayName: String(data.displayName || data.name || 'Student User'),
+    avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : '',
+    role,
+    status,
+    createdAt: typeof data.createdAt === 'number' && data.createdAt > 0 ? data.createdAt : Date.now(),
+    updatedAt: typeof data.updatedAt === 'number' && data.updatedAt > 0 ? data.updatedAt : Date.now(),
+  };
+}
+
+export async function checkUsernameAvailability(rawUsername: string): Promise<{
+  available: boolean;
+  normalized: string;
+  reason?: string;
+}> {
+  const check = validateUsernameFormat(rawUsername);
+  if (!check.valid) {
+    return { available: false, normalized: check.normalized, reason: check.reason };
+  }
+
+  try {
+    const ref = doc(db, 'usernames', check.normalized);
+    let snap;
+    try {
+      snap = await getDocFromServer(ref);
+    } catch {
+      snap = await getDoc(ref);
+    }
+    if (snap.exists()) {
+      return {
+        available: false,
+        normalized: check.normalized,
+        reason: `@${check.normalized} is already taken by another user.`,
+      };
+    }
+    return { available: true, normalized: check.normalized };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `usernames/${check.normalized}`);
+    return {
+      available: false,
+      normalized: check.normalized,
+      reason: 'Could not verify username availability right now. Check connection.',
+    };
+  }
+}
+
+export async function registerWithUsernameEmailPassword(params: {
+  username: string;
+  email: string;
+  password: string;
+  displayName: string;
+  avatarUrl: string;
+}): Promise<RegisteredUserAccount> {
+  const usernameCheck = validateUsernameFormat(params.username);
+  if (!usernameCheck.valid) {
+    throw new Error(usernameCheck.reason || 'Invalid username.');
+  }
+  const normalizedUsername = usernameCheck.normalized;
+
+  const cleanEmail = (params.email || '').trim().toLowerCase();
+  if (!isValidEmailAddress(cleanEmail)) {
+    throw new Error('Please enter a valid Email ID.');
+  }
+
+  const cleanPass = params.password || '';
+  if (cleanPass.length < 6) {
+    throw new Error('Password must be at least 6 characters long.');
+  }
+
+  const cleanDisplayName = sanitizeDisplayText(params.displayName || '', 60).replace(/\s+/g, ' ');
+  if (!isValidRealDisplayName(cleanDisplayName)) {
+    throw new Error('Display Name must have at least 3 letters.');
+  }
+
+  const safeAvatar = sanitizeAvatarForChat(params.avatarUrl);
+
+  // Fast pre-check before creating Auth credential
+  const availability = await checkUsernameAvailability(normalizedUsername);
+  if (!availability.available) {
+    throw new Error(availability.reason || 'USERNAME_TAKEN');
+  }
+
+  const cred = await createUserWithEmailAndPassword(auth, cleanEmail, cleanPass);
+  const uid = cred.user.uid;
+  const now = Date.now();
+
+  try {
+    await updateProfile(cred.user, { displayName: cleanDisplayName }).catch(() => {});
+
+    const userAccountPayload: RegisteredUserAccount = {
+      uid,
+      username: normalizedUsername,
+      email: cleanEmail,
+      displayName: cleanDisplayName,
+      avatarUrl: safeAvatar,
+      role: 'user',
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const usernameReservationPayload = {
+      username: normalizedUsername,
+      uid,
+      email: cleanEmail,
+      createdAt: now,
+    };
+
+    await runTransaction(db, async (tx) => {
+      const unameRef = doc(db, 'usernames', normalizedUsername);
+      const userRef = doc(db, 'users', uid);
+      const unameSnap = await tx.get(unameRef);
+      if (unameSnap.exists()) {
+        throw new Error('USERNAME_TAKEN');
+      }
+      const userSnap = await tx.get(userRef);
+      if (userSnap.exists()) {
+        throw new Error('Account profile already exists.');
+      }
+      tx.set(unameRef, usernameReservationPayload);
+      tx.set(userRef, userAccountPayload);
+    });
+
+    return userAccountPayload;
+  } catch (err) {
+    // Roll back Auth user so duplicate username races never leave orphaned Auth accounts
+    try {
+      await deleteUser(cred.user);
+    } catch {
+      // ignore rollback error
+    }
+    try {
+      await signOut(auth);
+    } catch {
+      // ignore
+    }
+    throw new Error(mapFirebaseAuthError(err));
+  }
+}
+
+async function resolveEmailFromIdentifier(identifier: string): Promise<string> {
+  const raw = (identifier || '').trim().toLowerCase();
+  if (!raw) {
+    throw new Error('Enter your @username or Email ID.');
+  }
+
+  if (isValidEmailAddress(raw)) {
+    return raw;
+  }
+
+  const cleanUsername = raw.replace(/^@+/, '');
+  if (!/^[a-z0-9_]{3,24}$/.test(cleanUsername)) {
+    throw new Error('Enter a valid @username or Email ID.');
+  }
+
+  let snap;
+  try {
+    snap = await getDocFromServer(doc(db, 'usernames', cleanUsername));
+  } catch {
+    snap = await getDoc(doc(db, 'usernames', cleanUsername));
+  }
+
+  if (!snap.exists()) {
+    throw new Error(`No account found for @${cleanUsername}.`);
+  }
+  const data = snap.data() as { email?: string };
+  if (!data?.email || !isValidEmailAddress(data.email)) {
+    throw new Error('Account login record is incomplete. Try signing in with your Email ID.');
+  }
+  return data.email.trim().toLowerCase();
+}
+
+export async function signInWithUsernameOrEmail(params: {
+  identifier: string;
+  password: string;
+}): Promise<RegisteredUserAccount> {
+  const resolvedEmail = await resolveEmailFromIdentifier(params.identifier);
+  const password = params.password || '';
+  if (!password) {
+    throw new Error('Password is required.');
+  }
+
+  const cred = await signInWithEmailAndPassword(auth, resolvedEmail, password);
+  const uid = cred.user.uid;
+  const userRef = doc(db, 'users', uid);
+
+  let snap;
+  try {
+    snap = await getDocFromServer(userRef);
+  } catch {
+    snap = await getDoc(userRef);
+  }
+
+  if (snap.exists()) {
+    const account = mapDocToRegisteredUserAccount(uid, snap.data() as Record<string, any>);
+    if (account.status === 'disabled') {
+      await signOut(auth).catch(() => {});
+      throw new Error('ACCOUNT_DISABLED');
+    }
+    return account;
+  }
+
+  // Defensive recovery if Auth user exists without a Firestore user doc
+  const fallbackName = sanitizeDisplayText(
+    cred.user.displayName || resolvedEmail.split('@')[0] || 'Student',
+    60
+  );
+  const fallbackAccount: RegisteredUserAccount = {
+    uid,
+    username: (resolvedEmail.split('@')[0] || 'student').replace(/[^a-z0-9_]/g, '').slice(0, 24) || `user_${uid.slice(0, 6).toLowerCase()}`,
+    email: resolvedEmail,
+    displayName: isValidRealDisplayName(fallbackName) ? fallbackName : 'Student User',
+    avatarUrl: '',
+    role: 'user',
+    status: 'active',
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  return fallbackAccount;
+}
+
+export async function sendUserPasswordReset(identifier: string): Promise<string> {
+  const resolvedEmail = await resolveEmailFromIdentifier(identifier);
+  await sendPasswordResetEmail(auth, resolvedEmail);
+  return resolvedEmail;
+}
+
+export async function signOutAppUser(): Promise<void> {
+  await signOut(auth);
+}
+
+export async function updateMyUserProfile(
+  uid: string,
+  params: { displayName: string; avatarUrl: string }
+): Promise<boolean> {
+  if (!uid) return false;
+  const cleanName = sanitizeDisplayText(params.displayName || '', 60).replace(/\s+/g, ' ');
+  if (!isValidRealDisplayName(cleanName)) return false;
+  const safeAvatar = sanitizeAvatarForChat(params.avatarUrl);
+  const now = Date.now();
+
+  if (auth.currentUser && auth.currentUser.uid === uid) {
+    await updateProfile(auth.currentUser, { displayName: cleanName }).catch(() => {});
+  }
+
+  return safeFirestoreWrite(
+    () =>
+      updateDoc(doc(db, 'users', uid), {
+        displayName: cleanName,
+        avatarUrl: safeAvatar,
+        updatedAt: now,
+      }),
+    `users/${uid}`,
+    OperationType.UPDATE
+  );
+}
+
+export function subscribeToMyUserAccount(
+  uid: string,
+  onData: (account: RegisteredUserAccount | null) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  if (!uid) {
+    onData(null);
+    return () => {};
+  }
+  const path = `users/${uid}`;
+  return subscribeSharedChannel<RegisteredUserAccount | null>(
+    `doc:${path}`,
+    OperationType.GET,
+    path,
+    (emitData, emitError) =>
+      onSnapshot(
+        doc(db, 'users', uid),
+        (snap) => {
+          if (!snap.exists()) {
+            emitData(null);
+            return;
+          }
+          emitData(mapDocToRegisteredUserAccount(uid, snap.data() as Record<string, any>));
+        },
+        emitError
+      ),
+    onData,
+    onError
+  );
+}
+
+export function subscribeToAllRegisteredUsers(
+  onData: (users: RegisteredUserAccount[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  return subscribeSharedChannel<RegisteredUserAccount[]>(
+    'col:users:all',
+    OperationType.LIST,
+    'users',
+    (emitData, emitError) => {
+      const q = query(collection(db, 'users'), limit(500));
+      return onSnapshot(
+        q,
+        (snapshot) => {
+          const list: RegisteredUserAccount[] = [];
+          snapshot.forEach((docSnap) => {
+            list.push(
+              mapDocToRegisteredUserAccount(docSnap.id, docSnap.data() as Record<string, any>)
+            );
+          });
+          list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+          emitData(list);
+        },
+        emitError
+      );
+    },
+    onData,
+    onError
+  );
+}
+
+export async function fetchAllRegisteredUsers(): Promise<RegisteredUserAccount[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'users'), limit(500)));
+    const list: RegisteredUserAccount[] = [];
+    snap.forEach((docSnap) => {
+      list.push(
+        mapDocToRegisteredUserAccount(docSnap.id, docSnap.data() as Record<string, any>)
+      );
+    });
+    list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    return list;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'users');
+    return [];
+  }
+}
+
+export async function updateUserRoleAndStatus(params: {
+  uid: string;
+  role: ManagedUserRole;
+  status: AccountStatus;
+  ownerConfig: OwnerConfig;
+  onSaveOwnerConfig: (cfg: OwnerConfig) => Promise<boolean | void> | void;
+}): Promise<boolean> {
+  const { uid, role, status, ownerConfig, onSaveOwnerConfig } = params;
+  if (!uid) return false;
+  const now = Date.now();
+
+  const existingMap = sanitizeUserRolesMap(ownerConfig.userRoles) || {};
+  const nextRolesMap = {
+    ...existingMap,
+    [uid]: {
+      role,
+      status,
+      updatedAt: now,
+    },
+  };
+
+  const nextOwnerConfig = sanitizeOwnerConfigForPublicSync({
+    ...ownerConfig,
+    userRoles: nextRolesMap,
+  });
+
+  const configResult = await Promise.resolve(onSaveOwnerConfig(nextOwnerConfig));
+  const userDocOk = await safeFirestoreWrite(
+    () =>
+      updateDoc(doc(db, 'users', uid), {
+        role,
+        status,
+        updatedAt: now,
+      }),
+    `users/${uid}`,
+    OperationType.UPDATE
+  );
+
+  return configResult !== false || userDocOk;
+}
+
+export function computeEffectiveAppRole(params: {
+  superProfile?: SuperProfileState | null;
+  teamChatAccess?: TeamChatAccessState | null;
+  userDoc?: RegisteredUserAccount | null;
+  ownerConfig?: OwnerConfig | null;
+}): { role: AppRole; isDisabled: boolean } {
+  const { superProfile, teamChatAccess, userDoc, ownerConfig } = params;
+  if (superProfile?.activated) {
+    return { role: 'owner', isDisabled: false };
+  }
+
+  if (userDoc) {
+    const override = ownerConfig?.userRoles?.[userDoc.uid];
+    const effectiveStatus = override?.status || userDoc.status || 'active';
+    if (effectiveStatus === 'disabled') {
+      return { role: 'user', isDisabled: true };
+    }
+    const baseRole: ManagedUserRole = override?.role || userDoc.role || 'user';
+    if (teamChatAccess?.activated && baseRole === 'user') {
+      return { role: 'admin', isDisabled: false };
+    }
+    return { role: baseRole, isDisabled: false };
+  }
+
+  if (teamChatAccess?.activated) {
+    return { role: 'admin', isDisabled: false };
+  }
+
+  return { role: 'user', isDisabled: false };
+}
+

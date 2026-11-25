@@ -5,7 +5,7 @@ import {
   PlaySquare, GraduationCap, Globe, Video, Film, Tv, Tag,
   Music, MessageCircle, HelpCircle, FolderOpen
 } from 'lucide-react';
-import { AppModule, GlassSettings, SubSectionItem, ThemeId } from '../types';
+import { AppModule, AppRole, GlassSettings, SubSectionItem, ThemeId } from '../types';
 import { ImageWithFallback } from './ImageWithFallback';
 import { sanitizeUrl } from '../utils/security';
 import { useSafeAreaOffsets } from '../utils/safeArea';
@@ -15,6 +15,7 @@ interface ModuleSubSectionsModalProps {
   onClose: () => void;
   onOpenDirectChat?: (module: AppModule) => void;
   canUseDirectChat?: boolean;
+  userRole?: AppRole;
   isDark: boolean;
   themeId?: ThemeId;
   glassSettings?: GlassSettings;
@@ -43,6 +44,7 @@ export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
   onClose,
   onOpenDirectChat,
   canUseDirectChat = false,
+  userRole = 'user',
   isDark,
   themeId,
   glassSettings,
@@ -80,7 +82,10 @@ export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
     module.id === 1 ||
     module.iconName === 'MessageCircle' ||
     module.name.toLowerCase().includes('direct chat');
-  const subSections = rawSubSections;
+  const subSections =
+    userRole === 'user'
+      ? rawSubSections.filter((sub) => sub.normalUserVisible === true)
+      : rawSubSections;
   const ModuleIcon = getIconComponent(module.iconName);
 
   const getFullScreenBgClass = () => {
@@ -226,10 +231,22 @@ export const ModuleSubSectionsModal: React.FC<ModuleSubSectionsModalProps> = ({
                 <FolderOpen size={26} />
               </div>
               <h3 className={`text-sm font-extrabold mb-1 ${isDark ? 'text-white' : 'text-gray-900'}`}>
-                0 Sub-Sections Added Yet
+                {userRole === 'user' && rawSubSections.length > 0
+                  ? 'No Sub-Sections Unlocked Yet'
+                  : '0 Sub-Sections Added Yet'}
               </h3>
               <p className="text-xs opacity-75 max-w-xs mx-auto leading-relaxed">
-                You can add sub-sections, custom photos, tags, and links for <span className="font-bold">{module.name.replace(/\n/g, ' ')}</span> from the Admin Panel.
+                {userRole === 'user' && rawSubSections.length > 0 ? (
+                  <>
+                    Only Owner-selected sub-sections appear for Normal Users. Ask the Owner to unlock items in{' '}
+                    <span className="font-bold">{module.name.replace(/\n/g, ' ')}</span> or upgrade your account to VIP.
+                  </>
+                ) : (
+                  <>
+                    You can add sub-sections, custom photos, tags, and links for{' '}
+                    <span className="font-bold">{module.name.replace(/\n/g, ' ')}</span> from the Admin Panel.
+                  </>
+                )}
               </p>
             </div>
           ) : (
