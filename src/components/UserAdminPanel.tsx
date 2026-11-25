@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   ArrowLeft,
+  Ban,
   Check,
+  Clock,
   Copy,
   Crown,
   Download,
@@ -17,10 +19,10 @@ import {
   ShieldCheck,
   Sparkles,
   Star,
+  Trash2,
   UserCheck,
   UserPlus,
   Users,
-  UserX,
   X,
 } from 'lucide-react';
 import {
@@ -32,9 +34,12 @@ import {
   SuperProfileState,
 } from '../types';
 import {
+  evaluateAccountRestriction,
   fetchAllRegisteredUsers,
   fetchGlobalOwnerConfigFromFirestore,
+  formatBanTimeRemaining,
   getLastGlobalConfigWriteError,
+  removeRegisteredUserAccount,
   subscribeToAllRegisteredUsers,
   updateUserRoleAndStatus,
 } from '../firebase';
@@ -68,12 +73,33 @@ interface UserAdminPanelProps {
   isDark: boolean;
 }
 
-type RoleFilter = 'all' | 'user' | 'vip' | 'admin' | 'disabled';
+type RoleFilter = 'all' | 'user' | 'vip' | 'admin' | 'banned';
 type SortOrder = 'newest' | 'updated' | 'name';
+
+type BanPresetKey = '1h' | '6h' | '24h' | '3d' | '7d' | '30d' | 'permanent' | 'custom';
+
+const BAN_DURATION_PRESETS: ReadonlyArray<{
+  key: BanPresetKey;
+  label: string;
+  hours: number | null;
+}> = [
+  { key: '1h', label: '1 Hour', hours: 1 },
+  { key: '6h', label: '6 Hours', hours: 6 },
+  { key: '24h', label: '24 Hours', hours: 24 },
+  { key: '3d', label: '3 Days', hours: 72 },
+  { key: '7d', label: '7 Days', hours: 168 },
+  { key: '30d', label: '30 Days', hours: 720 },
+  { key: 'permanent', label: 'Permanent', hours: null },
+];
 
 interface EnrichedUserAccount extends RegisteredUserAccount {
   effectiveRole: ManagedUserRole;
   effectiveStatus: AccountStatus;
+  effectiveBanUntil: number | null;
+  effectiveBanReason: string;
+  isActivelyBanned: boolean;
+  isPermanentBan: boolean;
+  banRemainingLabel: string;
   effectiveUpdatedAt: number;
 }
 
@@ -89,6 +115,19 @@ const formatJoinedDate = (ts?: number): string => {
     }).format(new Date(ts));
   } catch {
     return new Date(ts).toLocaleDateString();
+  }
+};
+
+const formatSyncTime = (ts?: number | null): string => {
+  if (!ts || !Number.isFinite(ts)) return '';
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }).format(new Date(ts));
+  } catch {
+    return new Date(ts).toLocaleTimeString();
   }
 };
 
@@ -108,9 +147,19 @@ interface UserDirectoryRowProps {
   isSaving: boolean;
   isHighlighted: boolean;
   copiedKey: string | null;
+  isBanEditorOpen: boolean;
+  isConfirmingRemove: boolean;
   onCopy: (key: string, value: string, label: string) => void;
   onChangeRole: (account: EnrichedUserAccount, role: ManagedUserRole) => void;
-  onToggleStatus: (account: EnrichedUserAccount) => void;
+  onToggleBanEditor: (uid: string | null) => void;
+  onApplyBan: (
+    account: EnrichedUserAccount,
+    banUntil: number | null,
+    banReason: string
+  ) => void;
+  onUnban: (account: EnrichedUserAccount) => void;
+  onRequestRemove: (uid: string | null) => void;
+  onConfirmRemove: (account: EnrichedUserAccount) => void;
 }
 
 const UserDirectoryRow: React.FC<UserDirectoryRowProps> = React.memo(
@@ -120,11 +169,27 @@ const UserDirectoryRow: React.FC<UserDirectoryRowProps> = React.memo(
     isSaving,
     isHighlighted,
     copiedKey,
+    isBanEditorOpen,
+    isConfirmingRemove,
     onCopy,
     onChangeRole,
-    onToggleStatus,
+    onToggleBanEditor,
+    onApplyBan,
+    onUnban,
+    onRequestRemove,
+    onConfirmRemove,
   }) => {
-    const isDisabled = account.effectiveStatus === 'disabled';
+    const [selectedPreset, setSelectedPreset] = useState<BanPresetKey>('24h');
+    const [customHours, setCustomHours] = useState<string>('12');
+    const [banReasonDraft, setBanReasonDraft] = useState<string>(account.effectiveBanReason || '');
+
+    useEffect(() => {
+      if (isBanEditorOpen) {
+        setBanReasonDraft(account.effectiveBanReason || '');
+      }
+    }, [isBanEditorOpen, account.effectiveBanReason]);
+
+    const isBanned = account.isActivelyBanned;
     const relativeJoined = formatRelativeTime(account.createdAt);
 
     const roleTextClass =
@@ -147,6 +212,23 @@ const UserDirectoryRow: React.FC<UserDirectoryRowProps> = React.memo(
         ? 'VIP User'
         : 'Normal User';
 
+    const handleSubmitBan = (e: React.FormEvent) => {
+      e.preventDefault();
+      let banUntil: number | null = null;
+      if (selectedPreset === 'custom') {
+        const hrs = Math.max(1, Math.min(8760, Math.floor(Number(customHours) || 1)));
+        banUntil = Date.now() + hrs * 3_600_000;
+      } else {
+        const preset = BAN_DURATION_PRESETS.find((p) => p.key === selectedPreset);
+        if (preset && preset.hours !== null) {
+          banUntil = Date.now() + preset.hours * 3_600_000;
+        } else {
+          banUntil = null;
+        }
+      }
+      onApplyBan(account, banUntil, banReasonDraft.trim().slice(0, 160));
+    };
+
     return (
       <div
         className={`perf-list-item px-4 py-3.5 transition-colors ${
@@ -154,10 +236,10 @@ const UserDirectoryRow: React.FC<UserDirectoryRowProps> = React.memo(
             ? isDark
               ? 'bg-emerald-500/[0.08]'
               : 'bg-emerald-50/80'
-            : isDisabled
+            : isBanned
             ? isDark
               ? 'bg-rose-950/15'
-              : 'bg-rose-50/40'
+              : 'bg-rose-50/45'
             : isDark
             ? 'hover:bg-slate-800/35'
             : 'hover:bg-slate-50/85'
@@ -185,9 +267,13 @@ const UserDirectoryRow: React.FC<UserDirectoryRowProps> = React.memo(
                 <span className={`text-xs font-semibold ${roleTextClass}`}>
                   · {roleLabel}
                 </span>
-                {isDisabled ? (
-                  <span className="text-xs font-semibold text-rose-500">
-                    · Paused
+                {isBanned ? (
+                  <span className="text-xs font-semibold text-rose-500 inline-flex items-center gap-1 tabular-nums">
+                    <span>·</span>
+                    <Clock size={11} className="shrink-0" />
+                    <span>
+                      Banned ({account.banRemainingLabel})
+                    </span>
                   </span>
                 ) : (
                   <span
@@ -265,12 +351,30 @@ const UserDirectoryRow: React.FC<UserDirectoryRowProps> = React.memo(
                     <span>{relativeJoined}</span>
                   </>
                 )}
+                {isBanned && account.effectiveBanUntil && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-rose-400">
+                      Ends {formatJoinedDate(account.effectiveBanUntil)}
+                    </span>
+                  </>
+                )}
               </div>
+
+              {isBanned && account.effectiveBanReason && (
+                <p
+                  className={`mt-1 text-[11px] ${
+                    isDark ? 'text-rose-300/90' : 'text-rose-600'
+                  }`}
+                >
+                  Ban note: {account.effectiveBanReason}
+                </p>
+              )}
             </div>
           </div>
 
-          {/* Interactive Role Switcher & Status Action */}
-          <div className="flex items-center flex-wrap sm:flex-nowrap gap-2 shrink-0">
+          {/* Interactive Role Switcher + Timed Ban Limit + Remove User */}
+          <div className="flex items-center flex-wrap gap-2 shrink-0">
             <div
               role="group"
               aria-label={`Access tier for ${account.displayName}`}
@@ -317,30 +421,209 @@ const UserDirectoryRow: React.FC<UserDirectoryRowProps> = React.memo(
               })}
             </div>
 
-            <button
-              type="button"
-              disabled={isSaving}
-              onClick={() => onToggleStatus(account)}
-              className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
-                isDisabled
-                  ? isDark
-                    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/25'
-                    : 'bg-emerald-50 border-emerald-300 text-emerald-700 hover:bg-emerald-100'
-                  : isDark
-                  ? 'bg-transparent border-slate-700 text-slate-300 hover:border-rose-500/50 hover:text-rose-300'
-                  : 'bg-white border-slate-200 text-slate-700 hover:border-rose-300 hover:text-rose-600'
-              }`}
-              title={
-                isDisabled
-                  ? 'Restore account access'
-                  : 'Pause account access immediately'
-              }
-            >
-              {isDisabled ? <UserCheck size={13} /> : <UserX size={13} />}
-              <span>{isDisabled ? 'Restore' : 'Pause'}</span>
-            </button>
+            {/* Ban / Unban Controls */}
+            {isBanned ? (
+              <>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => onUnban(account)}
+                  className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
+                    isDark
+                      ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/25'
+                      : 'bg-emerald-50 border-emerald-300 text-emerald-700 hover:bg-emerald-100'
+                  }`}
+                  title="Lift ban and restore immediate access"
+                >
+                  <UserCheck size={13} />
+                  <span>Unban</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => onToggleBanEditor(isBanEditorOpen ? null : account.uid)}
+                  className={`min-h-[38px] px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
+                    isBanEditorOpen
+                      ? 'bg-amber-500 text-slate-950 border-amber-500'
+                      : isDark
+                      ? 'bg-transparent border-slate-700 text-slate-300 hover:border-amber-500/50 hover:text-amber-300'
+                      : 'bg-white border-slate-200 text-slate-700 hover:border-amber-400 hover:text-amber-700'
+                  }`}
+                  title="Change ban duration or reason"
+                >
+                  <Clock size={13} />
+                  <span>Limit</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => onToggleBanEditor(isBanEditorOpen ? null : account.uid)}
+                className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
+                  isBanEditorOpen
+                    ? 'bg-amber-500 text-slate-950 border-amber-500'
+                    : isDark
+                    ? 'bg-transparent border-slate-700 text-slate-300 hover:border-amber-500/50 hover:text-amber-300'
+                    : 'bg-white border-slate-200 text-slate-700 hover:border-amber-400 hover:text-amber-700'
+                }`}
+                title="Set timed or permanent ban limit"
+              >
+                <Ban size={13} />
+                <span>Ban Limit</span>
+              </button>
+            )}
+
+            {/* Permanent Remove User (Inline 2-Step Confirmation) */}
+            {isConfirmingRemove ? (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => onConfirmRemove(account)}
+                  className="min-h-[38px] px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-50"
+                >
+                  {isSaving ? 'Removing...' : 'Confirm Remove'}
+                </button>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => onRequestRemove(null)}
+                  className={`min-h-[38px] px-2.5 rounded-xl border text-xs font-semibold cursor-pointer ${
+                    isDark
+                      ? 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                      : 'border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => onRequestRemove(account.uid)}
+                className={`min-h-[38px] px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
+                  isDark
+                    ? 'bg-rose-500/10 border-rose-500/25 text-rose-300 hover:bg-rose-500/20'
+                    : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                }`}
+                title="Permanently remove user & release @username"
+              >
+                <Trash2 size={13} />
+                <span className="hidden sm:inline">Remove</span>
+              </button>
+            )}
           </div>
         </div>
+
+        {/* Inline Timed Ban Limit Composer */}
+        {isBanEditorOpen && (
+          <form
+            onSubmit={handleSubmitBan}
+            className={`mt-3 pt-3 border-t space-y-3 ${
+              isDark ? 'border-slate-800' : 'border-slate-200'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold">
+                <Ban size={13} className="text-amber-500" />
+                <span>Set Ban Limit for @{account.username}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onToggleBanEditor(null)}
+                className={`text-xs font-medium cursor-pointer ${
+                  isDark ? 'text-slate-400 hover:text-white' : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {BAN_DURATION_PRESETS.map((preset) => {
+                const active = selectedPreset === preset.key;
+                return (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    onClick={() => setSelectedPreset(preset.key)}
+                    className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                      active
+                        ? preset.key === 'permanent'
+                          ? 'bg-rose-600 border-rose-600 text-white'
+                          : 'bg-amber-500 border-amber-500 text-slate-950'
+                        : isDark
+                        ? 'bg-[#090D16] border-slate-800 text-slate-300 hover:border-slate-700'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+
+              <button
+                type="button"
+                onClick={() => setSelectedPreset('custom')}
+                className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                  selectedPreset === 'custom'
+                    ? 'bg-indigo-600 border-indigo-600 text-white'
+                    : isDark
+                    ? 'bg-[#090D16] border-slate-800 text-slate-300 hover:border-slate-700'
+                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                Custom Hours
+              </button>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              {selectedPreset === 'custom' && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <input
+                    type="number"
+                    min={1}
+                    max={8760}
+                    value={customHours}
+                    onChange={(e) => setCustomHours(e.target.value)}
+                    aria-label="Custom ban hours"
+                    className={`w-24 min-h-[38px] rounded-xl border px-3 text-xs font-mono focus:outline-none ${
+                      isDark
+                        ? 'bg-[#090D16] border-slate-800 text-white focus:border-indigo-500'
+                        : 'bg-white border-slate-200 text-slate-900 focus:border-indigo-600'
+                    }`}
+                  />
+                  <span className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    hours
+                  </span>
+                </div>
+              )}
+
+              <input
+                type="text"
+                maxLength={160}
+                value={banReasonDraft}
+                onChange={(e) => setBanReasonDraft(e.target.value)}
+                placeholder="Optional ban reason shown to user (e.g. Spamming, Terms violation)"
+                className={`flex-1 min-h-[38px] rounded-xl border px-3 text-xs focus:outline-none ${
+                  isDark
+                    ? 'bg-[#090D16] border-slate-800 text-white placeholder:text-slate-500 focus:border-indigo-500'
+                    : 'bg-white border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-indigo-600'
+                }`}
+              />
+
+              <button
+                type="submit"
+                disabled={isSaving}
+                className="min-h-[38px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                {isSaving ? 'Applying...' : 'Apply Ban'}
+              </button>
+            </div>
+          </form>
+        )}
       </div>
     );
   }
@@ -407,14 +690,18 @@ export const UserAdminPanel: React.FC<UserAdminPanelProps> = ({
   // Live Users Directory State
   const [registeredUsers, setRegisteredUsers] = useState<RegisteredUserAccount[]>([]);
   const [isLoadingUsers, setIsLoadingUsers] = useState<boolean>(true);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [loadError, setLoadError] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [roleFilter, setRoleFilter] = useState<RoleFilter>('all');
   const [sortOrder, setSortOrder] = useState<SortOrder>('newest');
   const [savingUid, setSavingUid] = useState<string | null>(null);
+  const [banEditorUid, setBanEditorUid] = useState<string | null>(null);
+  const [confirmRemoveUid, setConfirmRemoveUid] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [recentlyJoinedUids, setRecentlyJoinedUids] = useState<string[]>([]);
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
 
   const knownUidsRef = useRef<Set<string>>(new Set());
   const hasInitializedSnapshotRef = useRef<boolean>(false);
@@ -431,6 +718,13 @@ export const UserAdminPanel: React.FC<UserAdminPanelProps> = ({
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, []);
+
+  // Keep timed ban countdowns & automatic expiration fresh every 30 seconds
+  useEffect(() => {
+    if (!isOwnerUnlocked) return;
+    const timer = window.setInterval(() => setNowTick(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [isOwnerUnlocked]);
 
   // Subscribe live to /users in Firestore ONLY when Owner is authenticated
   useEffect(() => {
@@ -466,6 +760,7 @@ export const UserAdminPanel: React.FC<UserAdminPanelProps> = ({
 
         knownUidsRef.current = new Set(list.map((u) => u.uid));
         setRegisteredUsers(list);
+        setLastSyncedAt(Date.now());
         setIsLoadingUsers(false);
         setLoadError('');
       },
@@ -486,9 +781,10 @@ export const UserAdminPanel: React.FC<UserAdminPanelProps> = ({
       const fresh = await fetchAllRegisteredUsers();
       knownUidsRef.current = new Set(fresh.map((u) => u.uid));
       setRegisteredUsers(fresh);
-      showToast(`Synced ${fresh.length} registered account${fresh.length === 1 ? '' : 's'}.`);
+      setLastSyncedAt(Date.now());
+      showToast(`Synced ${fresh.length} registered account${fresh.length === 1 ? '' : 's'} from Firebase.`);
     } catch {
-      setLoadError('Refresh failed. Please check your connection.');
+      setLoadError('Refresh failed. Check your internet connection or Firebase rules.');
     } finally {
       setIsLoadingUsers(false);
     }
@@ -576,31 +872,52 @@ export const UserAdminPanel: React.FC<UserAdminPanelProps> = ({
     }
   };
 
-  // Merge live Firestore /users docs with ownerConfig.userRoles overrides
+  // Merge live Firestore /users docs with ownerConfig.userRoles overrides & active ban evaluation
   const enrichedUsers = useMemo<EnrichedUserAccount[]>(() => {
     const rolesMap = ownerConfig.userRoles || {};
-    return registeredUsers.map((acc) => {
+    const list: EnrichedUserAccount[] = [];
+    for (const acc of registeredUsers) {
       const override = rolesMap[acc.uid];
-      return {
+      const rawStatus: AccountStatus = override?.status || acc.status || 'active';
+      if (rawStatus === 'removed') continue;
+      const rawBanUntil = override ? (override.banUntil ?? null) : (acc.banUntil ?? null);
+      const rawBanReason = override?.banReason || acc.banReason || '';
+      const evalRes = evaluateAccountRestriction({
+        status: rawStatus,
+        banUntil: rawBanUntil,
+        banReason: rawBanReason,
+        now: nowTick,
+      });
+      list.push({
         ...acc,
         effectiveRole: override?.role || acc.role || 'user',
-        effectiveStatus: override?.status || acc.status || 'active',
+        effectiveStatus: evalRes.isBlocked ? rawStatus : 'active',
+        effectiveBanUntil: evalRes.banUntil,
+        effectiveBanReason: evalRes.banReason,
+        isActivelyBanned: evalRes.isBanned,
+        isPermanentBan: evalRes.isPermanent,
+        banRemainingLabel: evalRes.isBanned
+          ? evalRes.isPermanent
+            ? 'Permanent'
+            : formatBanTimeRemaining(evalRes.banUntil, nowTick)
+          : '',
         effectiveUpdatedAt: Math.max(acc.updatedAt || 0, override?.updatedAt || 0),
-      };
-    });
-  }, [registeredUsers, ownerConfig.userRoles]);
+      });
+    }
+    return list;
+  }, [registeredUsers, ownerConfig.userRoles, nowTick]);
 
   const counts = useMemo(() => {
     let user = 0;
     let vip = 0;
     let admin = 0;
-    let disabled = 0;
+    let banned = 0;
     let joinedToday = 0;
-    const dayAgo = Date.now() - 86_400_000;
+    const dayAgo = nowTick - 86_400_000;
 
     for (const acc of enrichedUsers) {
-      if (acc.effectiveStatus === 'disabled') {
-        disabled++;
+      if (acc.isActivelyBanned) {
+        banned++;
       } else if (acc.effectiveRole === 'admin') {
         admin++;
       } else if (acc.effectiveRole === 'vip') {
@@ -617,19 +934,19 @@ export const UserAdminPanel: React.FC<UserAdminPanelProps> = ({
       user,
       vip,
       admin,
-      disabled,
+      banned,
       joinedToday,
     };
-  }, [enrichedUsers]);
+  }, [enrichedUsers, nowTick]);
 
   const filteredUsers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase().replace(/^@+/, '');
     const list = enrichedUsers.filter((acc) => {
-      if (roleFilter === 'disabled' && acc.effectiveStatus !== 'disabled') return false;
+      if (roleFilter === 'banned' && !acc.isActivelyBanned) return false;
       if (
         roleFilter !== 'all' &&
-        roleFilter !== 'disabled' &&
-        (acc.effectiveStatus === 'disabled' || acc.effectiveRole !== roleFilter)
+        roleFilter !== 'banned' &&
+        (acc.isActivelyBanned || acc.effectiveRole !== roleFilter)
       ) {
         return false;
       }
@@ -669,17 +986,20 @@ export const UserAdminPanel: React.FC<UserAdminPanelProps> = ({
 
   const handleChangeRole = useCallback(
     async (account: EnrichedUserAccount, nextRole: ManagedUserRole) => {
-      if (account.effectiveRole === nextRole && account.effectiveStatus === 'active') return;
+      if (account.effectiveRole === nextRole) return;
       setSavingUid(account.uid);
       try {
         const ok = await updateUserRoleAndStatus({
           uid: account.uid,
           role: nextRole,
-          status: account.effectiveStatus,
+          status: account.isActivelyBanned ? account.effectiveStatus : 'active',
+          banUntil: account.isActivelyBanned ? account.effectiveBanUntil : null,
+          banReason: account.isActivelyBanned ? account.effectiveBanReason : '',
           ownerConfig,
           onSaveOwnerConfig,
         });
         if (ok) {
+          setLastSyncedAt(Date.now());
           const tierName =
             nextRole === 'admin' ? 'Admin' : nextRole === 'vip' ? 'VIP User' : 'Normal User';
           showToast(`@${account.username} updated to ${tierName}.`);
@@ -693,27 +1013,79 @@ export const UserAdminPanel: React.FC<UserAdminPanelProps> = ({
     [ownerConfig, onSaveOwnerConfig, showToast]
   );
 
-  const handleToggleStatus = useCallback(
-    async (account: EnrichedUserAccount) => {
-      const nextStatus: AccountStatus =
-        account.effectiveStatus === 'disabled' ? 'active' : 'disabled';
+  const handleApplyBan = useCallback(
+    async (account: EnrichedUserAccount, banUntil: number | null, banReason: string) => {
       setSavingUid(account.uid);
       try {
         const ok = await updateUserRoleAndStatus({
           uid: account.uid,
           role: account.effectiveRole,
-          status: nextStatus,
+          status: 'banned',
+          banUntil,
+          banReason,
           ownerConfig,
           onSaveOwnerConfig,
         });
         if (ok) {
-          showToast(
-            nextStatus === 'disabled'
-              ? `@${account.username} paused and signed out.`
-              : `@${account.username} access restored.`
-          );
+          setBanEditorUid(null);
+          setLastSyncedAt(Date.now());
+          const durLabel = banUntil ? formatBanTimeRemaining(banUntil) : 'Permanent';
+          showToast(`@${account.username} banned (${durLabel}) & signed out.`);
         } else {
-          showToast(getLastGlobalConfigWriteError() || 'Could not update account status.');
+          showToast(getLastGlobalConfigWriteError() || 'Could not apply ban right now.');
+        }
+      } finally {
+        setSavingUid(null);
+      }
+    },
+    [ownerConfig, onSaveOwnerConfig, showToast]
+  );
+
+  const handleUnban = useCallback(
+    async (account: EnrichedUserAccount) => {
+      setSavingUid(account.uid);
+      try {
+        const ok = await updateUserRoleAndStatus({
+          uid: account.uid,
+          role: account.effectiveRole,
+          status: 'active',
+          banUntil: null,
+          banReason: '',
+          ownerConfig,
+          onSaveOwnerConfig,
+        });
+        if (ok) {
+          setBanEditorUid((prev) => (prev === account.uid ? null : prev));
+          setLastSyncedAt(Date.now());
+          showToast(`@${account.username} unbanned — access restored.`);
+        } else {
+          showToast(getLastGlobalConfigWriteError() || 'Could not unban account.');
+        }
+      } finally {
+        setSavingUid(null);
+      }
+    },
+    [ownerConfig, onSaveOwnerConfig, showToast]
+  );
+
+  const handleConfirmRemoveUser = useCallback(
+    async (account: EnrichedUserAccount) => {
+      setSavingUid(account.uid);
+      try {
+        const ok = await removeRegisteredUserAccount({
+          uid: account.uid,
+          username: account.username,
+          ownerConfig,
+          onSaveOwnerConfig,
+        });
+        if (ok) {
+          setConfirmRemoveUid(null);
+          setBanEditorUid((prev) => (prev === account.uid ? null : prev));
+          setRegisteredUsers((prev) => prev.filter((u) => u.uid !== account.uid));
+          setLastSyncedAt(Date.now());
+          showToast(`Removed @${account.username} & released username.`);
+        } else {
+          showToast(getLastGlobalConfigWriteError() || 'Could not remove account right now.');
         }
       } finally {
         setSavingUid(null);
@@ -723,7 +1095,17 @@ export const UserAdminPanel: React.FC<UserAdminPanelProps> = ({
   );
 
   const handleExportCsv = useCallback(() => {
-    const header = ['Display Name', 'Username', 'Email', 'Role', 'Status', 'Joined ISO', 'UID'];
+    const header = [
+      'Display Name',
+      'Username',
+      'Email',
+      'Role',
+      'Status',
+      'Ban Until',
+      'Ban Reason',
+      'Joined ISO',
+      'UID',
+    ];
     const escapeCsv = (val: string) => `"${String(val || '').replace(/"/g, '""')}"`;
     const rows = enrichedUsers.map((u) =>
       [
@@ -731,7 +1113,13 @@ export const UserAdminPanel: React.FC<UserAdminPanelProps> = ({
         `@${u.username}`,
         u.email,
         u.effectiveRole.toUpperCase(),
-        u.effectiveStatus.toUpperCase(),
+        u.isActivelyBanned ? 'BANNED' : 'ACTIVE',
+        u.isActivelyBanned
+          ? u.effectiveBanUntil
+            ? new Date(u.effectiveBanUntil).toISOString()
+            : 'PERMANENT'
+          : '',
+        u.isActivelyBanned ? u.effectiveBanReason : '',
         new Date(u.createdAt || Date.now()).toISOString(),
         u.uid,
       ]
@@ -1148,7 +1536,7 @@ export const UserAdminPanel: React.FC<UserAdminPanelProps> = ({
                   isDark ? 'text-slate-400' : 'text-slate-500'
                 }`}
               >
-                Admins &amp; Paused
+                Admins &amp; Banned
               </span>
               <ShieldCheck size={15} className="text-cyan-500" />
             </div>
@@ -1158,20 +1546,20 @@ export const UserAdminPanel: React.FC<UserAdminPanelProps> = ({
               </span>
               <span
                 className={`text-xs ${
-                  counts.disabled > 0
+                  counts.banned > 0
                     ? 'text-rose-500 font-semibold'
                     : isDark
                     ? 'text-slate-500'
                     : 'text-slate-400'
                 }`}
               >
-                · {counts.disabled} paused
+                · {counts.banned} banned
               </span>
             </div>
           </div>
         </section>
 
-        {/* Firestore Storage Capacity Line */}
+        {/* Firestore Storage Capacity & Real-Time Sync Line */}
         <section
           className={`rounded-2xl border px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
             isDark
@@ -1181,7 +1569,7 @@ export const UserAdminPanel: React.FC<UserAdminPanelProps> = ({
         >
           <div className="flex items-center gap-2.5 text-xs min-w-0">
             <HardDrive size={15} className="text-cyan-500 shrink-0" />
-            <span className="font-semibold whitespace-nowrap">Firebase Free Tier:</span>
+            <span className="font-semibold whitespace-nowrap">Firebase Cloud:</span>
             <span
               className={`truncate tabular-nums ${
                 isDark ? 'text-slate-400' : 'text-slate-600'
@@ -1203,11 +1591,25 @@ export const UserAdminPanel: React.FC<UserAdminPanelProps> = ({
               />
             </div>
             <span
-              className={`text-[11px] font-medium whitespace-nowrap ${
-                isDark ? 'text-emerald-400' : 'text-emerald-600'
+              className={`text-[11px] font-medium whitespace-nowrap tabular-nums ${
+                loadError
+                  ? 'text-rose-400'
+                  : isLoadingUsers
+                  ? isDark
+                    ? 'text-amber-300'
+                    : 'text-amber-600'
+                  : isDark
+                  ? 'text-emerald-400'
+                  : 'text-emerald-600'
               }`}
             >
-              Live sync on
+              {loadError
+                ? 'Sync error'
+                : isLoadingUsers
+                ? 'Syncing...'
+                : lastSyncedAt
+                ? `Synced · ${formatSyncTime(lastSyncedAt)}`
+                : 'Synced'}
             </span>
           </div>
         </section>
@@ -1310,7 +1712,7 @@ export const UserAdminPanel: React.FC<UserAdminPanelProps> = ({
                     { id: 'user' as RoleFilter, label: 'Normal', count: counts.user },
                     { id: 'vip' as RoleFilter, label: 'VIP', count: counts.vip },
                     { id: 'admin' as RoleFilter, label: 'Admins', count: counts.admin },
-                    { id: 'disabled' as RoleFilter, label: 'Paused', count: counts.disabled },
+                    { id: 'banned' as RoleFilter, label: 'Banned', count: counts.banned },
                   ] as const
                 ).map((tab) => {
                   const active = roleFilter === tab.id;
@@ -1465,9 +1867,21 @@ export const UserAdminPanel: React.FC<UserAdminPanelProps> = ({
                   isSaving={savingUid === account.uid}
                   isHighlighted={recentlyJoinedUids.includes(account.uid)}
                   copiedKey={copiedKey}
+                  isBanEditorOpen={banEditorUid === account.uid}
+                  isConfirmingRemove={confirmRemoveUid === account.uid}
                   onCopy={handleCopy}
                   onChangeRole={handleChangeRole}
-                  onToggleStatus={handleToggleStatus}
+                  onToggleBanEditor={(uid) => {
+                    setBanEditorUid(uid);
+                    if (uid) setConfirmRemoveUid(null);
+                  }}
+                  onApplyBan={handleApplyBan}
+                  onUnban={handleUnban}
+                  onRequestRemove={(uid) => {
+                    setConfirmRemoveUid(uid);
+                    if (uid) setBanEditorUid(null);
+                  }}
+                  onConfirmRemove={handleConfirmRemoveUser}
                 />
               ))}
             </div>

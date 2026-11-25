@@ -68,18 +68,23 @@ import {
   Star,
   ShieldCheck,
   HardDrive,
+  Ban,
+  Clock,
 } from 'lucide-react';
 import { ImageWithFallback } from './ImageWithFallback';
 import {
   deleteChatHistory,
+  evaluateAccountRestriction,
   fetchAllChatUsersFromServer,
   fetchAllRegisteredUsers,
   fetchGlobalOwnerConfigFromFirestore,
+  formatBanTimeRemaining,
   getLastGlobalConfigWriteError,
   getTeamAdminChatId,
   isAuthorizedDirectChatUser,
   isTeamAdminChatId,
   markDirectChatAsRead,
+  removeRegisteredUserAccount,
   saveGlobalConfigToFirestore,
   sendDirectChatMessage,
   subscribeToAllChatUsers,
@@ -329,9 +334,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // Owner-Only Registered Users & Roles Management State
   const [registeredUsers, setRegisteredUsers] = useState<RegisteredUserAccount[]>([]);
   const [isLoadingUsers, setIsLoadingUsers] = useState(false);
+  const [usersLastSyncedAt, setUsersLastSyncedAt] = useState<number | null>(null);
+  const [usersLoadError, setUsersLoadError] = useState<string>('');
   const [userSearch, setUserSearch] = useState('');
-  const [userRoleFilter, setUserRoleFilter] = useState<'all' | 'user' | 'vip' | 'admin' | 'disabled'>('all');
+  const [userRoleFilter, setUserRoleFilter] = useState<'all' | 'user' | 'vip' | 'admin' | 'banned'>('all');
   const [updatingUserUid, setUpdatingUserUid] = useState<string | null>(null);
+  const [banEditorUserUid, setBanEditorUserUid] = useState<string | null>(null);
+  const [banDurationPreset, setBanDurationPreset] = useState<'1h' | '6h' | '24h' | '3d' | '7d' | '30d' | 'permanent' | 'custom'>('24h');
+  const [banCustomHours, setBanCustomHours] = useState<string>('12');
+  const [banReasonInput, setBanReasonInput] = useState<string>('');
+  const [confirmRemoveUserUid, setConfirmRemoveUserUid] = useState<string | null>(null);
+  const [usersNowTick, setUsersNowTick] = useState<number>(() => Date.now());
 
   // Search & filter for modules
   const [moduleSearch, setModuleSearch] = useState('');
@@ -549,21 +562,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
     let cancelled = false;
     setIsLoadingUsers(true);
+    setUsersLoadError('');
     const unsub = subscribeToAllRegisteredUsers(
       (users) => {
         if (!cancelled) {
           setRegisteredUsers(users);
+          setUsersLastSyncedAt(Date.now());
+          setUsersLoadError('');
           setIsLoadingUsers(false);
         }
       },
       () => {
         if (!cancelled) {
+          setUsersLoadError('Could not stream users from Firebase. Tap Refresh to retry.');
           setIsLoadingUsers(false);
         }
       }
     );
+    const tickTimer = window.setInterval(() => setUsersNowTick(Date.now()), 30_000);
     return () => {
       cancelled = true;
+      window.clearInterval(tickTimer);
       unsub();
     };
   }, [session?.authenticated, currentRole, effectiveTab]);
@@ -576,36 +595,48 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return u.role || 'user';
   };
 
-  const getEffectiveUserStatus = (u: RegisteredUserAccount): AccountStatus => {
+  const getUserRestrictionInfo = (u: RegisteredUserAccount) => {
     const ov = ownerConfig.userRoles?.[u.uid];
-    if (ov && (ov.status === 'active' || ov.status === 'disabled')) {
-      return ov.status;
-    }
-    return u.status || 'active';
+    return evaluateAccountRestriction({
+      status: ov?.status || u.status || 'active',
+      banUntil: ov ? (ov.banUntil ?? null) : (u.banUntil ?? null),
+      banReason: ov?.banReason || u.banReason || '',
+      now: usersNowTick,
+    });
   };
 
+  const visibleRegisteredUsers = useMemo(() => {
+    return registeredUsers.filter((u) => {
+      const ov = ownerConfig.userRoles?.[u.uid];
+      return (ov?.status || u.status) !== 'removed';
+    });
+  }, [registeredUsers, ownerConfig.userRoles]);
+
   const userRoleCounts = useMemo(() => {
-    const counts = { all: registeredUsers.length, user: 0, vip: 0, admin: 0, disabled: 0 };
-    registeredUsers.forEach((u) => {
+    const counts = { all: visibleRegisteredUsers.length, user: 0, vip: 0, admin: 0, banned: 0 };
+    visibleRegisteredUsers.forEach((u) => {
       const role = getEffectiveUserRole(u);
-      const status = getEffectiveUserStatus(u);
-      counts[role] += 1;
-      if (status === 'disabled') counts.disabled += 1;
+      const restriction = getUserRestrictionInfo(u);
+      if (restriction.isBanned) {
+        counts.banned += 1;
+      } else {
+        counts[role] += 1;
+      }
     });
     return counts;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [registeredUsers, ownerConfig.userRoles]);
+  }, [visibleRegisteredUsers, ownerConfig.userRoles, usersNowTick]);
 
   const filteredRegisteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase().replace(/^@/, '');
-    return registeredUsers.filter((u) => {
+    return visibleRegisteredUsers.filter((u) => {
       const role = getEffectiveUserRole(u);
-      const status = getEffectiveUserStatus(u);
-      if (userRoleFilter === 'disabled' && status !== 'disabled') return false;
+      const restriction = getUserRestrictionInfo(u);
+      if (userRoleFilter === 'banned' && !restriction.isBanned) return false;
       if (
         userRoleFilter !== 'all' &&
-        userRoleFilter !== 'disabled' &&
-        role !== userRoleFilter
+        userRoleFilter !== 'banned' &&
+        (restriction.isBanned || role !== userRoleFilter)
       ) {
         return false;
       }
@@ -617,16 +648,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       );
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [registeredUsers, ownerConfig.userRoles, userSearch, userRoleFilter]);
+  }, [visibleRegisteredUsers, ownerConfig.userRoles, userSearch, userRoleFilter, usersNowTick]);
 
   const handleRefreshRegisteredUsers = async () => {
     if (currentRole !== 'owner') return;
     setIsLoadingUsers(true);
+    setUsersLoadError('');
     try {
       const list = await fetchAllRegisteredUsers();
       setRegisteredUsers(list);
-      showToast(`Synced ${list.length} registered account${list.length === 1 ? '' : 's'}.`);
+      setUsersLastSyncedAt(Date.now());
+      showToast(`Synced ${list.length} registered account${list.length === 1 ? '' : 's'} from Firebase.`);
     } catch {
+      setUsersLoadError('Failed to refresh user accounts from Firebase.');
       showToast('Failed to refresh user accounts.');
     } finally {
       setIsLoadingUsers(false);
@@ -638,17 +672,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     nextRole: ManagedUserRole
   ) => {
     if (currentRole !== 'owner' || updatingUserUid === targetUser.uid) return;
-    const currentStatus = getEffectiveUserStatus(targetUser);
+    const restriction = getUserRestrictionInfo(targetUser);
     setUpdatingUserUid(targetUser.uid);
     const ok = await updateUserRoleAndStatus({
       uid: targetUser.uid,
       role: nextRole,
-      status: currentStatus,
+      status: restriction.isBanned ? 'banned' : 'active',
+      banUntil: restriction.isBanned ? restriction.banUntil : null,
+      banReason: restriction.isBanned ? restriction.banReason : '',
       ownerConfig,
       onSaveOwnerConfig,
     });
     setUpdatingUserUid(null);
     if (ok) {
+      setUsersLastSyncedAt(Date.now());
       const roleLabel =
         nextRole === 'vip' ? 'VIP User' : nextRole === 'admin' ? 'Admin' : 'Normal User';
       showToast(`Updated @${targetUser.username} to ${roleLabel}!`);
@@ -657,28 +694,93 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleToggleUserStatus = async (targetUser: RegisteredUserAccount) => {
+  const handleApplyUserBan = async (targetUser: RegisteredUserAccount) => {
     if (currentRole !== 'owner' || updatingUserUid === targetUser.uid) return;
     const currentRoleVal = getEffectiveUserRole(targetUser);
-    const currentStatus = getEffectiveUserStatus(targetUser);
-    const nextStatus: AccountStatus = currentStatus === 'active' ? 'disabled' : 'active';
+    const presetHoursMap: Record<string, number | null> = {
+      '1h': 1,
+      '6h': 6,
+      '24h': 24,
+      '3d': 72,
+      '7d': 168,
+      '30d': 720,
+      permanent: null,
+    };
+    let banUntil: number | null = null;
+    if (banDurationPreset === 'custom') {
+      const hrs = Math.max(1, Math.min(8760, Math.floor(Number(banCustomHours) || 1)));
+      banUntil = Date.now() + hrs * 3_600_000;
+    } else {
+      const hrs = presetHoursMap[banDurationPreset];
+      banUntil = hrs !== null ? Date.now() + hrs * 3_600_000 : null;
+    }
+
     setUpdatingUserUid(targetUser.uid);
     const ok = await updateUserRoleAndStatus({
       uid: targetUser.uid,
       role: currentRoleVal,
-      status: nextStatus,
+      status: 'banned',
+      banUntil,
+      banReason: banReasonInput.trim().slice(0, 160),
       ownerConfig,
       onSaveOwnerConfig,
     });
     setUpdatingUserUid(null);
     if (ok) {
+      setBanEditorUserUid(null);
+      setBanReasonInput('');
+      setUsersLastSyncedAt(Date.now());
       showToast(
-        nextStatus === 'disabled'
-          ? `Paused @${targetUser.username}'s account.`
-          : `Re-enabled @${targetUser.username}'s account.`
+        `Banned @${targetUser.username} (${
+          banUntil ? formatBanTimeRemaining(banUntil) : 'Permanent'
+        }).`
       );
     } else {
-      showToast(getLastGlobalConfigWriteError() || 'Could not update account status.');
+      showToast(getLastGlobalConfigWriteError() || 'Could not apply ban right now.');
+    }
+  };
+
+  const handleUnbanUser = async (targetUser: RegisteredUserAccount) => {
+    if (currentRole !== 'owner' || updatingUserUid === targetUser.uid) return;
+    const currentRoleVal = getEffectiveUserRole(targetUser);
+    setUpdatingUserUid(targetUser.uid);
+    const ok = await updateUserRoleAndStatus({
+      uid: targetUser.uid,
+      role: currentRoleVal,
+      status: 'active',
+      banUntil: null,
+      banReason: '',
+      ownerConfig,
+      onSaveOwnerConfig,
+    });
+    setUpdatingUserUid(null);
+    if (ok) {
+      setBanEditorUserUid((prev) => (prev === targetUser.uid ? null : prev));
+      setUsersLastSyncedAt(Date.now());
+      showToast(`Unbanned @${targetUser.username} — access restored.`);
+    } else {
+      showToast(getLastGlobalConfigWriteError() || 'Could not unban account.');
+    }
+  };
+
+  const handleConfirmRemoveRegisteredUser = async (targetUser: RegisteredUserAccount) => {
+    if (currentRole !== 'owner' || updatingUserUid === targetUser.uid) return;
+    setUpdatingUserUid(targetUser.uid);
+    const ok = await removeRegisteredUserAccount({
+      uid: targetUser.uid,
+      username: targetUser.username,
+      ownerConfig,
+      onSaveOwnerConfig,
+    });
+    setUpdatingUserUid(null);
+    if (ok) {
+      setConfirmRemoveUserUid(null);
+      setBanEditorUserUid((prev) => (prev === targetUser.uid ? null : prev));
+      setRegisteredUsers((prev) => prev.filter((item) => item.uid !== targetUser.uid));
+      setUsersLastSyncedAt(Date.now());
+      showToast(`Removed @${targetUser.username} & released username.`);
+    } else {
+      showToast(getLastGlobalConfigWriteError() || 'Could not remove user account.');
     }
   };
 
@@ -1058,14 +1160,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const promotedAdminUsersForChat = useMemo(
     () =>
-      registeredUsers.filter(
+      visibleRegisteredUsers.filter(
         (u) =>
           getEffectiveUserRole(u) === 'admin' &&
-          getEffectiveUserStatus(u) === 'active' &&
+          !getUserRestrictionInfo(u).isBlocked &&
           Boolean(getTeamAdminChatId(u.username))
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [registeredUsers, ownerConfig.userRoles]
+    [visibleRegisteredUsers, ownerConfig.userRoles, usersNowTick]
   );
 
   const adminChatRoomIds = useMemo(
@@ -1417,6 +1519,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleDeleteModule = (id: number) => {
+    if (currentRole !== 'owner') {
+      setConfirmDeleteModuleId(null);
+      showToast('Only the Owner can delete modules. Admins can create & edit only.');
+      return;
+    }
     const filtered = modules.filter((m) => m.id !== id);
     if (managingSubSectionsModuleId === id) {
       setManagingSubSectionsModuleId(null);
@@ -1558,6 +1665,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleDeleteSubSection = (subId: number) => {
+    if (currentRole !== 'owner') {
+      setConfirmDeleteSubId(null);
+      showToast('Only the Owner can delete sub-sections. Admins can create & edit only.');
+      return;
+    }
     if (!managingModule) return;
     const currentSubs = Array.isArray(managingModule.subSections) ? managingModule.subSections : [];
     const updatedSubs = currentSubs.filter((s) => s.id !== subId);
@@ -2054,7 +2166,7 @@ export const DEFAULT_USER: UserConfig = {
             </div>
           ) : (
             <div
-              className={`flex items-center justify-between px-3.5 py-2 rounded-xl border text-xs ${
+              className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl border text-xs ${
                 isDark
                   ? 'bg-[#0F172A] border-slate-800 text-slate-300'
                   : 'bg-slate-100 border-slate-200 text-slate-700'
@@ -2064,7 +2176,7 @@ export const DEFAULT_USER: UserConfig = {
                 Signed in as <strong>{session.displayName}</strong> (@{session.userId})
               </span>
               <span className={isDark ? 'text-indigo-400 font-semibold' : 'text-indigo-600 font-semibold'}>
-                Home Page Editor Access
+                Admin · Create &amp; Edit Modules Only
               </span>
             </div>
           )}
@@ -2099,6 +2211,20 @@ export const DEFAULT_USER: UserConfig = {
            =================================================================== */}
         {effectiveTab === 'modules' && (
           <div className="space-y-5">
+            {currentRole !== 'owner' && (
+              <div
+                className={`px-3.5 py-2.5 rounded-xl border flex items-center gap-2.5 text-xs ${
+                  isDark
+                    ? 'bg-indigo-500/[0.08] border-indigo-500/25 text-indigo-200'
+                    : 'bg-indigo-50 border-indigo-200 text-indigo-800'
+                }`}
+              >
+                <Shield size={15} className="text-indigo-400 shrink-0" />
+                <span>
+                  <strong>Admin Permissions:</strong> You can create, edit, duplicate, and reorder modules &amp; sub-sections. Deleting modules is restricted to the Owner.
+                </span>
+              </div>
+            )}
             {/* Toolbar: Search + Stats + Add Module Button */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
@@ -2413,32 +2539,34 @@ export const DEFAULT_USER: UserConfig = {
                             <Edit2 size={12} /> Edit
                           </button>
 
-                          {confirmDeleteModuleId === mod.id ? (
-                            <div className="flex items-center gap-1">
+                          {currentRole === 'owner' && (
+                            confirmDeleteModuleId === mod.id ? (
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteModule(mod.id)}
+                                  className="px-2.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer"
+                                >
+                                  Delete
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteModuleId(null)}
+                                  className="px-2 py-1.5 rounded-xl bg-slate-800 text-slate-300 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
                               <button
                                 type="button"
-                                onClick={() => handleDeleteModule(mod.id)}
-                                className="px-2.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer"
+                                onClick={() => setConfirmDeleteModuleId(mod.id)}
+                                className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 transition-colors cursor-pointer"
+                                title="Delete Module (Owner Only)"
                               >
-                                Delete
+                                <Trash2 size={14} />
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteModuleId(null)}
-                                className="px-2 py-1.5 rounded-xl bg-slate-800 text-slate-300 text-[11px] font-semibold cursor-pointer"
-                              >
-                                Cancel
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteModuleId(mod.id)}
-                              className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 transition-colors cursor-pointer"
-                              title="Delete Module"
-                            >
-                              <Trash2 size={14} />
-                            </button>
+                            )
                           )}
                         </div>
                       </div>
@@ -2463,7 +2591,10 @@ export const DEFAULT_USER: UserConfig = {
                   <span>Registered Users &amp; Roles</span>
                 </h2>
                 <p className={`text-xs tabular-nums ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                  {userRoleCounts.all} Total · {userRoleCounts.user} Normal · {userRoleCounts.vip} VIP · {userRoleCounts.admin} Admins
+                  {userRoleCounts.all} Total · {userRoleCounts.user} Normal · {userRoleCounts.vip} VIP · {userRoleCounts.admin} Admins · {userRoleCounts.banned} Banned
+                  {usersLastSyncedAt
+                    ? ` · Synced ${new Date(usersLastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+                    : ''}
                 </p>
               </div>
 
@@ -2523,6 +2654,28 @@ export const DEFAULT_USER: UserConfig = {
               </div>
             </div>
 
+            {usersLoadError && (
+              <div
+                role="alert"
+                className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                  isDark
+                    ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                    : 'bg-rose-50 border-rose-200 text-rose-700'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <ShieldAlert size={14} /> {usersLoadError}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleRefreshRegisteredUsers}
+                  className="font-semibold underline cursor-pointer"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
             {/* Compact Firebase Capacity & Role Guide Banner */}
             <div
               className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs ${
@@ -2534,9 +2687,9 @@ export const DEFAULT_USER: UserConfig = {
               <div className="flex items-start gap-2.5">
                 <HardDrive size={16} className="text-cyan-400 shrink-0 mt-0.5" />
                 <div>
-                  <span className="font-bold">Firebase Free Plan Capacity: </span>
+                  <span className="font-bold">Firebase Live Sync: </span>
                   <span className={isDark ? 'text-slate-400' : 'text-slate-600'}>
-                    50,000 monthly active Auth users · 1 GiB Firestore (~20,000+ accounts with gallery photos, or 300,000+ with built-in avatars).
+                    Promote roles, set timed or permanent ban limits, or permanently remove accounts in real time.
                   </span>
                 </div>
               </div>
@@ -2553,7 +2706,7 @@ export const DEFAULT_USER: UserConfig = {
                   ['user', `Normal (${userRoleCounts.user})`],
                   ['vip', `VIP (${userRoleCounts.vip})`],
                   ['admin', `Admins (${userRoleCounts.admin})`],
-                  ['disabled', `Paused (${userRoleCounts.disabled})`],
+                  ['banned', `Banned (${userRoleCounts.banned})`],
                 ] as const
               ).map(([key, label]) => (
                 <button
@@ -2574,7 +2727,7 @@ export const DEFAULT_USER: UserConfig = {
             </div>
 
             {/* Users List */}
-            {isLoadingUsers && registeredUsers.length === 0 ? (
+            {isLoadingUsers && visibleRegisteredUsers.length === 0 ? (
               <div
                 className={`p-10 rounded-2xl border text-center space-y-2 ${
                   isDark ? 'bg-[#0F172A] border-slate-800' : 'bg-white border-slate-200'
@@ -2590,12 +2743,12 @@ export const DEFAULT_USER: UserConfig = {
                 }`}
               >
                 <p className="text-sm font-semibold">
-                  {registeredUsers.length === 0
+                  {visibleRegisteredUsers.length === 0
                     ? 'No Registered Users Yet'
                     : 'No users match your search or filter'}
                 </p>
                 <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                  {registeredUsers.length === 0
+                  {visibleRegisteredUsers.length === 0
                     ? 'When users sign up with a unique @username and email, they appear here automatically as Normal Users ready for VIP or Admin upgrades.'
                     : 'Try clearing your search query or switching the role filter.'}
                 </p>
@@ -2604,14 +2757,16 @@ export const DEFAULT_USER: UserConfig = {
               <div className="space-y-3">
                 {filteredRegisteredUsers.map((u) => {
                   const effRole = getEffectiveUserRole(u);
-                  const effStatus = getEffectiveUserStatus(u);
+                  const restriction = getUserRestrictionInfo(u);
                   const isBusy = updatingUserUid === u.uid;
+                  const isBanOpen = banEditorUserUid === u.uid;
+                  const isConfirmRemove = confirmRemoveUserUid === u.uid;
 
                   return (
                     <div
                       key={u.uid}
-                      className={`p-4 rounded-2xl border flex flex-col md:flex-row md:items-center justify-between gap-4 transition-colors ${
-                        effStatus === 'disabled'
+                      className={`p-4 rounded-2xl border space-y-3 transition-colors ${
+                        restriction.isBanned
                           ? isDark
                             ? 'bg-rose-950/20 border-rose-500/30'
                             : 'bg-rose-50/70 border-rose-200'
@@ -2620,104 +2775,289 @@ export const DEFAULT_USER: UserConfig = {
                           : 'bg-white border-slate-200 hover:border-slate-300'
                       }`}
                     >
-                      <div className="flex items-center gap-3.5 min-w-0">
-                        <ImageWithFallback
-                          src={u.avatarUrl}
-                          alt={u.displayName}
-                          fallbackText={u.displayName}
-                          className="w-12 h-12 rounded-full object-cover border border-indigo-500/35 shrink-0"
-                          containerClassName="w-12 h-12 rounded-full shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-bold text-sm truncate">{u.displayName}</span>
-                            <span
-                              className={`text-[10px] font-black px-2 py-0.5 rounded-full uppercase tracking-wider ${
-                                effRole === 'admin'
-                                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/35'
-                                  : effRole === 'vip'
-                                  ? 'bg-purple-500/20 text-purple-300 border border-purple-400/35'
-                                  : isDark
-                                  ? 'bg-slate-800 text-slate-300 border border-slate-700'
-                                  : 'bg-slate-100 text-slate-700 border border-slate-200'
-                              }`}
-                            >
-                              {effRole === 'vip' ? 'VIP USER' : effRole === 'admin' ? 'ADMIN' : 'NORMAL'}
-                            </span>
-                            {effStatus === 'disabled' && (
-                              <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/35">
-                                PAUSED
+                      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                        <div className="flex items-center gap-3.5 min-w-0">
+                          <ImageWithFallback
+                            src={u.avatarUrl}
+                            alt={u.displayName}
+                            fallbackText={u.displayName}
+                            className="w-11 h-11 rounded-xl object-cover border border-indigo-500/35 shrink-0"
+                            containerClassName="w-11 h-11 rounded-xl shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-bold text-sm truncate">{u.displayName}</span>
+                              <span
+                                className={`text-xs font-semibold ${
+                                  effRole === 'admin'
+                                    ? isDark
+                                      ? 'text-cyan-300'
+                                      : 'text-cyan-700'
+                                    : effRole === 'vip'
+                                    ? isDark
+                                      ? 'text-amber-300'
+                                      : 'text-amber-700'
+                                    : isDark
+                                    ? 'text-slate-400'
+                                    : 'text-slate-500'
+                                }`}
+                              >
+                                · {effRole === 'vip' ? 'VIP User' : effRole === 'admin' ? 'Admin' : 'Normal'}
                               </span>
+                              {restriction.isBanned && (
+                                <span className="text-xs font-semibold text-rose-500 inline-flex items-center gap-1 tabular-nums">
+                                  <span>·</span>
+                                  <Clock size={11} />
+                                  <span>
+                                    Banned (
+                                    {restriction.isPermanent
+                                      ? 'Permanent'
+                                      : formatBanTimeRemaining(restriction.banUntil, usersNowTick)}
+                                    )
+                                  </span>
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2 flex-wrap mt-0.5 text-xs">
+                              <span className={`font-mono font-semibold ${isDark ? 'text-indigo-300' : 'text-indigo-600'}`}>
+                                @{u.username}
+                              </span>
+                              <span className="opacity-40">·</span>
+                              <span className={`truncate ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                                {u.email}
+                              </span>
+                            </div>
+                            {restriction.isBanned && restriction.banReason && (
+                              <p className={`mt-1 text-[11px] ${isDark ? 'text-rose-300/90' : 'text-rose-600'}`}>
+                                Ban note: {restriction.banReason}
+                              </p>
                             )}
                           </div>
-                          <div className="flex items-center gap-2 flex-wrap mt-0.5 text-xs">
-                            <span className={`font-mono font-semibold ${isDark ? 'text-indigo-300' : 'text-indigo-600'}`}>
-                              @{u.username}
-                            </span>
-                            <span className="opacity-40">·</span>
-                            <span className={`truncate ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
-                              {u.email}
-                            </span>
-                          </div>
                         </div>
-                      </div>
 
-                      {/* Role Upgrade Controls + Account Status */}
-                      <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-                        <div
-                          className={`inline-flex items-center p-1 rounded-xl border ${
-                            isDark ? 'bg-[#090D16] border-slate-800' : 'bg-slate-100 border-slate-200'
-                          }`}
-                        >
-                          {(
-                            [
-                              ['user', 'Normal'],
-                              ['vip', 'VIP'],
-                              ['admin', 'Admin'],
-                            ] as const
-                          ).map(([roleKey, roleLabel]) => {
-                            const active = effRole === roleKey;
-                            return (
+                        {/* Role Upgrade Controls + Timed Ban Limit + Remove */}
+                        <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                          <div
+                            className={`inline-flex items-center p-1 rounded-xl border ${
+                              isDark ? 'bg-[#090D16] border-slate-800' : 'bg-slate-100 border-slate-200'
+                            }`}
+                          >
+                            {(
+                              [
+                                ['user', 'Normal'],
+                                ['vip', 'VIP'],
+                                ['admin', 'Admin'],
+                              ] as const
+                            ).map(([roleKey, roleLabel]) => {
+                              const active = effRole === roleKey;
+                              return (
+                                <button
+                                  key={roleKey}
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => {
+                                    if (!active) void handleChangeUserRole(u, roleKey);
+                                  }}
+                                  className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                                    active
+                                      ? roleKey === 'admin'
+                                        ? 'bg-cyan-600 text-white'
+                                        : roleKey === 'vip'
+                                        ? 'bg-amber-500 text-slate-950'
+                                        : 'bg-indigo-600 text-white'
+                                      : isDark
+                                      ? 'text-slate-400 hover:text-white'
+                                      : 'text-slate-600 hover:text-slate-900'
+                                  }`}
+                                >
+                                  {roleLabel}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {restriction.isBanned ? (
+                            <>
                               <button
-                                key={roleKey}
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleUnbanUser(u)}
+                                className="min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 bg-emerald-500/15 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/25 cursor-pointer disabled:opacity-50"
+                              >
+                                <UserCheck size={13} />
+                                <span>Unban</span>
+                              </button>
+                              <button
                                 type="button"
                                 disabled={isBusy}
                                 onClick={() => {
-                                  if (!active) void handleChangeUserRole(u, roleKey);
+                                  setBanEditorUserUid(isBanOpen ? null : u.uid);
+                                  setConfirmRemoveUserUid(null);
+                                  setBanReasonInput(restriction.banReason || '');
                                 }}
-                                className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 ${
-                                  active
-                                    ? roleKey === 'admin'
-                                      ? 'bg-cyan-600 text-white'
-                                      : roleKey === 'vip'
-                                      ? 'bg-purple-600 text-white'
-                                      : 'bg-indigo-600 text-white'
+                                className={`min-h-[36px] px-2.5 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                                  isBanOpen
+                                    ? 'bg-amber-500 border-amber-500 text-slate-950'
                                     : isDark
-                                    ? 'text-slate-400 hover:text-white'
-                                    : 'text-slate-600 hover:text-slate-900'
+                                    ? 'border-slate-700 text-slate-300 hover:border-amber-500/50'
+                                    : 'border-slate-200 text-slate-700 hover:border-amber-400'
                                 }`}
                               >
-                                {roleLabel}
+                                <Clock size={13} />
+                                <span>Limit</span>
                               </button>
-                            );
-                          })}
-                        </div>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => {
+                                setBanEditorUserUid(isBanOpen ? null : u.uid);
+                                setConfirmRemoveUserUid(null);
+                                setBanReasonInput('');
+                              }}
+                              className={`min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                                isBanOpen
+                                  ? 'bg-amber-500 border-amber-500 text-slate-950'
+                                  : isDark
+                                  ? 'bg-amber-500/10 border-amber-500/25 text-amber-300 hover:bg-amber-500/20'
+                                  : 'bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-100'
+                              }`}
+                            >
+                              <Ban size={13} />
+                              <span>Ban Limit</span>
+                            </button>
+                          )}
 
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleToggleUserStatus(u)}
-                          className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
-                            effStatus === 'active'
-                              ? 'bg-amber-500/10 border-amber-500/25 text-amber-300 hover:bg-amber-500/20'
-                              : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25'
-                          }`}
-                          title={effStatus === 'active' ? 'Pause User Access' : 'Re-enable User Access'}
-                        >
-                          {effStatus === 'active' ? <UserX size={13} /> : <UserCheck size={13} />}
-                          <span>{effStatus === 'active' ? 'Pause' : 'Restore'}</span>
-                        </button>
+                          {isConfirmRemove ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleConfirmRemoveRegisteredUser(u)}
+                                className="min-h-[36px] px-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => setConfirmRemoveUserUid(null)}
+                                className={`min-h-[36px] px-2.5 rounded-xl border text-xs font-semibold cursor-pointer ${
+                                  isDark
+                                    ? 'border-slate-700 text-slate-300'
+                                    : 'border-slate-200 text-slate-600'
+                                }`}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => {
+                                setConfirmRemoveUserUid(u.uid);
+                                setBanEditorUserUid(null);
+                              }}
+                              title="Permanently remove user & release @username"
+                              className="min-h-[36px] px-2.5 py-1.5 rounded-xl border bg-rose-500/10 border-rose-500/25 text-rose-400 hover:bg-rose-500/20 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            >
+                              <Trash2 size={13} />
+                              <span>Remove</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
+
+                      {/* Inline Timed Ban Composer */}
+                      {isBanOpen && (
+                        <div
+                          className={`pt-3 border-t space-y-2.5 ${
+                            isDark ? 'border-slate-800' : 'border-slate-200'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {(
+                              [
+                                ['1h', '1 Hour'],
+                                ['6h', '6 Hours'],
+                                ['24h', '24 Hours'],
+                                ['3d', '3 Days'],
+                                ['7d', '7 Days'],
+                                ['30d', '30 Days'],
+                                ['permanent', 'Permanent'],
+                                ['custom', 'Custom Hours'],
+                              ] as const
+                            ).map(([presetKey, presetLabel]) => (
+                              <button
+                                key={presetKey}
+                                type="button"
+                                onClick={() => setBanDurationPreset(presetKey)}
+                                className={`min-h-[30px] px-2.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                                  banDurationPreset === presetKey
+                                    ? presetKey === 'permanent'
+                                      ? 'bg-rose-600 border-rose-600 text-white'
+                                      : 'bg-amber-500 border-amber-500 text-slate-950'
+                                    : isDark
+                                    ? 'bg-[#090D16] border-slate-800 text-slate-300'
+                                    : 'bg-slate-50 border-slate-200 text-slate-700'
+                                }`}
+                              >
+                                {presetLabel}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="flex flex-col sm:flex-row gap-2">
+                            {banDurationPreset === 'custom' && (
+                              <input
+                                type="number"
+                                min={1}
+                                max={8760}
+                                value={banCustomHours}
+                                onChange={(e) => setBanCustomHours(e.target.value)}
+                                placeholder="Hours"
+                                className={`w-28 min-h-[36px] rounded-xl border px-3 text-xs font-mono focus:outline-none ${
+                                  isDark
+                                    ? 'bg-[#090D16] border-slate-800 text-white focus:border-indigo-500'
+                                    : 'bg-white border-slate-200 text-slate-900 focus:border-indigo-600'
+                                }`}
+                              />
+                            )}
+                            <input
+                              type="text"
+                              maxLength={160}
+                              value={banReasonInput}
+                              onChange={(e) => setBanReasonInput(e.target.value)}
+                              placeholder="Optional ban reason shown to user..."
+                              className={`flex-1 min-h-[36px] rounded-xl border px-3 text-xs focus:outline-none ${
+                                isDark
+                                  ? 'bg-[#090D16] border-slate-800 text-white placeholder:text-slate-500 focus:border-indigo-500'
+                                  : 'bg-white border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-indigo-600'
+                              }`}
+                            />
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleApplyUserBan(u)}
+                              className="min-h-[36px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              Apply Ban
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setBanEditorUserUid(null)}
+                              className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold cursor-pointer ${
+                                isDark
+                                  ? 'border-slate-700 text-slate-300'
+                                  : 'border-slate-200 text-slate-600'
+                              }`}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -4642,36 +4982,38 @@ export const DEFAULT_USER: UserConfig = {
                         >
                           <Edit2 size={13} />
                         </button>
-                        {confirmDeleteSubId === sub.id ? (
-                          <div className="flex items-center gap-1">
+                        {currentRole === 'owner' && (
+                          confirmDeleteSubId === sub.id ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSubSection(sub.id)}
+                                className="px-2 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer"
+                              >
+                                Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteSubId(null)}
+                                className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                                  isDark
+                                    ? 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                                    : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                                }`}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
                             <button
                               type="button"
-                              onClick={() => handleDeleteSubSection(sub.id)}
-                              className="px-2 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer"
+                              onClick={() => setConfirmDeleteSubId(sub.id)}
+                              className="p-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 cursor-pointer"
+                              title="Delete Sub-Section (Owner Only)"
                             >
-                              Delete
+                              <Trash2 size={13} />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteSubId(null)}
-                              className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer ${
-                                isDark
-                                  ? 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
-                              }`}
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteSubId(sub.id)}
-                            className="p-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 cursor-pointer"
-                            title="Delete Sub-Section"
-                          >
-                            <Trash2 size={13} />
-                          </button>
+                          )
                         )}
                       </div>
                     </div>

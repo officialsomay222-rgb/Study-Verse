@@ -1,10 +1,12 @@
 export type AppRole = 'owner' | 'admin' | 'vip' | 'user';
 export type ManagedUserRole = 'user' | 'vip' | 'admin';
-export type AccountStatus = 'active' | 'disabled';
+export type AccountStatus = 'active' | 'disabled' | 'banned' | 'removed';
 
 export interface UserRoleOverride {
   role: ManagedUserRole;
   status?: AccountStatus;
+  banUntil?: number | null;
+  banReason?: string;
   updatedAt?: number;
 }
 
@@ -16,6 +18,8 @@ export interface RegisteredUserAccount {
   avatarUrl: string;
   role: ManagedUserRole;
   status: AccountStatus;
+  banUntil?: number | null;
+  banReason?: string;
   createdAt: number;
   updatedAt: number;
 }

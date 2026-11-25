@@ -267,8 +267,17 @@
         },
         "status": {
           "type": "string",
-          "enum": ["active", "disabled"],
-          "description": "Whether the account is active or suspended by Owner"
+          "enum": ["active", "disabled", "banned", "removed"],
+          "description": "Whether the account is active, paused, timed/permanently banned, or removed by Owner"
+        },
+        "banUntil": {
+          "type": "number",
+          "description": "Optional epoch timestamp in milliseconds when a timed ban automatically expires (null or 0 for permanent ban)"
+        },
+        "banReason": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional short moderation note entered by the Owner when banning an account"
         },
         "createdAt": {
           "type": "number",

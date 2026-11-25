@@ -230,9 +230,26 @@ export function sanitizeUserRolesMap(
     if (!entry || typeof entry !== 'object') continue;
     const obj = entry as Record<string, unknown>;
     const role = obj.role === 'admin' || obj.role === 'vip' || obj.role === 'user' ? obj.role : 'user';
-    const status = obj.status === 'disabled' ? 'disabled' : 'active';
+    const status =
+      obj.status === 'disabled' || obj.status === 'banned' || obj.status === 'removed'
+        ? obj.status
+        : 'active';
     const updatedAt = typeof obj.updatedAt === 'number' && obj.updatedAt > 0 ? obj.updatedAt : Date.now();
-    clean[uid] = { role, status, updatedAt };
+    const rawBanUntil =
+      typeof obj.banUntil === 'number' && Number.isFinite(obj.banUntil) && obj.banUntil > 0
+        ? Math.floor(obj.banUntil)
+        : null;
+    const rawBanReason =
+      typeof obj.banReason === 'string'
+        ? obj.banReason.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 160)
+        : '';
+    clean[uid] = {
+      role,
+      status,
+      ...(rawBanUntil !== null ? { banUntil: rawBanUntil } : { banUntil: null }),
+      ...(rawBanReason ? { banReason: rawBanReason } : {}),
+      updatedAt,
+    };
     count++;
   }
   return Object.keys(clean).length > 0 ? clean : undefined;

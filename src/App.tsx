@@ -43,6 +43,7 @@ import {
   signOutAppUser,
   updateMyUserProfile,
   computeEffectiveAppRole,
+  evaluateAccountRestriction,
   testFirestoreConnection,
   mergeChatUserLists,
 } from './firebase';
@@ -629,8 +630,12 @@ export default function App() {
         .filter((acc) => {
           const ov = rolesMap[acc.uid];
           const effRole = ov?.role || acc.role || 'user';
-          const effStatus = ov?.status || acc.status || 'active';
-          return effRole === 'admin' && effStatus === 'active';
+          const restriction = evaluateAccountRestriction({
+            status: ov?.status || acc.status,
+            banUntil: ov ? (ov.banUntil ?? null) : (acc.banUntil ?? null),
+            banReason: ov?.banReason || acc.banReason || '',
+          });
+          return effRole === 'admin' && !restriction.isBlocked;
         })
         .map((acc) => getTeamAdminChatId(acc.username))
         .filter(Boolean);
@@ -640,27 +645,33 @@ export default function App() {
   }, [superProfile?.activated, ownerConfig.userRoles]);
 
   // Compute authoritative 4-tier RBAC role (owner | admin | vip | user)
-  const { role: appRole, isDisabled: isAccountDisabled } = useMemo(
+  const {
+    role: appRole,
+    isDisabled: isAccountDisabled,
+    restrictionMessage,
+  } = useMemo(
     () =>
       computeEffectiveAppRole({
         superProfile,
         teamChatAccess,
         userDoc: myUserAccount,
         ownerConfig,
+        authUid: firebaseAuthUser?.uid || null,
       }),
-    [superProfile, teamChatAccess, myUserAccount, ownerConfig]
+    [superProfile, teamChatAccess, myUserAccount, ownerConfig, firebaseAuthUser?.uid]
   );
 
-  // Immediately kick paused accounts back to Auth Gate with notice
+  // Immediately kick paused, banned, or removed accounts back to Auth Gate with exact reason/time
   useEffect(() => {
     if (isAccountDisabled && firebaseAuthUser && !superProfile?.activated) {
       setSuspendedNotice(
-        'Your account has been paused by the Owner. Contact the Owner for access.'
+        restrictionMessage ||
+          'Your account access is currently restricted by the Owner. Contact the Owner for access.'
       );
       setActiveChatModule(null);
       void signOutAppUser();
     }
-  }, [isAccountDisabled, firebaseAuthUser, superProfile?.activated]);
+  }, [isAccountDisabled, restrictionMessage, firebaseAuthUser, superProfile?.activated]);
 
   // Keep user display config synced with active authenticated identity
   useEffect(() => {

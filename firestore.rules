@@ -62,7 +62,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'uid', 'username', 'email', 'displayName', 'avatarUrl',
-          'role', 'status', 'createdAt', 'updatedAt'
+          'role', 'status', 'banUntil', 'banReason', 'createdAt', 'updatedAt'
         ])
         && data.uid == uid
         && isValidUsername(data.username)
@@ -70,7 +70,9 @@ service cloud.firestore {
         && data.displayName is string && data.displayName.size() >= 3 && data.displayName.size() <= 60
         && data.avatarUrl is string && data.avatarUrl.size() <= 350000
         && data.role in ['user', 'vip', 'admin']
-        && data.status in ['active', 'disabled']
+        && data.status in ['active', 'disabled', 'banned', 'removed']
+        && (!('banUntil' in data) || data.banUntil == null || (data.banUntil is number && data.banUntil >= 0))
+        && (!('banReason' in data) || (data.banReason is string && data.banReason.size() <= 160))
         && data.createdAt is number && data.createdAt > 0
         && data.updatedAt is number && data.updatedAt > 0;
     }
@@ -167,7 +169,8 @@ service cloud.firestore {
     // ===============================================================
     match /users/{uid} {
       allow get: if isValidId(uid);
-      allow list: if isValidUsername(resource.data.username);
+      allow list: if request.query.limit <= 500
+        && resource.data.role in ['user', 'vip', 'admin'];
       allow create: if request.auth != null
         && request.auth.uid == uid
         && isValidId(uid)
@@ -185,7 +188,7 @@ service cloud.firestore {
             && request.auth.uid == uid
             && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarUrl', 'updatedAt']))
           || (
-            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'banUntil', 'banReason', 'updatedAt'])
             && exists(/databases/$(database)/documents/config/global)
             && 'userRoles' in get(/databases/$(database)/documents/config/global).data.ownerConfig
             && uid in get(/databases/$(database)/documents/config/global).data.ownerConfig.userRoles
@@ -193,7 +196,11 @@ service cloud.firestore {
             && get(/databases/$(database)/documents/config/global).data.ownerConfig.userRoles[uid].status == incoming().status
           )
         );
-      allow delete: if false;
+      allow delete: if isValidId(uid)
+        && exists(/databases/$(database)/documents/config/global)
+        && 'userRoles' in get(/databases/$(database)/documents/config/global).data.ownerConfig
+        && uid in get(/databases/$(database)/documents/config/global).data.ownerConfig.userRoles
+        && get(/databases/$(database)/documents/config/global).data.ownerConfig.userRoles[uid].status == 'removed';
     }
 
     // ===============================================================
@@ -206,7 +213,12 @@ service cloud.firestore {
         && isValidUsername(username)
         && isValidUsernameReservation(incoming(), username)
         && incoming().uid == request.auth.uid;
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isValidUsername(username)
+        && exists(/databases/$(database)/documents/config/global)
+        && 'userRoles' in get(/databases/$(database)/documents/config/global).data.ownerConfig
+        && resource.data.uid in get(/databases/$(database)/documents/config/global).data.ownerConfig.userRoles
+        && get(/databases/$(database)/documents/config/global).data.ownerConfig.userRoles[resource.data.uid].status == 'removed';
     }
 
     // ===============================================================

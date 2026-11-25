@@ -18,6 +18,7 @@ import {
   doc,
   collection,
   query,
+  where,
   orderBy,
   limit,
   limitToLast,
@@ -29,6 +30,7 @@ import {
   getDocFromCache,
   getDocFromServer,
   getDocs,
+  getDocsFromServer,
   runTransaction,
   DocumentReference,
   DocumentSnapshot,
@@ -2369,12 +2371,145 @@ export function mapFirebaseAuthError(err: unknown): string {
     return 'That @username is already taken. Try another unique username.';
   }
   if (rawMsg === 'ACCOUNT_DISABLED') {
-    return 'Your account has been paused by the Owner. Contact the Owner for access.';
+    return 'Your account has been paused or banned by the Owner. Contact the Owner for access.';
+  }
+  if (rawMsg === 'ACCOUNT_REMOVED') {
+    return 'This account has been permanently removed by the Owner.';
   }
   if (rawMsg) {
     return rawMsg;
   }
   return 'Authentication failed. Please try again.';
+}
+
+export function formatBanTimeRemaining(banUntil?: number | null, now = Date.now()): string {
+  if (!banUntil || !Number.isFinite(banUntil) || banUntil <= 0) {
+    return 'Permanent';
+  }
+  const diffMs = banUntil - now;
+  if (diffMs <= 0) {
+    return 'Expired';
+  }
+  const totalMinutes = Math.ceil(diffMs / 60_000);
+  if (totalMinutes < 60) {
+    return `${totalMinutes}m left`;
+  }
+  const totalHours = Math.floor(totalMinutes / 60);
+  const remMinutes = totalMinutes % 60;
+  if (totalHours < 24) {
+    return remMinutes > 0 ? `${totalHours}h ${remMinutes}m left` : `${totalHours}h left`;
+  }
+  const days = Math.floor(totalHours / 24);
+  const remHours = totalHours % 24;
+  return remHours > 0 ? `${days}d ${remHours}h left` : `${days}d left`;
+}
+
+export interface AccountRestrictionEvaluation {
+  isBlocked: boolean;
+  isRemoved: boolean;
+  isBanned: boolean;
+  isPermanent: boolean;
+  banUntil: number | null;
+  banReason: string;
+  remainingMs: number;
+  message: string;
+}
+
+export function evaluateAccountRestriction(params: {
+  status?: AccountStatus;
+  banUntil?: number | null;
+  banReason?: string;
+  now?: number;
+}): AccountRestrictionEvaluation {
+  const now = typeof params.now === 'number' && Number.isFinite(params.now) ? params.now : Date.now();
+  const status = params.status || 'active';
+  const rawBanUntil =
+    typeof params.banUntil === 'number' && Number.isFinite(params.banUntil) && params.banUntil > 0
+      ? Math.floor(params.banUntil)
+      : null;
+  const cleanReason =
+    typeof params.banReason === 'string' ? params.banReason.trim().slice(0, 160) : '';
+
+  if (status === 'removed') {
+    return {
+      isBlocked: true,
+      isRemoved: true,
+      isBanned: false,
+      isPermanent: true,
+      banUntil: null,
+      banReason: cleanReason,
+      remainingMs: 0,
+      message: 'This account has been permanently removed by the Owner.',
+    };
+  }
+
+  if (status === 'banned' || status === 'disabled') {
+    if (rawBanUntil !== null) {
+      const remainingMs = rawBanUntil - now;
+      if (remainingMs <= 0) {
+        // Timed ban expired automatically
+        return {
+          isBlocked: false,
+          isRemoved: false,
+          isBanned: false,
+          isPermanent: false,
+          banUntil: null,
+          banReason: '',
+          remainingMs: 0,
+          message: '',
+        };
+      }
+      const remainingLabel = formatBanTimeRemaining(rawBanUntil, now);
+      let untilLabel = '';
+      try {
+        untilLabel = new Intl.DateTimeFormat(undefined, {
+          month: 'short',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        }).format(new Date(rawBanUntil));
+      } catch {
+        untilLabel = new Date(rawBanUntil).toLocaleString();
+      }
+      const reasonSuffix = cleanReason ? ` Reason: ${cleanReason}` : '';
+      return {
+        isBlocked: true,
+        isRemoved: false,
+        isBanned: true,
+        isPermanent: false,
+        banUntil: rawBanUntil,
+        banReason: cleanReason,
+        remainingMs,
+        message: `Your account is temporarily banned (${remainingLabel}, until ${untilLabel}).${reasonSuffix}`,
+      };
+    }
+
+    const reasonSuffix = cleanReason ? ` Reason: ${cleanReason}` : '';
+    return {
+      isBlocked: true,
+      isRemoved: false,
+      isBanned: true,
+      isPermanent: true,
+      banUntil: null,
+      banReason: cleanReason,
+      remainingMs: 0,
+      message:
+        status === 'banned'
+          ? `Your account has been permanently banned by the Owner.${reasonSuffix}`
+          : `Your account has been paused by the Owner. Contact the Owner for access.${reasonSuffix}`,
+    };
+  }
+
+  return {
+    isBlocked: false,
+    isRemoved: false,
+    isBanned: false,
+    isPermanent: false,
+    banUntil: null,
+    banReason: '',
+    remainingMs: 0,
+    message: '',
+  };
 }
 
 function mapDocToRegisteredUserAccount(
@@ -2385,7 +2520,16 @@ function mapDocToRegisteredUserAccount(
     data.role === 'admin' || data.role === 'vip' || data.role === 'user'
       ? data.role
       : 'user';
-  const status: AccountStatus = data.status === 'disabled' ? 'disabled' : 'active';
+  const status: AccountStatus =
+    data.status === 'disabled' || data.status === 'banned' || data.status === 'removed'
+      ? data.status
+      : 'active';
+  const banUntil =
+    typeof data.banUntil === 'number' && Number.isFinite(data.banUntil) && data.banUntil > 0
+      ? Math.floor(data.banUntil)
+      : null;
+  const banReason =
+    typeof data.banReason === 'string' ? data.banReason.trim().slice(0, 160) : '';
   return {
     uid: String(data.uid || uid),
     username: String(data.username || '').toLowerCase(),
@@ -2394,6 +2538,8 @@ function mapDocToRegisteredUserAccount(
     avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : '',
     role,
     status,
+    banUntil,
+    banReason,
     createdAt: typeof data.createdAt === 'number' && data.createdAt > 0 ? data.createdAt : Date.now(),
     updatedAt: typeof data.updatedAt === 'number' && data.updatedAt > 0 ? data.updatedAt : Date.now(),
   };
@@ -2575,20 +2721,42 @@ export async function signInWithUsernameOrEmail(params: {
   const uid = cred.user.uid;
   const userRef = doc(db, 'users', uid);
 
-  let snap;
-  try {
-    snap = await getDocFromServer(userRef);
-  } catch {
-    snap = await getDoc(userRef);
-  }
+  const [snap, liveOwnerCfg] = await Promise.all([
+    getDocFromServer(userRef).catch(() => getDoc(userRef)),
+    fetchGlobalOwnerConfigFromFirestore().catch(() => null),
+  ]);
+
+  const override = liveOwnerCfg?.userRoles?.[uid];
 
   if (snap.exists()) {
     const account = mapDocToRegisteredUserAccount(uid, snap.data() as Record<string, any>);
-    if (account.status === 'disabled') {
+    const restriction = evaluateAccountRestriction({
+      status: override?.status || account.status,
+      banUntil: override ? (override.banUntil ?? null) : (account.banUntil ?? null),
+      banReason: override?.banReason || account.banReason || '',
+    });
+    if (restriction.isBlocked) {
       await signOut(auth).catch(() => {});
-      throw new Error('ACCOUNT_DISABLED');
+      throw new Error(restriction.message || 'ACCOUNT_DISABLED');
     }
-    return account;
+    return {
+      ...account,
+      role: override?.role || account.role,
+      status: 'active',
+      banUntil: null,
+      banReason: '',
+    };
+  }
+
+  // If the account was removed by Owner (doc deleted + status === 'removed' in config/global), block immediately!
+  const overrideRestriction = evaluateAccountRestriction({
+    status: override?.status,
+    banUntil: override?.banUntil ?? null,
+    banReason: override?.banReason || '',
+  });
+  if (overrideRestriction.isBlocked) {
+    await signOut(auth).catch(() => {});
+    throw new Error(overrideRestriction.message || 'ACCOUNT_REMOVED');
   }
 
   // Defensive recovery if Auth user exists without a Firestore user doc
@@ -2602,8 +2770,10 @@ export async function signInWithUsernameOrEmail(params: {
     email: resolvedEmail,
     displayName: isValidRealDisplayName(fallbackName) ? fallbackName : 'Student User',
     avatarUrl: '',
-    role: 'user',
+    role: override?.role || 'user',
     status: 'active',
+    banUntil: null,
+    banReason: '',
     createdAt: Date.now(),
     updatedAt: Date.now(),
   };
@@ -2677,24 +2847,56 @@ export function subscribeToMyUserAccount(
   );
 }
 
+const REGISTERED_USERS_CHANNEL_KEY = 'col:users:all';
+const MANAGED_USER_ROLES: ManagedUserRole[] = ['user', 'vip', 'admin'];
+
+function buildRegisteredUsersQuery() {
+  // Matches firestore.rules: allow list: if request.query.limit <= 500 && resource.data.role in ['user', 'vip', 'admin']
+  return query(
+    collection(db, 'users'),
+    where('role', 'in', MANAGED_USER_ROLES),
+    limit(500)
+  );
+}
+
+function broadcastRegisteredUsersCache(nextList: RegisteredUserAccount[]) {
+  const channel = sharedChannels.get(REGISTERED_USERS_CHANNEL_KEY) as
+    | SharedChannelEntry<RegisteredUserAccount[]>
+    | undefined;
+  if (!channel) return;
+  channel.hasValue = true;
+  channel.lastValue = nextList;
+  channel.listeners.forEach((listener) => {
+    try {
+      listener.onData(nextList);
+    } catch {
+      // ignore listener error
+    }
+  });
+}
+
 export function subscribeToAllRegisteredUsers(
   onData: (users: RegisteredUserAccount[]) => void,
   onError?: (err: unknown) => void
 ): () => void {
   return subscribeSharedChannel<RegisteredUserAccount[]>(
-    'col:users:all',
+    REGISTERED_USERS_CHANNEL_KEY,
     OperationType.LIST,
     'users',
     (emitData, emitError) => {
-      const q = query(collection(db, 'users'), limit(500));
+      const q = buildRegisteredUsersQuery();
       return onSnapshot(
         q,
         (snapshot) => {
           const list: RegisteredUserAccount[] = [];
           snapshot.forEach((docSnap) => {
-            list.push(
-              mapDocToRegisteredUserAccount(docSnap.id, docSnap.data() as Record<string, any>)
+            const parsed = mapDocToRegisteredUserAccount(
+              docSnap.id,
+              docSnap.data() as Record<string, any>
             );
+            if (parsed.status !== 'removed') {
+              list.push(parsed);
+            }
           });
           list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
           emitData(list);
@@ -2709,18 +2911,29 @@ export function subscribeToAllRegisteredUsers(
 
 export async function fetchAllRegisteredUsers(): Promise<RegisteredUserAccount[]> {
   try {
-    const snap = await getDocs(query(collection(db, 'users'), limit(500)));
+    const q = buildRegisteredUsersQuery();
+    let snap;
+    try {
+      snap = await getDocsFromServer(q);
+    } catch {
+      snap = await getDocs(q);
+    }
     const list: RegisteredUserAccount[] = [];
     snap.forEach((docSnap) => {
-      list.push(
-        mapDocToRegisteredUserAccount(docSnap.id, docSnap.data() as Record<string, any>)
+      const parsed = mapDocToRegisteredUserAccount(
+        docSnap.id,
+        docSnap.data() as Record<string, any>
       );
+      if (parsed.status !== 'removed') {
+        list.push(parsed);
+      }
     });
     list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    broadcastRegisteredUsersCache(list);
     return list;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'users');
-    return [];
+    throw err;
   }
 }
 
@@ -2728,6 +2941,8 @@ export async function updateUserRoleAndStatus(params: {
   uid: string;
   role: ManagedUserRole;
   status: AccountStatus;
+  banUntil?: number | null;
+  banReason?: string;
   ownerConfig: OwnerConfig;
   onSaveOwnerConfig: (cfg: OwnerConfig) => Promise<boolean | void> | void;
 }): Promise<boolean> {
@@ -2735,12 +2950,26 @@ export async function updateUserRoleAndStatus(params: {
   if (!uid) return false;
   const now = Date.now();
 
+  const isRestricted = status === 'banned' || status === 'disabled';
+  const normalizedBanUntil =
+    isRestricted &&
+    typeof params.banUntil === 'number' &&
+    Number.isFinite(params.banUntil) &&
+    params.banUntil > 0
+      ? Math.floor(params.banUntil)
+      : null;
+  const normalizedBanReason = isRestricted
+    ? sanitizeDisplayText(params.banReason || '', 160)
+    : '';
+
   const existingMap = sanitizeUserRolesMap(ownerConfig.userRoles) || {};
   const nextRolesMap = {
     ...existingMap,
     [uid]: {
       role,
       status,
+      banUntil: normalizedBanUntil,
+      banReason: normalizedBanReason,
       updatedAt: now,
     },
   };
@@ -2750,19 +2979,104 @@ export async function updateUserRoleAndStatus(params: {
     userRoles: nextRolesMap,
   });
 
+  // 1. Write config/global FIRST so Firestore rules can relationally authorize the /users/{uid} update
   const configResult = await Promise.resolve(onSaveOwnerConfig(nextOwnerConfig));
+
+  // 2. Sync /users/{uid} doc in Firestore
   const userDocOk = await safeFirestoreWrite(
     () =>
       updateDoc(doc(db, 'users', uid), {
         role,
         status,
+        banUntil: normalizedBanUntil,
+        banReason: normalizedBanReason,
         updatedAt: now,
       }),
     `users/${uid}`,
     OperationType.UPDATE
   );
 
+  // 3. Optimistically update active directory subscribers so UI reflects instantaneously
+  const channel = sharedChannels.get(REGISTERED_USERS_CHANNEL_KEY) as
+    | SharedChannelEntry<RegisteredUserAccount[]>
+    | undefined;
+  if (channel?.hasValue && Array.isArray(channel.lastValue)) {
+    const patched = channel.lastValue.map((item) =>
+      item.uid === uid
+        ? {
+            ...item,
+            role,
+            status,
+            banUntil: normalizedBanUntil,
+            banReason: normalizedBanReason,
+            updatedAt: now,
+          }
+        : item
+    );
+    broadcastRegisteredUsersCache(patched);
+  }
+
   return configResult !== false || userDocOk;
+}
+
+export async function removeRegisteredUserAccount(params: {
+  uid: string;
+  username?: string;
+  ownerConfig: OwnerConfig;
+  onSaveOwnerConfig: (cfg: OwnerConfig) => Promise<boolean | void> | void;
+}): Promise<boolean> {
+  const { uid, username, ownerConfig, onSaveOwnerConfig } = params;
+  if (!uid) return false;
+  const now = Date.now();
+  const normalizedUsername = (username || '').trim().toLowerCase().replace(/^@+/, '');
+
+  const existingMap = sanitizeUserRolesMap(ownerConfig.userRoles) || {};
+  const nextRolesMap = {
+    ...existingMap,
+    [uid]: {
+      role: 'user' as ManagedUserRole,
+      status: 'removed' as AccountStatus,
+      banUntil: null,
+      banReason: 'Removed by Owner',
+      updatedAt: now,
+    },
+  };
+
+  const nextOwnerConfig = sanitizeOwnerConfigForPublicSync({
+    ...ownerConfig,
+    userRoles: nextRolesMap,
+  });
+
+  // 1. Mark removed in config/global FIRST (unlocks relational delete rule + immediately kicks active user)
+  const configResult = await Promise.resolve(onSaveOwnerConfig(nextOwnerConfig));
+  if (configResult === false) {
+    return false;
+  }
+
+  // 2. Permanently delete /users/{uid} and release /usernames/{username}
+  const userDeleteOk = await safeFirestoreWrite(
+    () => deleteDoc(doc(db, 'users', uid)),
+    `users/${uid}`,
+    OperationType.DELETE
+  );
+
+  if (normalizedUsername && /^[a-z0-9_]{3,24}$/.test(normalizedUsername)) {
+    await safeFirestoreWrite(
+      () => deleteDoc(doc(db, 'usernames', normalizedUsername)),
+      `usernames/${normalizedUsername}`,
+      OperationType.DELETE
+    );
+  }
+
+  // 3. Remove immediately from live shared directory cache
+  const channel = sharedChannels.get(REGISTERED_USERS_CHANNEL_KEY) as
+    | SharedChannelEntry<RegisteredUserAccount[]>
+    | undefined;
+  if (channel?.hasValue && Array.isArray(channel.lastValue)) {
+    broadcastRegisteredUsersCache(channel.lastValue.filter((u) => u.uid !== uid));
+  }
+
+  return userDeleteOk || configResult === true || configResult === undefined;
 }
 
 export function computeEffectiveAppRole(params: {
@@ -2770,29 +3084,81 @@ export function computeEffectiveAppRole(params: {
   teamChatAccess?: TeamChatAccessState | null;
   userDoc?: RegisteredUserAccount | null;
   ownerConfig?: OwnerConfig | null;
-}): { role: AppRole; isDisabled: boolean } {
-  const { superProfile, teamChatAccess, userDoc, ownerConfig } = params;
+  authUid?: string | null;
+  now?: number;
+}): {
+  role: AppRole;
+  isDisabled: boolean;
+  isRemoved: boolean;
+  banUntil: number | null;
+  restrictionMessage: string;
+} {
+  const { superProfile, teamChatAccess, userDoc, ownerConfig, authUid, now } = params;
   if (superProfile?.activated) {
-    return { role: 'owner', isDisabled: false };
+    return {
+      role: 'owner',
+      isDisabled: false,
+      isRemoved: false,
+      banUntil: null,
+      restrictionMessage: '',
+    };
   }
 
-  if (userDoc) {
-    const override = ownerConfig?.userRoles?.[userDoc.uid];
-    const effectiveStatus = override?.status || userDoc.status || 'active';
-    if (effectiveStatus === 'disabled') {
-      return { role: 'user', isDisabled: true };
+  const effectiveUid = userDoc?.uid || authUid || '';
+  const override = effectiveUid ? ownerConfig?.userRoles?.[effectiveUid] : undefined;
+
+  if (override || userDoc) {
+    const restriction = evaluateAccountRestriction({
+      status: override?.status || userDoc?.status || 'active',
+      banUntil: override ? (override.banUntil ?? null) : (userDoc?.banUntil ?? null),
+      banReason: override?.banReason || userDoc?.banReason || '',
+      now,
+    });
+    if (restriction.isBlocked) {
+      return {
+        role: 'user',
+        isDisabled: true,
+        isRemoved: restriction.isRemoved,
+        banUntil: restriction.banUntil,
+        restrictionMessage: restriction.message,
+      };
     }
-    const baseRole: ManagedUserRole = override?.role || userDoc.role || 'user';
+
+    const baseRole: ManagedUserRole = override?.role || userDoc?.role || 'user';
     if (teamChatAccess?.activated && baseRole === 'user') {
-      return { role: 'admin', isDisabled: false };
+      return {
+        role: 'admin',
+        isDisabled: false,
+        isRemoved: false,
+        banUntil: null,
+        restrictionMessage: '',
+      };
     }
-    return { role: baseRole, isDisabled: false };
+    return {
+      role: baseRole,
+      isDisabled: false,
+      isRemoved: false,
+      banUntil: null,
+      restrictionMessage: '',
+    };
   }
 
   if (teamChatAccess?.activated) {
-    return { role: 'admin', isDisabled: false };
+    return {
+      role: 'admin',
+      isDisabled: false,
+      isRemoved: false,
+      banUntil: null,
+      restrictionMessage: '',
+    };
   }
 
-  return { role: 'user', isDisabled: false };
+  return {
+    role: 'user',
+    isDisabled: false,
+    isRemoved: false,
+    banUntil: null,
+    restrictionMessage: '',
+  };
 }
 
