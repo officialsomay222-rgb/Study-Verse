@@ -13,8 +13,7 @@ import {
 import {
   initializeFirestore,
   getFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
+  memoryLocalCache,
   setLogLevel,
   doc,
   collection,
@@ -73,33 +72,21 @@ import {
 // Initialize Firebase App safely (singleton)
 export const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
 
-// Initialize Firestore targeting the configured multi-database ID with persistent IndexedDB local cache
-// so repeat reads hit local cache first (saving Spark read tokens) and autoDetectLongPolling avoids Target ID collisions.
+// Initialize Firestore targeting the configured named database with memoryLocalCache + forced long-polling
+// to prevent IndexedDB multi-tab lock stalls and WebChannel drops inside sandboxed iframes and Android WebViews.
 function createFirestoreDb() {
   const databaseId = firebaseConfig.firestoreDatabaseId || undefined;
   try {
     return initializeFirestore(
       app,
       {
-        experimentalAutoDetectLongPolling: true,
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
+        experimentalForceLongPolling: true,
+        localCache: memoryLocalCache(),
       },
       databaseId
     );
   } catch {
-    try {
-      return initializeFirestore(
-        app,
-        {
-          experimentalAutoDetectLongPolling: true,
-        },
-        databaseId
-      );
-    } catch {
-      return getFirestore(app, databaseId);
-    }
+    return getFirestore(app, databaseId);
   }
 }
 
@@ -440,19 +427,45 @@ export async function testFirestoreConnection(): Promise<boolean> {
   }
 
   activeBootConnectionCheck = (async () => {
-    const existingGlobalChannel = sharedChannels.get('doc:config/global');
-    if (existingGlobalChannel?.hasValue) {
-      return true;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return false;
     }
-    try {
+
+    const probeOnce = async (): Promise<boolean> => {
+      if (sharedChannels.get('doc:config/global')?.hasValue) {
+        return true;
+      }
       await getDocFromServer(doc(db, 'test', 'connection'));
       return true;
-    } catch (error) {
-      if (isTransientOfflineError(error)) {
-        console.error('Please check your Firebase configuration.');
+    };
+
+    try {
+      return await probeOnce();
+    } catch (firstError) {
+      if (sharedChannels.get('doc:config/global')?.hasValue) {
+        return true;
       }
-      if (isTransientOfflineError(error) || isTargetIdExistsError(error)) {
-        return false;
+      if (isTransientOfflineError(firstError) || isTargetIdExistsError(firstError)) {
+        // Retry once after brief transport warmup before flagging a Firebase configuration error
+        await new Promise((resolve) => window.setTimeout(resolve, 1200));
+        if (
+          sharedChannels.get('doc:config/global')?.hasValue ||
+          (typeof navigator !== 'undefined' && navigator.onLine === false)
+        ) {
+          return Boolean(sharedChannels.get('doc:config/global')?.hasValue);
+        }
+        try {
+          return await probeOnce();
+        } catch (retryError) {
+          if (
+            retryError instanceof Error &&
+            retryError.message.toLowerCase().includes('the client is offline') &&
+            !sharedChannels.get('doc:config/global')?.hasValue
+          ) {
+            console.error('Please check your Firebase configuration.');
+          }
+          return false;
+        }
       }
       return false;
     } finally {
