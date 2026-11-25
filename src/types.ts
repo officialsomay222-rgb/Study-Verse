@@ -10,6 +10,8 @@ export interface UserRoleOverride {
   updatedAt?: number;
 }
 
+export type UserAuthProvider = 'firestore' | 'google' | 'email';
+
 export interface RegisteredUserAccount {
   uid: string;
   username: string;
@@ -20,6 +22,8 @@ export interface RegisteredUserAccount {
   status: AccountStatus;
   banUntil?: number | null;
   banReason?: string;
+  passwordHash?: string;
+  authProvider?: UserAuthProvider;
   createdAt: number;
   updatedAt: number;
 }

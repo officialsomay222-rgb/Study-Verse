@@ -279,6 +279,18 @@
           "maxLength": 160,
           "description": "Optional short moderation note entered by the Owner when banning an account"
         },
+        "passwordHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "Salted SHA-256 password hash for Firestore-native accounts (never plaintext)"
+        },
+        "authProvider": {
+          "type": "string",
+          "enum": ["firestore", "google", "email"],
+          "description": "Authentication method used to create the account"
+        },
         "createdAt": {
           "type": "number",
           "description": "Epoch creation timestamp in milliseconds"

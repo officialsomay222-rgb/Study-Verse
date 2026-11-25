@@ -62,7 +62,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'uid', 'username', 'email', 'displayName', 'avatarUrl',
-          'role', 'status', 'banUntil', 'banReason', 'createdAt', 'updatedAt'
+          'role', 'status', 'banUntil', 'banReason', 'passwordHash', 'authProvider',
+          'createdAt', 'updatedAt'
         ])
         && data.uid == uid
         && isValidUsername(data.username)
@@ -73,6 +74,8 @@ service cloud.firestore {
         && data.status in ['active', 'disabled', 'banned', 'removed']
         && (!('banUntil' in data) || data.banUntil == null || (data.banUntil is number && data.banUntil >= 0))
         && (!('banReason' in data) || (data.banReason is string && data.banReason.size() <= 160))
+        && (!('passwordHash' in data) || (data.passwordHash is string && data.passwordHash.size() == 64 && data.passwordHash.matches('^[a-f0-9]{64}$')))
+        && (!('authProvider' in data) || data.authProvider in ['firestore', 'google', 'email'])
         && data.createdAt is number && data.createdAt > 0
         && data.updatedAt is number && data.updatedAt > 0;
     }
@@ -171,22 +174,36 @@ service cloud.firestore {
       allow get: if isValidId(uid);
       allow list: if request.query.limit <= 500
         && resource.data.role in ['user', 'vip', 'admin'];
-      allow create: if request.auth != null
-        && request.auth.uid == uid
-        && isValidId(uid)
+      allow create: if isValidId(uid)
         && isValidUserAccount(incoming(), uid)
         && incoming().role == 'user'
-        && incoming().status == 'active';
+        && incoming().status == 'active'
+        && (!('banUntil' in incoming()) || incoming().banUntil == null)
+        && (!('banReason' in incoming()) || incoming().banReason == '')
+        && (
+          (request.auth != null && request.auth.uid == uid)
+          || ('authProvider' in incoming()
+            && incoming().authProvider == 'firestore'
+            && 'passwordHash' in incoming())
+        )
+        && existsAfter(/databases/$(database)/documents/usernames/$(incoming().username))
+        && getAfter(/databases/$(database)/documents/usernames/$(incoming().username)).data.uid == uid;
       allow update: if isValidId(uid)
         && isValidUserAccount(incoming(), uid)
         && incoming().uid == existing().uid
         && incoming().username == existing().username
         && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
+        && ((!('passwordHash' in existing()) && !('passwordHash' in incoming()))
+          || (('passwordHash' in existing()) && ('passwordHash' in incoming()) && incoming().passwordHash == existing().passwordHash))
+        && ((!('authProvider' in existing()) && !('authProvider' in incoming()))
+          || (('authProvider' in existing()) && ('authProvider' in incoming()) && incoming().authProvider == existing().authProvider))
         && (
-          (request.auth != null
-            && request.auth.uid == uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarUrl', 'updatedAt']))
+          (incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarUrl', 'updatedAt'])
+            && (
+              (request.auth != null && request.auth.uid == uid)
+              || ('authProvider' in existing() && existing().authProvider == 'firestore')
+            ))
           || (
             incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'banUntil', 'banReason', 'updatedAt'])
             && exists(/databases/$(database)/documents/config/global)
@@ -209,10 +226,10 @@ service cloud.firestore {
     match /usernames/{username} {
       allow get: if isValidUsername(username);
       allow list: if false;
-      allow create: if request.auth != null
-        && isValidUsername(username)
+      allow create: if isValidUsername(username)
         && isValidUsernameReservation(incoming(), username)
-        && incoming().uid == request.auth.uid;
+        && existsAfter(/databases/$(database)/documents/users/$(incoming().uid))
+        && getAfter(/databases/$(database)/documents/users/$(incoming().uid)).data.username == username;
       allow update: if false;
       allow delete: if isValidUsername(username)
         && exists(/databases/$(database)/documents/config/global)

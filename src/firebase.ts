@@ -1,12 +1,12 @@
 import { initializeApp, getApps } from 'firebase/app';
 import {
   getAuth,
-  createUserWithEmailAndPassword,
+  GoogleAuthProvider,
+  signInWithPopup,
   signInWithEmailAndPassword,
   signOut,
   updateProfile,
   sendPasswordResetEmail,
-  deleteUser,
   onAuthStateChanged,
   type User as FirebaseAuthUser,
 } from 'firebase/auth';
@@ -47,11 +47,15 @@ import {
   RegisteredUserAccount,
   SuperProfileState,
   TeamChatAccessState,
+  UserAuthProvider,
   UserConfig,
 } from './types';
 import {
+  constantTimeEqual,
+  hashCredential,
   isValidEmailAddress,
   normalizeSecureOwnerConfig,
+  normalizeUsername,
   sanitizeDisplayText,
   sanitizeOwnerConfigForPublicSync,
   sanitizeUserRolesMap,
@@ -2335,6 +2339,88 @@ export async function deleteChatHistory(params: {
 
 export { onAuthStateChanged, type FirebaseAuthUser };
 
+export interface StoredUserSession {
+  uid: string;
+  username: string;
+  authProvider: UserAuthProvider;
+  signedInAt: number;
+}
+
+const LOCAL_USER_SESSION_STORAGE_KEY = 'studyverse_user_session_v1';
+const localUserSessionListeners = new Set<(session: StoredUserSession | null) => void>();
+
+export function getStoredUserSession(): StoredUserSession | null {
+  try {
+    const raw = localStorage.getItem(LOCAL_USER_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredUserSession>;
+    if (
+      parsed &&
+      typeof parsed.uid === 'string' &&
+      /^[a-zA-Z0-9_-]{3,128}$/.test(parsed.uid) &&
+      typeof parsed.username === 'string' &&
+      parsed.username.length >= 3
+    ) {
+      return {
+        uid: parsed.uid,
+        username: parsed.username.toLowerCase(),
+        authProvider:
+          parsed.authProvider === 'google' || parsed.authProvider === 'email'
+            ? parsed.authProvider
+            : 'firestore',
+        signedInAt:
+          typeof parsed.signedInAt === 'number' && parsed.signedInAt > 0
+            ? parsed.signedInAt
+            : Date.now(),
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function setStoredUserSession(session: StoredUserSession | null): void {
+  try {
+    if (session) {
+      localStorage.setItem(LOCAL_USER_SESSION_STORAGE_KEY, JSON.stringify(session));
+    } else {
+      localStorage.removeItem(LOCAL_USER_SESSION_STORAGE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+  localUserSessionListeners.forEach((cb) => {
+    try {
+      cb(session);
+    } catch {
+      // ignore listener error
+    }
+  });
+}
+
+export function subscribeToLocalUserSession(
+  onChange: (session: StoredUserSession | null) => void
+): () => void {
+  localUserSessionListeners.add(onChange);
+  onChange(getStoredUserSession());
+
+  const handleStorage = (e: StorageEvent) => {
+    if (e.key === LOCAL_USER_SESSION_STORAGE_KEY || e.key === null) {
+      onChange(getStoredUserSession());
+    }
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('storage', handleStorage);
+  }
+  return () => {
+    localUserSessionListeners.delete(onChange);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('storage', handleStorage);
+    }
+  };
+}
+
 export function mapFirebaseAuthError(err: unknown): string {
   const code =
     typeof err === 'object' && err !== null && 'code' in err
@@ -2342,8 +2428,14 @@ export function mapFirebaseAuthError(err: unknown): string {
       : '';
   const rawMsg = err instanceof Error ? err.message : String(err || '');
 
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'Google sign-in popup was closed before completing.';
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Browser blocked the Google sign-in popup. Allow popups or sign in with your @username & password.';
+  }
   if (code === 'auth/operation-not-allowed') {
-    return 'Email/Password sign-in is disabled in Firebase Console. Enable Authentication -> Sign-in method -> Email/Password.';
+    return 'Use your @username / saved name & password or Continue with Google to sign in.';
   }
   if (code === 'auth/email-already-in-use') {
     return 'An account with this Email ID already exists. Sign in instead.';
@@ -2359,7 +2451,7 @@ export function mapFirebaseAuthError(err: unknown): string {
     code === 'auth/wrong-password' ||
     code === 'auth/user-not-found'
   ) {
-    return 'Incorrect username/email or password.';
+    return 'Incorrect name/username/email or password.';
   }
   if (code === 'auth/too-many-requests') {
     return 'Too many login attempts. Please wait a minute and try again.';
@@ -2530,6 +2622,16 @@ function mapDocToRegisteredUserAccount(
       : null;
   const banReason =
     typeof data.banReason === 'string' ? data.banReason.trim().slice(0, 160) : '';
+  const passwordHash =
+    typeof data.passwordHash === 'string' && /^[a-f0-9]{64}$/i.test(data.passwordHash)
+      ? data.passwordHash.toLowerCase()
+      : undefined;
+  const authProvider: UserAuthProvider =
+    data.authProvider === 'google' || data.authProvider === 'email' || data.authProvider === 'firestore'
+      ? data.authProvider
+      : passwordHash
+      ? 'firestore'
+      : 'email';
   return {
     uid: String(data.uid || uid),
     username: String(data.username || '').toLowerCase(),
@@ -2540,6 +2642,8 @@ function mapDocToRegisteredUserAccount(
     status,
     banUntil,
     banReason,
+    ...(passwordHash ? { passwordHash } : {}),
+    authProvider,
     createdAt: typeof data.createdAt === 'number' && data.createdAt > 0 ? data.createdAt : Date.now(),
     updatedAt: typeof data.updatedAt === 'number' && data.updatedAt > 0 ? data.updatedAt : Date.now(),
   };
@@ -2581,6 +2685,21 @@ export async function checkUsernameAvailability(rawUsername: string): Promise<{
   }
 }
 
+function generateUniqueFirestoreUserId(): string {
+  const bytes = new Uint8Array(10);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const hex = Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return `u_${Date.now().toString(36)}_${hex}`;
+}
+
 export async function registerWithUsernameEmailPassword(params: {
   username: string;
   email: string;
@@ -2611,38 +2730,55 @@ export async function registerWithUsernameEmailPassword(params: {
 
   const safeAvatar = sanitizeAvatarForChat(params.avatarUrl);
 
-  // Fast pre-check before creating Auth credential
+  // 1. Check @username availability
   const availability = await checkUsernameAvailability(normalizedUsername);
   if (!availability.available) {
     throw new Error(availability.reason || 'USERNAME_TAKEN');
   }
 
-  const cred = await createUserWithEmailAndPassword(auth, cleanEmail, cleanPass);
-  const uid = cred.user.uid;
+  // 2. Check duplicate Email ID among active Firebase accounts
+  try {
+    const existingAccounts = await fetchAllRegisteredUsers();
+    const emailConflict = existingAccounts.find(
+      (acc) => acc.status !== 'removed' && acc.email.toLowerCase() === cleanEmail
+    );
+    if (emailConflict) {
+      throw new Error('An account with this Email ID already exists. Sign in instead.');
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('already exists')) {
+      throw err;
+    }
+  }
+
+  const uid = generateUniqueFirestoreUserId();
   const now = Date.now();
+  const passwordHash = await hashCredential(normalizedUsername, cleanPass);
+
+  const userAccountPayload: RegisteredUserAccount = {
+    uid,
+    username: normalizedUsername,
+    email: cleanEmail,
+    displayName: cleanDisplayName,
+    avatarUrl: safeAvatar,
+    role: 'user',
+    status: 'active',
+    banUntil: null,
+    banReason: '',
+    passwordHash,
+    authProvider: 'firestore',
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const usernameReservationPayload = {
+    username: normalizedUsername,
+    uid,
+    email: cleanEmail,
+    createdAt: now,
+  };
 
   try {
-    await updateProfile(cred.user, { displayName: cleanDisplayName }).catch(() => {});
-
-    const userAccountPayload: RegisteredUserAccount = {
-      uid,
-      username: normalizedUsername,
-      email: cleanEmail,
-      displayName: cleanDisplayName,
-      avatarUrl: safeAvatar,
-      role: 'user',
-      status: 'active',
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    const usernameReservationPayload = {
-      username: normalizedUsername,
-      uid,
-      email: cleanEmail,
-      createdAt: now,
-    };
-
     await runTransaction(db, async (tx) => {
       const unameRef = doc(db, 'usernames', normalizedUsername);
       const userRef = doc(db, 'users', uid);
@@ -2658,136 +2794,294 @@ export async function registerWithUsernameEmailPassword(params: {
       tx.set(userRef, userAccountPayload);
     });
 
+    // Persist session locally & broadcast immediately to /user and /admin directory listeners
+    setStoredUserSession({
+      uid,
+      username: normalizedUsername,
+      authProvider: 'firestore',
+      signedInAt: now,
+    });
+
+    const channel = sharedChannels.get(REGISTERED_USERS_CHANNEL_KEY) as
+      | SharedChannelEntry<RegisteredUserAccount[]>
+      | undefined;
+    if (channel?.hasValue && Array.isArray(channel.lastValue)) {
+      const merged = [
+        userAccountPayload,
+        ...channel.lastValue.filter((item) => item.uid !== uid),
+      ];
+      broadcastRegisteredUsersCache(merged);
+    }
+
     return userAccountPayload;
   } catch (err) {
-    // Roll back Auth user so duplicate username races never leave orphaned Auth accounts
-    try {
-      await deleteUser(cred.user);
-    } catch {
-      // ignore rollback error
-    }
-    try {
-      await signOut(auth);
-    } catch {
-      // ignore
-    }
+    handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
     throw new Error(mapFirebaseAuthError(err));
   }
 }
 
-async function resolveEmailFromIdentifier(identifier: string): Promise<string> {
-  const raw = (identifier || '').trim().toLowerCase();
-  if (!raw) {
-    throw new Error('Enter your @username or Email ID.');
+async function resolveAccountByIdentifier(identifier: string): Promise<RegisteredUserAccount> {
+  const rawTrimmed = (identifier || '').trim();
+  const rawLower = rawTrimmed.toLowerCase();
+  if (!rawLower) {
+    throw new Error('Enter your saved Name, @username, or Email ID.');
   }
 
-  if (isValidEmailAddress(raw)) {
-    return raw;
+  // Fast path 1: @username direct document lookup (1 read)
+  if (!isValidEmailAddress(rawLower)) {
+    const cleanUsername = rawLower.replace(/^@+/, '');
+    if (/^[a-z0-9_]{3,24}$/.test(cleanUsername)) {
+      try {
+        const unameRef = doc(db, 'usernames', cleanUsername);
+        const unameSnap = await getDocFromServer(unameRef).catch(() => getDoc(unameRef));
+        if (unameSnap.exists()) {
+          const unameData = unameSnap.data() as { uid?: string };
+          if (unameData?.uid) {
+            const userRef = doc(db, 'users', unameData.uid);
+            const userSnap = await getDocFromServer(userRef).catch(() => getDoc(userRef));
+            if (userSnap.exists()) {
+              return mapDocToRegisteredUserAccount(
+                unameData.uid,
+                userSnap.data() as Record<string, any>
+              );
+            }
+          }
+        }
+      } catch {
+        // fall through to full directory lookup
+      }
+    }
   }
 
-  const cleanUsername = raw.replace(/^@+/, '');
-  if (!/^[a-z0-9_]{3,24}$/.test(cleanUsername)) {
-    throw new Error('Enter a valid @username or Email ID.');
-  }
+  // Path 2: Search Firebase /users directory by Email ID, @username, or Saved Display Name
+  const allAccounts = await fetchAllRegisteredUsers();
+  const strippedAt = rawLower.replace(/^@+/, '');
+  const normalizedNameQuery = rawLower.replace(/\s+/g, ' ');
 
-  let snap;
-  try {
-    snap = await getDocFromServer(doc(db, 'usernames', cleanUsername));
-  } catch {
-    snap = await getDoc(doc(db, 'usernames', cleanUsername));
-  }
+  const matched =
+    allAccounts.find((acc) => acc.email.toLowerCase() === rawLower) ||
+    allAccounts.find((acc) => acc.username.toLowerCase() === strippedAt) ||
+    allAccounts.find(
+      (acc) => acc.displayName.trim().toLowerCase().replace(/\s+/g, ' ') === normalizedNameQuery
+    );
 
-  if (!snap.exists()) {
-    throw new Error(`No account found for @${cleanUsername}.`);
+  if (!matched) {
+    throw new Error(
+      `No Firebase account found for "${rawTrimmed}". Check your saved name, @username, or Email ID.`
+    );
   }
-  const data = snap.data() as { email?: string };
-  if (!data?.email || !isValidEmailAddress(data.email)) {
-    throw new Error('Account login record is incomplete. Try signing in with your Email ID.');
-  }
-  return data.email.trim().toLowerCase();
+  return matched;
 }
 
 export async function signInWithUsernameOrEmail(params: {
   identifier: string;
   password: string;
 }): Promise<RegisteredUserAccount> {
-  const resolvedEmail = await resolveEmailFromIdentifier(params.identifier);
   const password = params.password || '';
   if (!password) {
     throw new Error('Password is required.');
   }
 
-  const cred = await signInWithEmailAndPassword(auth, resolvedEmail, password);
-  const uid = cred.user.uid;
-  const userRef = doc(db, 'users', uid);
+  const [account, liveOwnerCfg] = await Promise.all([
+    resolveAccountByIdentifier(params.identifier),
+    fetchGlobalOwnerConfigFromFirestore().catch(() => null),
+  ]);
 
+  const override = liveOwnerCfg?.userRoles?.[account.uid];
+  const restriction = evaluateAccountRestriction({
+    status: override?.status || account.status,
+    banUntil: override ? (override.banUntil ?? null) : (account.banUntil ?? null),
+    banReason: override?.banReason || account.banReason || '',
+  });
+  if (restriction.isBlocked) {
+    setStoredUserSession(null);
+    await signOut(auth).catch(() => {});
+    throw new Error(restriction.message || 'ACCOUNT_DISABLED');
+  }
+
+  // Verify credentials against stored salted SHA-256 hash in Firestore
+  if (account.passwordHash) {
+    const candidateHash = await hashCredential(account.username, password);
+    if (!constantTimeEqual(candidateHash, account.passwordHash)) {
+      throw new Error('Incorrect password. Please try again.');
+    }
+  } else if (account.authProvider === 'google') {
+    throw new Error('This account was created with Google. Tap "Continue with Google" below.');
+  } else {
+    // Legacy Firebase Auth email/password fallback
+    await signInWithEmailAndPassword(auth, account.email, password);
+  }
+
+  const effectiveRole: ManagedUserRole = override?.role || account.role || 'user';
+  setStoredUserSession({
+    uid: account.uid,
+    username: account.username,
+    authProvider: account.authProvider || 'firestore',
+    signedInAt: Date.now(),
+  });
+
+  return {
+    ...account,
+    role: effectiveRole,
+    status: 'active',
+    banUntil: null,
+    banReason: '',
+  };
+}
+
+export async function signInWithGoogleAccount(): Promise<RegisteredUserAccount> {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  const cred = await signInWithPopup(auth, provider);
+  const fbUser = cred.user;
+  const uid = fbUser.uid;
+  const now = Date.now();
+
+  const userRef = doc(db, 'users', uid);
   const [snap, liveOwnerCfg] = await Promise.all([
     getDocFromServer(userRef).catch(() => getDoc(userRef)),
     fetchGlobalOwnerConfigFromFirestore().catch(() => null),
   ]);
 
   const override = liveOwnerCfg?.userRoles?.[uid];
-
   if (snap.exists()) {
-    const account = mapDocToRegisteredUserAccount(uid, snap.data() as Record<string, any>);
+    const existing = mapDocToRegisteredUserAccount(uid, snap.data() as Record<string, any>);
     const restriction = evaluateAccountRestriction({
-      status: override?.status || account.status,
-      banUntil: override ? (override.banUntil ?? null) : (account.banUntil ?? null),
-      banReason: override?.banReason || account.banReason || '',
+      status: override?.status || existing.status,
+      banUntil: override ? (override.banUntil ?? null) : (existing.banUntil ?? null),
+      banReason: override?.banReason || existing.banReason || '',
     });
     if (restriction.isBlocked) {
+      setStoredUserSession(null);
       await signOut(auth).catch(() => {});
       throw new Error(restriction.message || 'ACCOUNT_DISABLED');
     }
+    setStoredUserSession({
+      uid,
+      username: existing.username,
+      authProvider: 'google',
+      signedInAt: now,
+    });
     return {
-      ...account,
-      role: override?.role || account.role,
+      ...existing,
+      role: override?.role || existing.role,
       status: 'active',
       banUntil: null,
       banReason: '',
     };
   }
 
-  // If the account was removed by Owner (doc deleted + status === 'removed' in config/global), block immediately!
+  // Block removed Google accounts even after /users/{uid} deletion
   const overrideRestriction = evaluateAccountRestriction({
     status: override?.status,
     banUntil: override?.banUntil ?? null,
     banReason: override?.banReason || '',
   });
   if (overrideRestriction.isBlocked) {
+    setStoredUserSession(null);
     await signOut(auth).catch(() => {});
     throw new Error(overrideRestriction.message || 'ACCOUNT_REMOVED');
   }
 
-  // Defensive recovery if Auth user exists without a Firestore user doc
-  const fallbackName = sanitizeDisplayText(
-    cred.user.displayName || resolvedEmail.split('@')[0] || 'Student',
+  // First-time Google sign-in: claim a unique @username and store in Firebase Firestore atomically
+  const cleanEmail = (fbUser.email || `${uid}@google.local`).trim().toLowerCase();
+  const rawName = sanitizeDisplayText(
+    fbUser.displayName || cleanEmail.split('@')[0] || 'Student User',
     60
-  );
-  const fallbackAccount: RegisteredUserAccount = {
+  ).replace(/\s+/g, ' ');
+  const cleanDisplayName = isValidRealDisplayName(rawName) ? rawName : 'Student User';
+  const safeAvatar = sanitizeAvatarForChat(fbUser.photoURL || '');
+
+  const baseSeed =
+    normalizeUsername(fbUser.displayName || cleanEmail.split('@')[0] || 'student') || 'student';
+  const seedPrefix = baseSeed.length >= 3 ? baseSeed.slice(0, 18) : `${baseSeed}_user`;
+
+  let chosenUsername = seedPrefix;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const candidate =
+      attempt === 0
+        ? seedPrefix
+        : `${seedPrefix.slice(0, 17)}_${Math.floor(100 + Math.random() * 9000)}`.slice(0, 24);
+    const check = validateUsernameFormat(candidate);
+    if (!check.valid) continue;
+    const avail = await checkUsernameAvailability(check.normalized);
+    if (avail.available) {
+      chosenUsername = check.normalized;
+      break;
+    }
+  }
+  if (!validateUsernameFormat(chosenUsername).valid) {
+    chosenUsername = `user_${uid.replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(0, 12)}`;
+  }
+
+  const newAccount: RegisteredUserAccount = {
     uid,
-    username: (resolvedEmail.split('@')[0] || 'student').replace(/[^a-z0-9_]/g, '').slice(0, 24) || `user_${uid.slice(0, 6).toLowerCase()}`,
-    email: resolvedEmail,
-    displayName: isValidRealDisplayName(fallbackName) ? fallbackName : 'Student User',
-    avatarUrl: '',
-    role: override?.role || 'user',
+    username: chosenUsername,
+    email: cleanEmail,
+    displayName: cleanDisplayName,
+    avatarUrl: safeAvatar,
+    role: 'user',
     status: 'active',
     banUntil: null,
     banReason: '',
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
+    authProvider: 'google',
+    createdAt: now,
+    updatedAt: now,
   };
-  return fallbackAccount;
+
+  await runTransaction(db, async (tx) => {
+    const unameRef = doc(db, 'usernames', chosenUsername);
+    const uRef = doc(db, 'users', uid);
+    const unameSnap = await tx.get(unameRef);
+    if (unameSnap.exists()) {
+      throw new Error('USERNAME_TAKEN');
+    }
+    tx.set(unameRef, {
+      username: chosenUsername,
+      uid,
+      email: cleanEmail,
+      createdAt: now,
+    });
+    tx.set(uRef, newAccount);
+  });
+
+  setStoredUserSession({
+    uid,
+    username: chosenUsername,
+    authProvider: 'google',
+    signedInAt: now,
+  });
+
+  const channel = sharedChannels.get(REGISTERED_USERS_CHANNEL_KEY) as
+    | SharedChannelEntry<RegisteredUserAccount[]>
+    | undefined;
+  if (channel?.hasValue && Array.isArray(channel.lastValue)) {
+    broadcastRegisteredUsersCache([
+      newAccount,
+      ...channel.lastValue.filter((item) => item.uid !== uid),
+    ]);
+  }
+
+  return newAccount;
 }
 
 export async function sendUserPasswordReset(identifier: string): Promise<string> {
-  const resolvedEmail = await resolveEmailFromIdentifier(identifier);
-  await sendPasswordResetEmail(auth, resolvedEmail);
-  return resolvedEmail;
+  const account = await resolveAccountByIdentifier(identifier);
+  if (account.authProvider === 'google') {
+    throw new Error('This account uses Google Sign-In. Tap "Continue with Google" to sign in.');
+  }
+  if (account.authProvider === 'firestore' || account.passwordHash) {
+    throw new Error(
+      `Account @${account.username} is stored in Firebase Firestore. Contact the Owner if you need your account reset.`
+    );
+  }
+  await sendPasswordResetEmail(auth, account.email);
+  return account.email;
 }
 
 export async function signOutAppUser(): Promise<void> {
-  await signOut(auth);
+  setStoredUserSession(null);
+  await signOut(auth).catch(() => {});
 }
 
 export async function updateMyUserProfile(

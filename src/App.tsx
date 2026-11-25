@@ -40,6 +40,9 @@ import {
   subscribeToUserChatStatus,
   subscribeToMyUserAccount,
   subscribeToAllRegisteredUsers,
+  subscribeToLocalUserSession,
+  getStoredUserSession,
+  type StoredUserSession,
   signOutAppUser,
   updateMyUserProfile,
   computeEffectiveAppRole,
@@ -268,12 +271,17 @@ export default function App() {
   const [firestoreChatUsers, setFirestoreChatUsers] = useState<ChatUserProfile[]>([]);
   const [myChatStatus, setMyChatStatus] = useState<ChatUserProfile | null>(null);
 
-  // Firebase Auth + Registered User Account state (4-Tier RBAC)
+  // Firebase Auth + Firestore Native User Session state (4-Tier RBAC)
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [firebaseAuthUser, setFirebaseAuthUser] = useState<FirebaseAuthUser | null>(null);
+  const [localUserSession, setLocalUserSession] = useState<StoredUserSession | null>(() =>
+    getStoredUserSession()
+  );
   const [myUserAccount, setMyUserAccount] = useState<RegisteredUserAccount | null>(null);
   const [suspendedNotice, setSuspendedNotice] = useState<string>('');
   const [ownerPromotedAdminChatIds, setOwnerPromotedAdminChatIds] = useState<string[]>([]);
+
+  const activeUserUid = localUserSession?.uid || firebaseAuthUser?.uid || null;
 
   const chatUsers = firestoreChatUsers;
 
@@ -594,29 +602,32 @@ export default function App() {
     testFirestoreConnection();
   }, []);
 
-  // Listen to Firebase Auth state continuously
+  // Listen to Firebase Auth state AND reactive Firestore user session continuously
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (fbUser) => {
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
       setFirebaseAuthUser(fbUser);
-      if (!fbUser) {
-        setMyUserAccount(null);
-      }
       setAuthReady(true);
     });
-    return () => unsub();
+    const unsubLocal = subscribeToLocalUserSession((sess) => {
+      setLocalUserSession(sess);
+    });
+    return () => {
+      unsubAuth();
+      unsubLocal();
+    };
   }, []);
 
   // Subscribe to signed-in user's Firestore account doc (/users/{uid})
   useEffect(() => {
-    if (!firebaseAuthUser?.uid) {
+    if (!activeUserUid) {
       setMyUserAccount(null);
       return;
     }
-    const unsub = subscribeToMyUserAccount(firebaseAuthUser.uid, (account) => {
+    const unsub = subscribeToMyUserAccount(activeUserUid, (account) => {
       setMyUserAccount(account);
     });
     return () => unsub();
-  }, [firebaseAuthUser?.uid]);
+  }, [activeUserUid]);
 
   // Owner-only: track promoted Firebase Admins' chat room IDs so Direct Chat inbox includes them
   useEffect(() => {
@@ -656,22 +667,23 @@ export default function App() {
         teamChatAccess,
         userDoc: myUserAccount,
         ownerConfig,
-        authUid: firebaseAuthUser?.uid || null,
+        authUid: activeUserUid,
       }),
-    [superProfile, teamChatAccess, myUserAccount, ownerConfig, firebaseAuthUser?.uid]
+    [superProfile, teamChatAccess, myUserAccount, ownerConfig, activeUserUid]
   );
 
   // Immediately kick paused, banned, or removed accounts back to Auth Gate with exact reason/time
   useEffect(() => {
-    if (isAccountDisabled && firebaseAuthUser && !superProfile?.activated) {
+    if (isAccountDisabled && activeUserUid && !superProfile?.activated) {
       setSuspendedNotice(
         restrictionMessage ||
           'Your account access is currently restricted by the Owner. Contact the Owner for access.'
       );
       setActiveChatModule(null);
+      setMyUserAccount(null);
       void signOutAppUser();
     }
-  }, [isAccountDisabled, restrictionMessage, firebaseAuthUser, superProfile?.activated]);
+  }, [isAccountDisabled, restrictionMessage, activeUserUid, superProfile?.activated]);
 
   // Keep user display config synced with active authenticated identity
   useEffect(() => {
@@ -1020,7 +1032,7 @@ export default function App() {
   const isAuthenticatedSession =
     Boolean(superProfile?.activated) ||
     Boolean(teamChatAccess?.activated) ||
-    (Boolean(firebaseAuthUser) && !isAccountDisabled);
+    (Boolean(activeUserUid) && !isAccountDisabled);
 
   const adminPreAuthSession = useMemo(() => {
     if (superProfile?.activated) {
@@ -1184,8 +1196,8 @@ export default function App() {
     setUser(updatedUser);
     setIsNameModalOpen(false);
     pushMemberProfile(updatedUser, true);
-    if (firebaseAuthUser?.uid) {
-      void updateMyUserProfile(firebaseAuthUser.uid, {
+    if (activeUserUid) {
+      void updateMyUserProfile(activeUserUid, {
         displayName: cleanName,
         avatarUrl: newAvatarUrl,
       });

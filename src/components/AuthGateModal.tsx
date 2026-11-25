@@ -32,6 +32,7 @@ import {
   mapFirebaseAuthError,
   registerWithUsernameEmailPassword,
   sendUserPasswordReset,
+  signInWithGoogleAccount,
   signInWithUsernameOrEmail,
 } from '../firebase';
 import {
@@ -104,6 +105,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
   const [avatarUrl, setAvatarUrl] = useState(PRESET_BOT_ITEMS[0].url);
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
   const [isSigningUp, setIsSigningUp] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [signUpError, setSignUpError] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -214,7 +216,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
     }
 
     if (!signInIdentifier.trim() || !signInPassword) {
-      setSignInError('Enter your @username or Email ID and password.');
+      setSignInError('Enter your saved Name, @username, or Email ID and password.');
       return;
     }
 
@@ -241,11 +243,32 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
     }
   };
 
+  const handleGoogleSignIn = async () => {
+    setSignInError('');
+    setSignUpError('');
+    setResetNotice('');
+    setIsGoogleLoading(true);
+    try {
+      const account = await signInWithGoogleAccount();
+      clearAuthFailures('user_login');
+      onUserAuthenticated(account);
+    } catch (err) {
+      const friendly = mapFirebaseAuthError(err);
+      if (mode === 'signup') {
+        setSignUpError(friendly);
+      } else {
+        setSignInError(friendly);
+      }
+    } finally {
+      setIsGoogleLoading(false);
+    }
+  };
+
   const handleForgotPassword = async () => {
     setSignInError('');
     setResetNotice('');
     if (!signInIdentifier.trim()) {
-      setSignInError('Enter your @username or Email ID first, then tap Forgot Password.');
+      setSignInError('Enter your saved Name, @username, or Email ID first.');
       return;
     }
     setIsSendingReset(true);
@@ -437,9 +460,9 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
           <h1 className="text-2xl font-extrabold tracking-tight">StudyVerse</h1>
           <p className={`text-xs leading-relaxed ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
             {mode === 'signin'
-              ? 'Sign in with your unique @username or Email ID'
+              ? 'Sign in with your saved Name, @username, Email ID, or Google'
               : mode === 'signup'
-              ? 'Claim your unique @username & create an account'
+              ? 'Create your Firebase account with a unique @username'
               : 'Single Owner PIN & Listed Admin access'}
           </p>
         </div>
@@ -506,7 +529,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
                   isDark ? 'text-slate-300' : 'text-slate-700'
                 }`}
               >
-                Username or Email ID
+                Saved Name, @username, or Email ID
               </label>
               <div className="relative">
                 <AtSign
@@ -522,14 +545,14 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
                   autoCapitalize="none"
                   autoCorrect="off"
                   autoComplete="username"
-                  placeholder="username or name@gmail.com"
+                  placeholder="Saved name, @username, or email"
                   value={signInIdentifier}
                   onFocus={(e) => scrollFocusedFieldIntoView(e.currentTarget)}
                   onChange={(e) => {
                     setSignInIdentifier(e.target.value);
                     if (signInError) setSignInError('');
                   }}
-                  disabled={userLockSec > 0 || isSigningIn}
+                  disabled={userLockSec > 0 || isSigningIn || isGoogleLoading}
                   className={`w-full min-h-[48px] border rounded-xl pl-10 pr-4 py-3 text-base sm:text-sm font-semibold focus:outline-none transition-all ${inputBaseClass}`}
                 />
               </div>
@@ -622,7 +645,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
 
             <button
               type="submit"
-              disabled={userLockSec > 0 || isSigningIn}
+              disabled={userLockSec > 0 || isSigningIn || isGoogleLoading}
               className="w-full min-h-[48px] py-3 px-4 rounded-2xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 disabled:opacity-50 text-white font-bold text-sm shadow-lg shadow-indigo-600/25 active:scale-[0.98] transition-all inline-flex items-center justify-center gap-2 cursor-pointer"
             >
               {isSigningIn ? (
@@ -636,6 +659,37 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
                   <ArrowRight size={16} />
                 </>
               )}
+            </button>
+
+            <div className="flex items-center gap-3">
+              <div className={`h-px flex-1 ${isDark ? 'bg-white/10' : 'bg-slate-200'}`} />
+              <span className={`text-[11px] font-semibold uppercase tracking-wider ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
+                or
+              </span>
+              <div className={`h-px flex-1 ${isDark ? 'bg-white/10' : 'bg-slate-200'}`} />
+            </div>
+
+            <button
+              type="button"
+              disabled={userLockSec > 0 || isSigningIn || isGoogleLoading}
+              onClick={handleGoogleSignIn}
+              className={`w-full min-h-[46px] py-2.5 px-4 rounded-2xl border font-semibold text-sm active:scale-[0.99] transition-all inline-flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-50 ${
+                isDark
+                  ? 'bg-white/[0.05] hover:bg-white/[0.1] border-white/15 text-slate-100'
+                  : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-800 shadow-xs'
+              }`}
+            >
+              {isGoogleLoading ? (
+                <Loader2 size={16} className="animate-spin" />
+              ) : (
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z" />
+                  <path fill="#34A853" d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z" />
+                  <path fill="#FBBC05" d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z" />
+                  <path fill="#EA4335" d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z" />
+                </svg>
+              )}
+              <span>{isGoogleLoading ? 'Connecting Google...' : 'Continue with Google'}</span>
             </button>
 
             <p className={`text-center text-xs ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
@@ -934,7 +988,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
 
             <button
               type="submit"
-              disabled={isSigningUp || usernameStatus === 'checking' || usernameStatus === 'taken'}
+              disabled={isSigningUp || isGoogleLoading || usernameStatus === 'checking' || usernameStatus === 'taken'}
               className="w-full min-h-[48px] py-3 px-4 rounded-2xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 disabled:opacity-50 text-white font-bold text-sm shadow-lg shadow-indigo-600/25 active:scale-[0.98] transition-all inline-flex items-center justify-center gap-2 cursor-pointer"
             >
               {isSigningUp ? (
@@ -948,6 +1002,37 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
                   <ArrowRight size={16} />
                 </>
               )}
+            </button>
+
+            <div className="flex items-center gap-3">
+              <div className={`h-px flex-1 ${isDark ? 'bg-white/10' : 'bg-slate-200'}`} />
+              <span className={`text-[11px] font-semibold uppercase tracking-wider ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
+                or
+              </span>
+              <div className={`h-px flex-1 ${isDark ? 'bg-white/10' : 'bg-slate-200'}`} />
+            </div>
+
+            <button
+              type="button"
+              disabled={isSigningUp || isGoogleLoading}
+              onClick={handleGoogleSignIn}
+              className={`w-full min-h-[46px] py-2.5 px-4 rounded-2xl border font-semibold text-sm active:scale-[0.99] transition-all inline-flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-50 ${
+                isDark
+                  ? 'bg-white/[0.05] hover:bg-white/[0.1] border-white/15 text-slate-100'
+                  : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-800 shadow-xs'
+              }`}
+            >
+              {isGoogleLoading ? (
+                <Loader2 size={16} className="animate-spin" />
+              ) : (
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z" />
+                  <path fill="#34A853" d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z" />
+                  <path fill="#FBBC05" d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z" />
+                  <path fill="#EA4335" d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z" />
+                </svg>
+              )}
+              <span>{isGoogleLoading ? 'Connecting Google...' : 'Continue with Google'}</span>
             </button>
           </form>
         )}
