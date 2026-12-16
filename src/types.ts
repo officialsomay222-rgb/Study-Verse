@@ -202,3 +202,23 @@ export const DEFAULT_GLASS_SETTINGS: GlassSettings = {
   navBarMode: 'auto',
 };
 
+export interface StudyVerseNativeAuthResult {
+  idToken: string;
+  email?: string;
+  displayName?: string;
+  photoUrl?: string;
+}
+
+export interface StudyVerseNativeAuthBridge {
+  isAvailable: boolean;
+  signIn: (webClientId?: string) => Promise<StudyVerseNativeAuthResult>;
+  signOut: () => Promise<void> | void;
+}
+
+declare global {
+  interface Window {
+    StudyVerseNativeAuth?: StudyVerseNativeAuthBridge;
+  }
+}
+
+

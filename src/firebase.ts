@@ -2,6 +2,7 @@ import { initializeApp, getApps } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  signInWithCredential,
   signInWithPopup,
   signInWithEmailAndPassword,
   signOut,
@@ -45,8 +46,10 @@ import {
   ManagedUserRole,
   OwnerConfig,
   RegisteredUserAccount,
+  StudyVerseNativeAuthResult,
   SuperProfileState,
   TeamChatAccessState,
+  TeamMemberAccount,
   UserAuthProvider,
   UserConfig,
 } from './types';
@@ -59,6 +62,7 @@ import {
   sanitizeDisplayText,
   sanitizeOwnerConfigForPublicSync,
   sanitizeUserRolesMap,
+  validateStrongPassword,
   validateUsernameFormat,
 } from './utils/security';
 import { deleteChatMediaFromIndexedDB } from './utils/chatMediaStorage';
@@ -107,6 +111,26 @@ try {
 }
 
 export const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
+export const GOOGLE_WEB_CLIENT_ID: string = String(firebaseConfig.oAuthClientId || '').trim();
+
+export function isNativeGoogleSignInCancelled(err: unknown): boolean {
+  const rawMsg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    rawMsg === 'native_auth_cancelled' ||
+    rawMsg.includes('cancelled') ||
+    rawMsg.includes('canceled')
+  );
+}
+
+async function clearNativeGoogleCredentialState(): Promise<void> {
+  try {
+    if (typeof window !== 'undefined' && window.StudyVerseNativeAuth?.isAvailable) {
+      await Promise.resolve(window.StudyVerseNativeAuth.signOut());
+    }
+  } catch {
+    // Never block web logout if native bridge signOut throws
+  }
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -2428,6 +2452,9 @@ export function mapFirebaseAuthError(err: unknown): string {
       : '';
   const rawMsg = err instanceof Error ? err.message : String(err || '');
 
+  if (isNativeGoogleSignInCancelled(err)) {
+    return '';
+  }
   if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
     return 'Google sign-in popup was closed before completing.';
   }
@@ -2899,10 +2926,26 @@ export async function signInWithUsernameOrEmail(params: {
     throw new Error(restriction.message || 'ACCOUNT_DISABLED');
   }
 
-  // Verify credentials against stored salted SHA-256 hash in Firestore
+  // Verify credentials against stored salted SHA-256 hash in Firestore (or updated Team Admin hash)
+  const matchingTeamEntry = Array.isArray(liveOwnerCfg?.teamMembers)
+    ? liveOwnerCfg.teamMembers.find(
+        (m) => m.userId.trim().toLowerCase() === account.username.trim().toLowerCase()
+      )
+    : undefined;
+  if (matchingTeamEntry && matchingTeamEntry.active === false) {
+    setStoredUserSession(null);
+    await signOut(auth).catch(() => {});
+    throw new Error('Your admin account is currently paused by the Owner.');
+  }
+
   if (account.passwordHash) {
     const candidateHash = await hashCredential(account.username, password);
-    if (!constantTimeEqual(candidateHash, account.passwordHash)) {
+    const matchesUserDoc = constantTimeEqual(candidateHash, account.passwordHash);
+    const matchesTeamReset = Boolean(
+      matchingTeamEntry?.passwordHash &&
+        constantTimeEqual(candidateHash, matchingTeamEntry.passwordHash)
+    );
+    if (!matchesUserDoc && !matchesTeamReset) {
       throw new Error('Incorrect password. Please try again.');
     }
   } else if (account.authProvider === 'google') {
@@ -2930,10 +2973,36 @@ export async function signInWithUsernameOrEmail(params: {
 }
 
 export async function signInWithGoogleAccount(): Promise<RegisteredUserAccount> {
-  const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
-  const cred = await signInWithPopup(auth, provider);
-  const fbUser = cred.user;
+  let fbUser: FirebaseAuthUser;
+  let nativeProfile: StudyVerseNativeAuthResult | null = null;
+
+  // Prefer native Android StudyVerse WebView 1-click Google Account Picker when available
+  if (typeof window !== 'undefined' && window.StudyVerseNativeAuth?.isAvailable) {
+    try {
+      const nativeResult = await window.StudyVerseNativeAuth.signIn(
+        GOOGLE_WEB_CLIENT_ID || undefined
+      );
+      if (!nativeResult || typeof nativeResult.idToken !== 'string' || !nativeResult.idToken.trim()) {
+        throw new Error('Google Sign-In did not return a valid ID token. Please try again.');
+      }
+      nativeProfile = nativeResult;
+      const credential = GoogleAuthProvider.credential(nativeResult.idToken);
+      const cred = await signInWithCredential(auth, credential);
+      fbUser = cred.user;
+    } catch (err) {
+      if (isNativeGoogleSignInCancelled(err)) {
+        throw new Error('NATIVE_AUTH_CANCELLED');
+      }
+      throw err;
+    }
+  } else {
+    // Standard browser fallback (Chrome/Safari/Desktop)
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    const cred = await signInWithPopup(auth, provider);
+    fbUser = cred.user;
+  }
+
   const uid = fbUser.uid;
   const now = Date.now();
 
@@ -2953,7 +3022,10 @@ export async function signInWithGoogleAccount(): Promise<RegisteredUserAccount> 
     });
     if (restriction.isBlocked) {
       setStoredUserSession(null);
-      await signOut(auth).catch(() => {});
+      await Promise.all([
+        signOut(auth).catch(() => {}),
+        clearNativeGoogleCredentialState(),
+      ]);
       throw new Error(restriction.message || 'ACCOUNT_DISABLED');
     }
     setStoredUserSession({
@@ -2979,21 +3051,38 @@ export async function signInWithGoogleAccount(): Promise<RegisteredUserAccount> 
   });
   if (overrideRestriction.isBlocked) {
     setStoredUserSession(null);
-    await signOut(auth).catch(() => {});
+    await Promise.all([
+      signOut(auth).catch(() => {}),
+      clearNativeGoogleCredentialState(),
+    ]);
     throw new Error(overrideRestriction.message || 'ACCOUNT_REMOVED');
   }
 
   // First-time Google sign-in: claim a unique @username and store in Firebase Firestore atomically
-  const cleanEmail = (fbUser.email || `${uid}@google.local`).trim().toLowerCase();
+  const cleanEmail = (
+    fbUser.email ||
+    nativeProfile?.email ||
+    `${uid}@google.local`
+  )
+    .trim()
+    .toLowerCase();
   const rawName = sanitizeDisplayText(
-    fbUser.displayName || cleanEmail.split('@')[0] || 'Student User',
+    fbUser.displayName ||
+      nativeProfile?.displayName ||
+      cleanEmail.split('@')[0] ||
+      'Student User',
     60
   ).replace(/\s+/g, ' ');
   const cleanDisplayName = isValidRealDisplayName(rawName) ? rawName : 'Student User';
-  const safeAvatar = sanitizeAvatarForChat(fbUser.photoURL || '');
+  const safeAvatar = sanitizeAvatarForChat(fbUser.photoURL || nativeProfile?.photoUrl || '');
 
   const baseSeed =
-    normalizeUsername(fbUser.displayName || cleanEmail.split('@')[0] || 'student') || 'student';
+    normalizeUsername(
+      fbUser.displayName ||
+        nativeProfile?.displayName ||
+        cleanEmail.split('@')[0] ||
+        'student'
+    ) || 'student';
   const seedPrefix = baseSeed.length >= 3 ? baseSeed.slice(0, 18) : `${baseSeed}_user`;
 
   let chosenUsername = seedPrefix;
@@ -3081,7 +3170,10 @@ export async function sendUserPasswordReset(identifier: string): Promise<string>
 
 export async function signOutAppUser(): Promise<void> {
   setStoredUserSession(null);
-  await signOut(auth).catch(() => {});
+  await Promise.all([
+    signOut(auth).catch(() => {}),
+    clearNativeGoogleCredentialState(),
+  ]);
 }
 
 export async function updateMyUserProfile(
@@ -3371,6 +3463,467 @@ export async function removeRegisteredUserAccount(params: {
   }
 
   return userDeleteOk || configResult === true || configResult === undefined;
+}
+
+/**
+ * Verifies a Promoted Firebase Admin (/users/{uid} with effective role === 'admin')
+ * so promoted admins can sign straight into /admin with their saved name, @username, or email + password.
+ */
+export async function verifyRegisteredAdminCredentials(params: {
+  identifier: string;
+  password: string;
+  ownerConfig?: OwnerConfig | null;
+}): Promise<{
+  account: RegisteredUserAccount | null;
+  error?: string;
+}> {
+  const rawIdentifier = (params.identifier || '').trim();
+  const rawPassword = (params.password || '').trim();
+  if (!rawIdentifier || !rawPassword) {
+    return { account: null };
+  }
+
+  try {
+    const account = await resolveAccountByIdentifier(rawIdentifier);
+    const liveCfg = params.ownerConfig || (await fetchGlobalOwnerConfigFromFirestore().catch(() => null));
+    const override = liveCfg?.userRoles?.[account.uid];
+    const effectiveRole: ManagedUserRole = override?.role || account.role || 'user';
+    if (effectiveRole !== 'admin') {
+      return { account: null };
+    }
+
+    const restriction = evaluateAccountRestriction({
+      status: override?.status || account.status,
+      banUntil: override ? (override.banUntil ?? null) : (account.banUntil ?? null),
+      banReason: override?.banReason || account.banReason || '',
+    });
+    if (restriction.isBlocked) {
+      return {
+        account: null,
+        error: restriction.message || 'Your admin account is currently restricted by the Owner.',
+      };
+    }
+
+    const matchingTeamEntry = Array.isArray(liveCfg?.teamMembers)
+      ? liveCfg.teamMembers.find(
+          (m) => m.userId.trim().toLowerCase() === account.username.trim().toLowerCase()
+        )
+      : undefined;
+    if (matchingTeamEntry && matchingTeamEntry.active === false) {
+      return {
+        account: null,
+        error: 'Your admin account is currently paused by the Owner.',
+      };
+    }
+
+    if (account.passwordHash) {
+      const candidateHash = await hashCredential(account.username, rawPassword);
+      const okDoc = constantTimeEqual(candidateHash, account.passwordHash);
+      const okTeam = Boolean(
+        matchingTeamEntry?.passwordHash &&
+          constantTimeEqual(candidateHash, matchingTeamEntry.passwordHash)
+      );
+      if (!okDoc && !okTeam) {
+        return { account: null };
+      }
+      return {
+        account: {
+          ...account,
+          role: 'admin',
+          status: 'active',
+        },
+      };
+    }
+
+    if (account.authProvider === 'google') {
+      return {
+        account: null,
+        error: 'This Admin account uses Google Sign-In. Sign in on the main app first, then open Admin Studio.',
+      };
+    }
+
+    return { account: null };
+  } catch {
+    return { account: null };
+  }
+}
+
+/**
+ * Unified Admin Creation:
+ * Creates a Team Admin inside config/global.ownerConfig.teamMembers AND syncs a real Firebase
+ * Firestore /users/{uid} + /usernames/{username} account with role='admin' so the new Admin
+ * immediately appears across Team Access, Users & Roles, /user, and Direct Chat.
+ */
+export async function createTeamAdminAccountInFirestore(params: {
+  name: string;
+  userId: string;
+  password: string;
+  email?: string;
+  ownerConfig: OwnerConfig;
+  onSaveOwnerConfig: (cfg: OwnerConfig) => Promise<boolean | void> | void;
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  teamMember?: TeamMemberAccount;
+  registeredAccount?: RegisteredUserAccount | null;
+  syncedToUsersDir?: boolean;
+}> {
+  const { ownerConfig, onSaveOwnerConfig } = params;
+  const rawLoginId = (params.userId || '').trim().toLowerCase().replace(/^@+/, '').replace(/\s+/g, '');
+  const cleanPass = (params.password || '').trim();
+  const rawName = sanitizeDisplayText(params.name || '', 60).replace(/\s+/g, ' ');
+
+  if (!rawLoginId || !cleanPass) {
+    return { ok: false, error: 'Both Login ID and Password are required.' };
+  }
+
+  const strength = validateStrongPassword(cleanPass);
+  if (!strength.valid) {
+    return {
+      ok: false,
+      error: strength.reason || 'Admin password must be at least 4 digits/characters.',
+    };
+  }
+
+  const ownerIdCheck = (ownerConfig.ownerId || 'owner').trim().toLowerCase();
+  if (rawLoginId === ownerIdCheck || rawLoginId === 'owner' || rawLoginId === 'admin') {
+    return { ok: false, error: 'This ID is reserved for the Owner. Choose a unique Admin Login ID.' };
+  }
+
+  const existingTeam = Array.isArray(ownerConfig.teamMembers) ? ownerConfig.teamMembers : [];
+  if (existingTeam.some((m) => m.userId.trim().toLowerCase() === rawLoginId)) {
+    return { ok: false, error: 'An admin with this Login ID already exists.' };
+  }
+
+  const now = Date.now();
+  // Normalize a Firestore-valid username ([a-z0-9_], 3..24 chars)
+  const fsUsernameBase = normalizeUsername(rawLoginId);
+  const fsUsername =
+    fsUsernameBase.length >= 3
+      ? fsUsernameBase.slice(0, 24)
+      : `${fsUsernameBase || 'adm'}_adm`.slice(0, 24);
+  const cleanDisplayName =
+    rawName.length >= 3 ? rawName : `${rawName || fsUsername}_adm`.slice(0, 60);
+
+  const cleanEmailInput = (params.email || '').trim().toLowerCase();
+  const resolvedEmail = isValidEmailAddress(cleanEmailInput)
+    ? cleanEmailInput
+    : `${fsUsername}@admin.studyverse.app`;
+
+  // Hash credential using rawLoginId (and also match fsUsername if identical)
+  const passwordHash = await hashCredential(rawLoginId, cleanPass);
+  const fsPasswordHash =
+    fsUsername === rawLoginId ? passwordHash : await hashCredential(fsUsername, cleanPass);
+
+  // Check if a Firestore user already owns this username so we link & promote cleanly instead of conflicting
+  let existingUidForUsername: string | null = null;
+  try {
+    const unameSnap = await getDocFromServer(doc(db, 'usernames', fsUsername)).catch(() =>
+      getDoc(doc(db, 'usernames', fsUsername))
+    );
+    if (unameSnap.exists()) {
+      const uData = unameSnap.data() as { uid?: string };
+      if (uData?.uid) {
+        existingUidForUsername = uData.uid;
+      }
+    }
+  } catch {
+    // continue with fresh team UID
+  }
+
+  const newUid =
+    existingUidForUsername ||
+    `team_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+
+  const newTeamMember: TeamMemberAccount = {
+    id: newUid,
+    userId: rawLoginId,
+    passwordHash,
+    name: cleanDisplayName,
+    active: true,
+    createdAt: now,
+  };
+
+  const existingRolesMap = sanitizeUserRolesMap(ownerConfig.userRoles) || {};
+  const nextRolesMap = {
+    ...existingRolesMap,
+    [newUid]: {
+      role: 'admin' as ManagedUserRole,
+      status: 'active' as AccountStatus,
+      banUntil: null,
+      banReason: '',
+      updatedAt: now,
+    },
+  };
+
+  const nextOwnerConfig = sanitizeOwnerConfigForPublicSync({
+    ...ownerConfig,
+    teamMembers: [...existingTeam, newTeamMember],
+    userRoles: nextRolesMap,
+  });
+
+  // 1. Save config/global FIRST (authorizes relational /users/{uid} role='admin' update + updates teamMembers immediately)
+  const configSaved = await Promise.resolve(onSaveOwnerConfig(nextOwnerConfig));
+  if (configSaved === false) {
+    return {
+      ok: false,
+      error: getLastGlobalConfigWriteError() || 'Could not save Admin to Firebase config. Check network & retry.',
+    };
+  }
+
+  // 2. Sync to Firebase Firestore /users/{uid} + /usernames/{username} so /user & Users & Roles stream it live
+  let registeredAccount: RegisteredUserAccount | null = null;
+  let syncedToUsersDir = false;
+
+  try {
+    if (existingUidForUsername) {
+      // Promote existing Firestore user doc to role='admin'
+      await safeFirestoreWrite(
+        () =>
+          updateDoc(doc(db, 'users', existingUidForUsername!), {
+            role: 'admin',
+            status: 'active',
+            banUntil: null,
+            banReason: '',
+            updatedAt: now,
+          }),
+        `users/${existingUidForUsername}`,
+        OperationType.UPDATE
+      );
+      const userSnap = await getDocFromServer(doc(db, 'users', existingUidForUsername)).catch(() =>
+        getDoc(doc(db, 'users', existingUidForUsername!))
+      );
+      if (userSnap.exists()) {
+        registeredAccount = {
+          ...mapDocToRegisteredUserAccount(existingUidForUsername, userSnap.data() as Record<string, any>),
+          role: 'admin',
+          status: 'active',
+          banUntil: null,
+          banReason: '',
+        };
+        syncedToUsersDir = true;
+      }
+    } else if (validateUsernameFormat(fsUsername).valid) {
+      // Create new Firestore user doc (starts with role='user' per security rule, then immediately promoted to 'admin')
+      const baseAccount: RegisteredUserAccount = {
+        uid: newUid,
+        username: fsUsername,
+        email: resolvedEmail,
+        displayName: cleanDisplayName,
+        avatarUrl: '',
+        role: 'user',
+        status: 'active',
+        banUntil: null,
+        banReason: '',
+        passwordHash: fsPasswordHash,
+        authProvider: 'firestore',
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await runTransaction(db, async (tx) => {
+        const unameRef = doc(db, 'usernames', fsUsername);
+        const uRef = doc(db, 'users', newUid);
+        const unameSnap = await tx.get(unameRef);
+        if (unameSnap.exists()) {
+          throw new Error('USERNAME_TAKEN');
+        }
+        tx.set(unameRef, {
+          username: fsUsername,
+          uid: newUid,
+          email: resolvedEmail,
+          createdAt: now,
+        });
+        tx.set(uRef, baseAccount);
+      });
+
+      // Immediately promote /users/{newUid} to role='admin' (authorized by config/global.ownerConfig.userRoles[newUid])
+      await safeFirestoreWrite(
+        () =>
+          updateDoc(doc(db, 'users', newUid), {
+            role: 'admin',
+            status: 'active',
+            banUntil: null,
+            banReason: '',
+            updatedAt: now + 1,
+          }),
+        `users/${newUid}`,
+        OperationType.UPDATE
+      );
+
+      registeredAccount = {
+        ...baseAccount,
+        role: 'admin',
+        updatedAt: now + 1,
+      };
+      syncedToUsersDir = true;
+    }
+  } catch (err) {
+    console.warn('Team admin Firestore /users mirror deferred (teamMembers still synced):', err);
+  }
+
+  // 3. Optimistically broadcast to live /users subscribers so /user & Users & Roles reflect immediately
+  if (registeredAccount) {
+    const channel = sharedChannels.get(REGISTERED_USERS_CHANNEL_KEY) as
+      | SharedChannelEntry<RegisteredUserAccount[]>
+      | undefined;
+    if (channel?.hasValue && Array.isArray(channel.lastValue)) {
+      broadcastRegisteredUsersCache([
+        registeredAccount,
+        ...channel.lastValue.filter((item) => item.uid !== registeredAccount!.uid),
+      ]);
+    }
+  }
+
+  return {
+    ok: true,
+    teamMember: newTeamMember,
+    registeredAccount,
+    syncedToUsersDir,
+  };
+}
+
+/**
+ * Toggles a Team Admin's active/paused state across BOTH ownerConfig.teamMembers AND /users/{uid}.
+ */
+export async function toggleTeamMemberActiveInFirestore(params: {
+  member: TeamMemberAccount;
+  ownerConfig: OwnerConfig;
+  onSaveOwnerConfig: (cfg: OwnerConfig) => Promise<boolean | void> | void;
+}): Promise<boolean> {
+  const { member, ownerConfig, onSaveOwnerConfig } = params;
+  const now = Date.now();
+  const nextActive = member.active === false;
+  const nextStatus: AccountStatus = nextActive ? 'active' : 'disabled';
+
+  const existingTeam = Array.isArray(ownerConfig.teamMembers) ? ownerConfig.teamMembers : [];
+  const nextTeam = existingTeam.map((m) =>
+    m.id === member.id ? { ...m, active: nextActive } : m
+  );
+
+  const existingRoles = sanitizeUserRolesMap(ownerConfig.userRoles) || {};
+  const nextRoles = {
+    ...existingRoles,
+    ...(existingRoles[member.id]
+      ? {
+          [member.id]: {
+            ...existingRoles[member.id],
+            role: 'admin' as ManagedUserRole,
+            status: nextStatus,
+            banUntil: null,
+            banReason: nextActive ? '' : 'Paused by Owner',
+            updatedAt: now,
+          },
+        }
+      : {}),
+  };
+
+  const nextOwnerConfig = sanitizeOwnerConfigForPublicSync({
+    ...ownerConfig,
+    teamMembers: nextTeam,
+    userRoles: nextRoles,
+  });
+
+  const configOk = await Promise.resolve(onSaveOwnerConfig(nextOwnerConfig));
+  if (configOk === false) return false;
+
+  if (existingRoles[member.id]) {
+    await safeFirestoreWrite(
+      () =>
+        updateDoc(doc(db, 'users', member.id), {
+          role: 'admin',
+          status: nextStatus,
+          banUntil: null,
+          banReason: nextActive ? '' : 'Paused by Owner',
+          updatedAt: now,
+        }),
+      `users/${member.id}`,
+      OperationType.UPDATE
+    ).catch(() => false);
+  }
+  return true;
+}
+
+/**
+ * Removes a Team Admin from ownerConfig.teamMembers AND cleans up their /users/{uid} record if created as a team admin.
+ */
+export async function deleteTeamMemberInFirestore(params: {
+  member: TeamMemberAccount;
+  ownerConfig: OwnerConfig;
+  onSaveOwnerConfig: (cfg: OwnerConfig) => Promise<boolean | void> | void;
+}): Promise<boolean> {
+  const { member, ownerConfig, onSaveOwnerConfig } = params;
+  const now = Date.now();
+  const existingTeam = Array.isArray(ownerConfig.teamMembers) ? ownerConfig.teamMembers : [];
+  const nextTeam = existingTeam.filter((m) => m.id !== member.id);
+
+  const existingRoles = sanitizeUserRolesMap(ownerConfig.userRoles) || {};
+  const isDedicatedTeamDoc = member.id.startsWith('team_') && Boolean(existingRoles[member.id]);
+  const nextRoles = { ...existingRoles };
+  if (isDedicatedTeamDoc) {
+    nextRoles[member.id] = {
+      role: 'user',
+      status: 'removed',
+      banUntil: null,
+      banReason: 'Removed by Owner',
+      updatedAt: now,
+    };
+  } else if (existingRoles[member.id]) {
+    // Was a regular registered user linked into teamMembers — demote to normal user instead of deleting their account
+    nextRoles[member.id] = {
+      ...existingRoles[member.id],
+      role: 'user',
+      updatedAt: now,
+    };
+  }
+
+  const nextOwnerConfig = sanitizeOwnerConfigForPublicSync({
+    ...ownerConfig,
+    teamMembers: nextTeam,
+    userRoles: nextRoles,
+  });
+
+  const configOk = await Promise.resolve(onSaveOwnerConfig(nextOwnerConfig));
+  if (configOk === false) return false;
+
+  if (isDedicatedTeamDoc) {
+    await safeFirestoreWrite(
+      () => deleteDoc(doc(db, 'users', member.id)),
+      `users/${member.id}`,
+      OperationType.DELETE
+    ).catch(() => false);
+
+    const fsUsername = normalizeUsername(member.userId);
+    if (fsUsername && /^[a-z0-9_]{3,24}$/.test(fsUsername)) {
+      await safeFirestoreWrite(
+        () => deleteDoc(doc(db, 'usernames', fsUsername)),
+        `usernames/${fsUsername}`,
+        OperationType.DELETE
+      ).catch(() => false);
+    }
+
+    const channel = sharedChannels.get(REGISTERED_USERS_CHANNEL_KEY) as
+      | SharedChannelEntry<RegisteredUserAccount[]>
+      | undefined;
+    if (channel?.hasValue && Array.isArray(channel.lastValue)) {
+      broadcastRegisteredUsersCache(channel.lastValue.filter((u) => u.uid !== member.id));
+    }
+  } else if (existingRoles[member.id]) {
+    await safeFirestoreWrite(
+      () =>
+        updateDoc(doc(db, 'users', member.id), {
+          role: 'user',
+          status: existingRoles[member.id].status || 'active',
+          banUntil: existingRoles[member.id].banUntil ?? null,
+          banReason: existingRoles[member.id].banReason || '',
+          updatedAt: now,
+        }),
+      `users/${member.id}`,
+      OperationType.UPDATE
+    ).catch(() => false);
+  }
+
+  return true;
 }
 
 export function computeEffectiveAppRole(params: {

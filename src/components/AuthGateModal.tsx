@@ -29,6 +29,7 @@ import {
   checkUsernameAvailability,
   fetchGlobalOwnerConfigFromFirestore,
   getTeamAdminChatId,
+  isNativeGoogleSignInCancelled,
   mapFirebaseAuthError,
   registerWithUsernameEmailPassword,
   sendUserPasswordReset,
@@ -253,7 +254,11 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
       clearAuthFailures('user_login');
       onUserAuthenticated(account);
     } catch (err) {
+      if (isNativeGoogleSignInCancelled(err)) {
+        return;
+      }
       const friendly = mapFirebaseAuthError(err);
+      if (!friendly) return;
       if (mode === 'signup') {
         setSignUpError(friendly);
       } else {

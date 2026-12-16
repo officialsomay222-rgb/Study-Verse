@@ -36,6 +36,7 @@ import {
   ChatUserProfile,
   GlassSettings,
   OwnerConfig,
+  RegisteredUserAccount,
   TeamChatAccessState,
   UserConfig,
 } from '../types';
@@ -80,6 +81,7 @@ interface DirectChatModalProps {
   isSuperProfile: boolean;
   superProfileToken?: string;
   teamChatAccess?: TeamChatAccessState | null;
+  promotedAdmins?: RegisteredUserAccount[];
   chatUsers: ChatUserProfile[];
   myChatStatus?: ChatUserProfile | null;
   glassSettings?: GlassSettings;
@@ -256,6 +258,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
   isSuperProfile,
   superProfileToken,
   teamChatAccess = null,
+  promotedAdmins = [],
   chatUsers,
   myChatStatus,
   glassSettings,
@@ -519,12 +522,26 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
     [ownerConfig.teamMembers]
   );
 
-  const authorizedAdminChatIds = useMemo(
-    () => activeTeamMembers.map((m) => getTeamAdminChatId(m.userId)).filter(Boolean),
-    [activeTeamMembers]
+  const activePromotedAdmins = useMemo(
+    () =>
+      (Array.isArray(promotedAdmins) ? promotedAdmins : []).filter(
+        (u) => u && u.username && getTeamAdminChatId(u.username)
+      ),
+    [promotedAdmins]
   );
 
-  // Strict partner inbox list: active Listed Admins from Admin Panel only
+  const authorizedAdminChatIds = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...activeTeamMembers.map((m) => getTeamAdminChatId(m.userId)),
+          ...activePromotedAdmins.map((u) => getTeamAdminChatId(u.username)),
+        ].filter(Boolean))
+      ),
+    [activeTeamMembers, activePromotedAdmins]
+  );
+
+  // Strict partner inbox list: active Listed Team Admins + Owner-promoted Firebase Admins
   const authorizedUsersList = useMemo(() => {
     const byId = new Map<string, ChatUserProfile>();
     chatUsers
@@ -547,6 +564,20 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
       }
     });
 
+    activePromotedAdmins.forEach((u) => {
+      const chatId = getTeamAdminChatId(u.username);
+      if (chatId && !byId.has(chatId)) {
+        byId.set(chatId, {
+          userId: chatId,
+          name: u.displayName || u.username,
+          avatarUrl: u.avatarUrl || '',
+          hasSetName: true,
+          createdAt: u.createdAt || 1,
+          updatedAt: u.updatedAt || u.createdAt || 1,
+        });
+      }
+    });
+
     return Array.from(byId.values()).sort((a, b) => {
       const aPinned = a.pinnedByAdmin ? 1 : 0;
       const bPinned = b.pinnedByAdmin ? 1 : 0;
@@ -556,7 +587,7 @@ export const DirectChatModal: React.FC<DirectChatModalProps> = ({
         (a.lastMessageAt || a.lastSeenAt || a.updatedAt || a.createdAt || 0)
       );
     });
-  }, [chatUsers, activeTeamMembers]);
+  }, [chatUsers, activeTeamMembers, activePromotedAdmins]);
 
   // Active chat room ID (Owner views selected Listed Admin; verified Listed Admin views their own thread)
   const activeChatId = canUseDirectChat

@@ -280,6 +280,7 @@ export default function App() {
   const [myUserAccount, setMyUserAccount] = useState<RegisteredUserAccount | null>(null);
   const [suspendedNotice, setSuspendedNotice] = useState<string>('');
   const [ownerPromotedAdminChatIds, setOwnerPromotedAdminChatIds] = useState<string[]>([]);
+  const [ownerPromotedAdmins, setOwnerPromotedAdmins] = useState<RegisteredUserAccount[]>([]);
 
   const activeUserUid = localUserSession?.uid || firebaseAuthUser?.uid || null;
 
@@ -511,6 +512,7 @@ export default function App() {
   const hasFirestoreSyncedRef = useRef<boolean>(false);
   const hasLiveFirestoreServerConfigRef = useRef<boolean>(false);
   const lastLocalConfigSaveAtRef = useRef<number>(0);
+  const pendingLocalConfigWritesRef = useRef<number>(0);
 
   // Sync ref with state
   useEffect(() => {
@@ -555,9 +557,11 @@ export default function App() {
           hasLiveFirestoreServerConfigRef.current = true;
         }
         const incomingTime = typeof data.updatedAt === 'number' ? data.updatedAt : 0;
-        const justSavedLocally = Date.now() - lastLocalConfigSaveAtRef.current < 2500;
+        const justSavedLocally =
+          pendingLocalConfigWritesRef.current > 0 ||
+          Date.now() - lastLocalConfigSaveAtRef.current < 3000;
         // Always accept authoritative live server updates (immune to device clock skew / stale localStorage),
-        // unless this tab just triggered a local Admin write within the last 2.5s.
+        // unless this tab has an in-flight / just-completed local Admin write.
         const shouldApply =
           (isLiveServerSnapshot && !justSavedLocally) ||
           !hasFirestoreSyncedRef.current ||
@@ -629,28 +633,29 @@ export default function App() {
     return () => unsub();
   }, [activeUserUid]);
 
-  // Owner-only: track promoted Firebase Admins' chat room IDs so Direct Chat inbox includes them
+  // Owner-only: track promoted Firebase Admins & their chat room IDs so Direct Chat inbox includes them
   useEffect(() => {
     if (!superProfile?.activated) {
       setOwnerPromotedAdminChatIds([]);
+      setOwnerPromotedAdmins([]);
       return;
     }
     const unsub = subscribeToAllRegisteredUsers((accounts) => {
       const rolesMap = latestOwnerConfigRef.current.userRoles || {};
-      const ids = accounts
-        .filter((acc) => {
-          const ov = rolesMap[acc.uid];
-          const effRole = ov?.role || acc.role || 'user';
-          const restriction = evaluateAccountRestriction({
-            status: ov?.status || acc.status,
-            banUntil: ov ? (ov.banUntil ?? null) : (acc.banUntil ?? null),
-            banReason: ov?.banReason || acc.banReason || '',
-          });
-          return effRole === 'admin' && !restriction.isBlocked;
-        })
-        .map((acc) => getTeamAdminChatId(acc.username))
-        .filter(Boolean);
-      setOwnerPromotedAdminChatIds(ids);
+      const promoted = accounts.filter((acc) => {
+        const ov = rolesMap[acc.uid];
+        const effRole = ov?.role || acc.role || 'user';
+        const restriction = evaluateAccountRestriction({
+          status: ov?.status || acc.status,
+          banUntil: ov ? (ov.banUntil ?? null) : (acc.banUntil ?? null),
+          banReason: ov?.banReason || acc.banReason || '',
+        });
+        return effRole === 'admin' && !restriction.isBlocked;
+      });
+      setOwnerPromotedAdmins(promoted);
+      setOwnerPromotedAdminChatIds(
+        promoted.map((acc) => getTeamAdminChatId(acc.username)).filter(Boolean)
+      );
     });
     return () => unsub();
   }, [superProfile?.activated, ownerConfig.userRoles]);
@@ -1271,6 +1276,7 @@ export default function App() {
   const handleSaveOwnerConfig = async (newConfig: OwnerConfig): Promise<boolean> => {
     const timestamp = Math.max(Date.now(), lastUpdatedAtRef.current + 1);
     const safeConfig = sanitizeOwnerConfigForPublicSync(newConfig);
+    pendingLocalConfigWritesRef.current += 1;
     lastLocalConfigSaveAtRef.current = Date.now();
     latestOwnerConfigRef.current = safeConfig;
     setOwnerConfig(safeConfig);
@@ -1285,20 +1291,25 @@ export default function App() {
     }
 
     // Sync directly to Cloud Firestore (authoritative, awaited so AdminPanel knows status)
-    const firestoreOk = await saveGlobalConfigToFirestore(
-      safeConfig,
-      latestModulesRef.current,
-      timestamp
-    ).catch((err) => {
-      console.error('Failed to sync owner config to Firestore:', err);
-      return false;
-    });
-
-    return firestoreOk;
+    try {
+      const firestoreOk = await saveGlobalConfigToFirestore(
+        safeConfig,
+        latestModulesRef.current,
+        timestamp
+      ).catch((err) => {
+        console.error('Failed to sync owner config to Firestore:', err);
+        return false;
+      });
+      return firestoreOk;
+    } finally {
+      lastLocalConfigSaveAtRef.current = Date.now();
+      pendingLocalConfigWritesRef.current = Math.max(0, pendingLocalConfigWritesRef.current - 1);
+    }
   };
 
   const handleSaveModules = async (newModules: AppModule[]): Promise<boolean> => {
     const timestamp = Math.max(Date.now(), lastUpdatedAtRef.current + 1);
+    pendingLocalConfigWritesRef.current += 1;
     lastLocalConfigSaveAtRef.current = Date.now();
     latestModulesRef.current = newModules;
     setModules(newModules);
@@ -1313,16 +1324,20 @@ export default function App() {
     }
 
     // Sync directly to Cloud Firestore (authoritative, awaited so AdminPanel knows status)
-    const firestoreOk = await saveGlobalConfigToFirestore(
-      latestOwnerConfigRef.current,
-      newModules,
-      timestamp
-    ).catch((err) => {
-      console.error('Failed to sync modules to Firestore:', err);
-      return false;
-    });
-
-    return firestoreOk;
+    try {
+      const firestoreOk = await saveGlobalConfigToFirestore(
+        latestOwnerConfigRef.current,
+        newModules,
+        timestamp
+      ).catch((err) => {
+        console.error('Failed to sync modules to Firestore:', err);
+        return false;
+      });
+      return firestoreOk;
+    } finally {
+      lastLocalConfigSaveAtRef.current = Date.now();
+      pendingLocalConfigWritesRef.current = Math.max(0, pendingLocalConfigWritesRef.current - 1);
+    }
   };
 
   const handleResetDefaults = async () => {
@@ -1512,6 +1527,7 @@ export default function App() {
           isSuperProfile={Boolean(superProfile?.activated)}
           superProfileToken={superProfile?.token}
           teamChatAccess={effectiveTeamChatAccess}
+          promotedAdmins={ownerPromotedAdmins}
           chatUsers={chatUsers}
           myChatStatus={myChatStatus}
           glassSettings={glassSettings}
