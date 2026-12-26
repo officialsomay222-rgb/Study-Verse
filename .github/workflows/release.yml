@@ -1,0 +1,68 @@
+name: Build & Publish Web App Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: webapp-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release-webapp:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build production web app
+        run: npx vite build
+
+      - name: Package compact web app zip
+        run: |
+          rm -f StudyVerse-WebApp.zip
+          (cd dist && zip -r -9 ../StudyVerse-WebApp.zip .)
+          ls -lh StudyVerse-WebApp.zip
+
+      - name: Publish to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            TITLE="StudyVerse Web App ${TAG}"
+          else
+            TAG="latest"
+            TITLE="StudyVerse Web App (Latest)"
+          fi
+
+          SIZE=$(du -h StudyVerse-WebApp.zip | cut -f1)
+          NOTES="Built automatically from commit \`${GITHUB_SHA::7}\`.
+
+          **Asset:** \`StudyVerse-WebApp.zip\` (${SIZE})
+          **How to run:** Extract and deploy the folder to any static host (Vercel, Netlify, GitHub Pages) or serve with \`npx serve .\`.
+
+          > Note: To use the live app directly without hosting, open the deployed URL."
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" StudyVerse-WebApp.zip --clobber
+            gh release edit "${TAG}" --title "${TITLE}" --notes "${NOTES}" --latest
+          else
+            gh release create "${TAG}" StudyVerse-WebApp.zip --title "${TITLE}" --notes "${NOTES}" --target "${GITHUB_SHA}" --latest
+          fi
